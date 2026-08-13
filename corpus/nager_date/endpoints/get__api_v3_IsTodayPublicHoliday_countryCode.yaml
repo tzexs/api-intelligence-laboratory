@@ -1,0 +1,116 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__api_v3_IsTodayPublicHoliday_countryCode
+source:
+  kind: openapi
+  artifact_id: src_4a6a7d5e85f36638ea06f57b6ca2de2e
+  uri: https://nagerholidays.com/openapi/community-v3.json
+  pointer: '#/paths/~1api~1v3~1IsTodayPublicHoliday~1{countryCode}/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /api/v3/IsTodayPublicHoliday/{countryCode}
+  server: https://date.nager.at
+  operation_id: unknown
+  summary: Determines whether today is a public holiday in the specified country, optionally adjusted
+    by a UTC offset
+  description: By default, the calculation is based on the current UTC date. You may optionally provide
+    a timezone offset to evaluate the holiday status relative to a different local timezone. This endpoint
+    is optimized for simple command-line or automation workflows where only the HTTP status code is required
+    ``` STATUSCODE=$(curl --silent --output /dev/stderr --write-out "%{http_code}" https://date.nager.at/A…
+  tags:
+  - PublicHoliday
+parameters:
+- name: countryCode
+  in: path
+  required: true
+  type: string
+  default: us
+  description: A valid `ISO 3166-1 alpha-2` country code.
+  pointer: '#/paths/~1api~1v3~1IsTodayPublicHoliday~1{countryCode}/get/parameters/0'
+- name: countyCode
+  in: query
+  required: unknown
+  type: string
+  description: Optional. The subdivision code (e.g., state, province) to narrow the check.
+  pointer: '#/paths/~1api~1v3~1IsTodayPublicHoliday~1{countryCode}/get/parameters/1'
+- name: offset
+  in: query
+  required: unknown
+  type: integer
+  format: int32
+  default: 0
+  description: 'Optional. UTC timezone offset in hours (range: -12 to +12).'
+  pointer: '#/paths/~1api~1v3~1IsTodayPublicHoliday~1{countryCode}/get/parameters/2'
+body: unknown
+responses:
+- status: '200'
+  description: Today is a public holiday
+  media_types:
+  - application/json
+- status: '204'
+  description: Today is not a public holiday
+  media_types:
+  - application/json
+- status: '404'
+  description: The provided country code is invalid or not recognized.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1api~1v3~1IsTodayPublicHoliday~1{countryCode}/get/responses/404/content/application~1json/schema'
+  schema_paths:
+  - $.type
+  - $.title
+  - $.status
+  - $.detail
+  - $.instance
+declared:
+  pagination:
+    value: offset
+    basis: heuristic
+    note: nominated from parameter name(s) ['offset']; the specification declares the parameters, not
+      the contract. Requires the pagination experiment.
+    pointer: '#/paths/~1api~1v3~1IsTodayPublicHoliday~1{countryCode}/get/parameters'
+  pagination_params:
+    value:
+      offset: offset
+    basis: heuristic
+    note: nominated from parameter name(s) ['offset']; the specification declares the parameters, not
+      the contract. Requires the pagination experiment.
+    pointer: '#/paths/~1api~1v3~1IsTodayPublicHoliday~1{countryCode}/get/parameters'
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - countyCode
+    - offset
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1api~1v3~1IsTodayPublicHoliday~1{countryCode}/get/parameters'
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '404'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1api~1v3~1IsTodayPublicHoliday~1{countryCode}/get/responses'
+  response_shape:
+    value: unknown
+    basis: absent
+    note: no success response schema in the specification
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

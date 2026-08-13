@@ -1,0 +1,12 @@
+{"capability":"deletion_detection","collection":"GET /v1/forecast","ready":false,"reason":"no_claim","requirement":"DL-1","satisfied":false}
+{"capability":"full_load","collection":"GET /v1/forecast","ready":false,"reason":null,"requirement":"FL-1","satisfied":true}
+{"capability":"full_load","collection":"GET /v1/forecast","ready":false,"reason":null,"requirement":"FL-2","satisfied":true}
+{"capability":"full_load","collection":"GET /v1/forecast","ready":false,"reason":null,"requirement":"FL-3","satisfied":true}
+{"capability":"full_load","collection":"GET /v1/forecast","ready":false,"reason":"no_subject","requirement":"FL-4","satisfied":false}
+{"capability":"full_load","collection":"GET /v1/forecast","ready":false,"reason":null,"requirement":"FL-5","satisfied":true}
+{"capability":"incremental_sync","collection":"GET /v1/forecast","ready":false,"reason":"no_subject","requirement":"IN-1","satisfied":false}
+{"capability":"incremental_sync","collection":"GET /v1/forecast","ready":false,"reason":"no_subject","requirement":"IN-2","satisfied":false}
+{"capability":"incremental_sync","collection":"GET /v1/forecast","ready":false,"reason":"no_subject","requirement":"IN-3","satisfied":false}
+{"capability":"incremental_sync","collection":"GET /v1/forecast","ready":false,"reason":"no_subject","requirement":"IN-4","satisfied":false}
+{"capability":"incremental_sync","collection":"GET /v1/forecast","ready":false,"reason":"no_subject","requirement":"IN-5","satisfied":false}
+{"capability":"incremental_sync","collection":"GET /v1/forecast","ready":false,"reason":"no_subject","requirement":"IN-6","satisfied":false}

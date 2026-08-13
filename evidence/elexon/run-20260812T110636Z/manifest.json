@@ -1,0 +1,65 @@
+{
+  "run_id": "run-20260812T110636Z",
+  "api_id": "elexon",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": null,
+  "code_dirty": true,
+  "started_at": "2026-08-12T11:06:36.473510Z",
+  "finished_at": "2026-08-12T11:06:52.748793Z",
+  "budget": {
+    "max_requests": 25,
+    "spent": 9,
+    "allowed_hosts": [
+      "data.elexon.co.uk",
+      "developer.data.elexon.co.uk"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 2.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "basic",
+    "auth",
+    "shape",
+    "schema",
+    "errors",
+    "pagination",
+    "filter",
+    "window",
+    "ordering",
+    "incremental"
+  ],
+  "request_count": 9,
+  "notes": null,
+  "bench": {
+    "endpoints": [
+      "get__datasets_NONBM"
+    ],
+    "experiments": [
+      "basic",
+      "auth",
+      "shape",
+      "schema",
+      "errors",
+      "pagination",
+      "filter",
+      "window",
+      "ordering",
+      "incremental"
+    ],
+    "overrides": {},
+    "date_window": {
+      "start": null,
+      "end": null
+    },
+    "credentials": "no credential is required",
+    "dry_run": false,
+    "written_at": "2026-08-12T11:06:52.750280+00:00"
+  }
+}

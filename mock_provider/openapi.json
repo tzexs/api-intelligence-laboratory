@@ -1,0 +1,183 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Acme Customers API",
+    "version": "1.4.0",
+    "description": "DELIBERATELY INACCURATE. This document is the 'documentation' half of Discovery 01 section 50 Experiment 4. Each inaccuracy is intentional and is listed in mock_provider/app.py. Do not fix it."
+  },
+  "servers": [{ "url": "http://127.0.0.1:8099" }],
+  "paths": {
+    "/customers": {
+      "get": {
+        "operationId": "listCustomers",
+        "summary": "List customers",
+        "description": "Returns a paginated list of customers, ordered by updated_at ascending. Use the limit and offset parameters to page through the full result set.",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of customers to return per page.",
+            "schema": { "type": "integer", "default": 10, "minimum": 1, "maximum": 500 }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Number of customers to skip before returning results. Increment by the page size to retrieve subsequent pages.",
+            "schema": { "type": "integer", "default": 0, "minimum": 0 }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Return only customers modified at or after this timestamp. The comparison is inclusive of the supplied instant.",
+            "schema": { "type": "string", "format": "date-time" }
+          },
+          {
+            "name": "include_archived",
+            "in": "query",
+            "description": "Include customers that have been archived.",
+            "schema": { "type": "boolean", "default": false }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of customers.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CustomerList" }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request parameters.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/customers/{customer_id}": {
+      "get": {
+        "operationId": "getCustomer",
+        "summary": "Retrieve a single customer",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "description": "Unique identifier for the customer.",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The customer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["data"],
+                  "properties": {
+                    "data": { "$ref": "#/components/schemas/Customer" }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such customer.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "apiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Api-Key",
+        "description": "API key issued from the Acme dashboard."
+      }
+    },
+    "schemas": {
+      "CustomerList": {
+        "type": "object",
+        "required": ["data", "meta"],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Customer" }
+          },
+          "meta": { "$ref": "#/components/schemas/ListMeta" }
+        }
+      },
+      "ListMeta": {
+        "type": "object",
+        "required": ["total"],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "description": "Total number of customers matching the query. Present on every page."
+          }
+        }
+      },
+      "Customer": {
+        "type": "object",
+        "required": ["id", "name", "email", "created_at", "updated_at", "archived"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Unique identifier for the customer.",
+            "example": "cus_0001a1b2c3"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name of the customer."
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "description": "Primary contact email address."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The date and time at which the customer record was created."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": false,
+            "description": "The date and time at which the customer was last modified. Always populated."
+          },
+          "archived": {
+            "type": "boolean",
+            "description": "Whether the customer has been archived. Archived customers are soft-deleted and excluded from listings by default."
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": {
+              "code": { "type": "string", "description": "Stable machine-readable error code." },
+              "message": { "type": "string", "description": "Human-readable description." }
+            }
+          }
+        }
+      }
+    }
+  }
+}

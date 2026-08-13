@@ -1,0 +1,84 @@
+# The controllable adversarial provider. Proposal 0001 section 4.3, approved.
+#
+# This is the ONLY corpus entry permitted to mutate records, and every claim
+# derived from it is asserted in environment: simulated. ValidityContext.matches
+# requires an exact environment match, so nothing learned here can ever support a
+# conclusion about a real API.
+#
+# It exists because Discovery 01 section 50 Experiments 2 and 4 are unrunnable
+# against a third party: Experiment 2 needs a record modified and the timestamp
+# watched; Experiment 4 needs documentation, runtime and customer to disagree by
+# construction.
+
+id: mock_provider
+provider: Acme (simulated)
+name: Acme Customers API
+tier: simulated
+role: development
+environment: simulated
+api_version: "1.4.0"
+
+base_url: http://127.0.0.1:8099
+documentation_url: null
+allowed_hosts: ["127.0.0.1"]
+
+# Permitted only because the environment is simulated; registry.py refuses this
+# combination for any other environment.
+write_methods: ["POST"]
+
+auth:
+  mode: none
+  required: false
+
+budget:
+  max_requests: 60
+  min_interval_seconds: 0.0
+
+sources:
+  # The deliberately inaccurate specification. Single source of truth lives with
+  # the provider it describes, so the two cannot drift apart.
+  - kind: openapi
+    uri: "../../mock_provider/openapi.json"
+    local: true
+    media_type: application/json
+  - kind: customer_statement
+    uri: "statements.yaml"
+    local: true
+    media_type: application/yaml
+
+study_paths:
+  - /customers
+  - /customers/{customer_id}
+
+collections:
+  - id: customers
+    method: GET
+    path: /customers
+    url: http://127.0.0.1:8099/customers
+    page_size_param: limit
+    page_size: 20
+    oversized_page_size: 999
+    time_filter_param: since
+    watermark_sample_size: 25
+    max_pages: 5
+    mutation_hook:
+      method: POST
+      url_template: "http://127.0.0.1:8099/_control/touch/{id}"
+      id_field: id
+
+coverage:
+  auth: none
+  pagination: cursor
+  incremental: timestamp_filter
+  deletion: soft_delete_flag
+  rate_limit: retry_after
+  spec: strong_openapi
+  errors: structured
+
+notes: >
+  Deliberately wrong in five documented ways: it claims offset pagination while
+  serving cursors, claims a maximum page size of 500 while clamping at 50,
+  documents its `since` filter as inclusive while implementing it as exclusive,
+  declares updated_at non-nullable while returning null on two records, and
+  promises `total` on every page while emitting it only on the first. Each lie
+  is listed in mock_provider/app.py. Do not fix them.

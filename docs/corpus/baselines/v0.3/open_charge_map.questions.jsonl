@@ -1,0 +1,12 @@
+{"addressed_to":"human","capability":"deletion_detection","collection":"GET /poi","requirement":"DL-1"}
+{"addressed_to":"experiment","capability":"full_load","collection":"GET /poi","requirement":"FL-1"}
+{"addressed_to":"experiment","capability":"full_load","collection":"GET /poi","requirement":"FL-2"}
+{"addressed_to":"experiment","capability":"full_load","collection":"GET /poi","requirement":"FL-3"}
+{"addressed_to":"experiment","capability":"full_load","collection":"GET /poi","requirement":"FL-4"}
+{"addressed_to":"experiment","capability":"full_load","collection":"GET /poi","requirement":"FL-5"}
+{"addressed_to":"static","capability":"incremental_sync","collection":"GET /poi","requirement":"IN-1"}
+{"addressed_to":"experiment","capability":"incremental_sync","collection":"GET /poi","requirement":"IN-2"}
+{"addressed_to":"human","capability":"incremental_sync","collection":"GET /poi","requirement":"IN-3"}
+{"addressed_to":"experiment","capability":"incremental_sync","collection":"GET /poi","requirement":"IN-4"}
+{"addressed_to":"experiment","capability":"incremental_sync","collection":"GET /poi","requirement":"IN-5"}
+{"addressed_to":"experiment","capability":"incremental_sync","collection":"GET /poi","requirement":"IN-6"}

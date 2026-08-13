@@ -1,0 +1,127 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__interop_MessageListRetrieval
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1interop~1MessageListRetrieval/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /interop/MessageListRetrieval
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: This endpoint is obsolete, and this location may be removed with no further notice. Use /remit/*
+    or /datasets/REMIT endpoints instead.
+  tags:
+  - Legacy
+  deprecated: true
+parameters:
+- name: eventStart
+  in: query
+  required: true
+  type: string
+  format: date-time
+  example: '2023-08-01'
+  pointer: '#/paths/~1interop~1MessageListRetrieval/get/parameters/0'
+- name: eventEnd
+  in: query
+  required: true
+  type: string
+  format: date-time
+  example: '2023-08-02'
+  pointer: '#/paths/~1interop~1MessageListRetrieval/get/parameters/1'
+body: unknown
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/xml
+  schema_pointer: '#/paths/~1interop~1MessageListRetrieval/get/responses/200/content/application~1xml/schema'
+  schema_paths:
+  - $.legacyRemitListMetadata
+  - $.legacyRemitListMetadata.httpCode
+  - $.legacyRemitListMetadata.errorType
+  - $.legacyRemitListMetadata.description
+  - $.legacyRemitListMetadata.cappingApplied
+  - $.legacyRemitListMetadata.cappingLimit
+  - $.legacyRemitListMetadata.queryString
+  - $.legacyRemitListResponseBody
+  - $.legacyRemitListResponseBody.dataItem
+  - $.legacyRemitListResponseBody.legacyRemitResponseList
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[]
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].messageId
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].sequenceId
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].messageHeading
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].eventType
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].publishDateTimeString
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].participantMarketParticipantId
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].assetId
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].assetEicCode
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].assetType
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].affectedUnit
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].affectedArea
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].assetFuelType
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].assetNormalCapacity
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].assetNormalCapacitySpecified
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].availableCapacity
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].availableCapacitySpecified
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].eventStartString
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].eventEndString
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].durationUncertainty
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].cause
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].eventStatus
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].relatedInformation
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].activeFlag
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].revisionNumber
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].messageType
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].unavailabilityType
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].unavailableCapacity
+  - $.legacyRemitListResponseBody.legacyRemitResponseList.item[].unavailableCapacitySpecified
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - eventEnd
+    - eventStart
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1interop~1MessageListRetrieval/get/parameters'
+  date_params:
+    value:
+    - eventEnd
+    - eventStart
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1interop~1MessageListRetrieval/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value: unknown
+    basis: absent
+    note: no error responses are documented
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 40 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1interop~1MessageListRetrieval/get/responses/200/content/application~1xml/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

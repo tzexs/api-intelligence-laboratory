@@ -1,0 +1,7 @@
+{"at": "2026-08-11T17:35:41.242181+00:00", "event": "run_start", "api_id": "github", "environment": "production", "experiments": ["X-01", "X-02", "X-03"], "collections": ["issues"], "budget": {"max_requests": 25, "spent": 0, "allowed_hosts": ["api.github.com", "raw.githubusercontent.com"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 2.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "authenticated": false}
+{"at": "2026-08-11T17:35:41.270622+00:00", "event": "experiment_start", "experiment": "X-01", "collection": "issues"}
+{"at": "2026-08-11T17:35:50.014077+00:00", "event": "experiment_end", "experiment": "X-01", "collection": "issues", "status": "completed", "claims": 300, "requests": 5, "budget_remaining": 20}
+{"at": "2026-08-11T17:35:50.014368+00:00", "event": "experiment_start", "experiment": "X-02", "collection": "issues"}
+{"at": "2026-08-11T17:35:55.616620+00:00", "event": "experiment_end", "experiment": "X-02", "collection": "issues", "status": "completed", "claims": 2, "requests": 3, "budget_remaining": 17}
+{"at": "2026-08-11T17:35:55.616978+00:00", "event": "experiment_start", "experiment": "X-03", "collection": "issues"}
+{"at": "2026-08-11T17:35:55.681197+00:00", "event": "experiment_end", "experiment": "X-03", "collection": "issues", "status": "completed", "claims": 0, "requests": 0, "budget_remaining": 17}

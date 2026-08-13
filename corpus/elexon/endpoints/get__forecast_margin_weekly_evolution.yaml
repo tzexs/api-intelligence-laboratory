@@ -1,0 +1,118 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__forecast_margin_weekly_evolution
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1forecast~1margin~1weekly~1evolution/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /forecast/margin/weekly/evolution
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Evolution daily margin forecast (OCNMFW2, OCNMF3Y2)
+  description: This endpoint provides the daily evolution Generating Plant Operating Margin covering 2
+    days ahead to 14 days ahead in MW values. The Daily API outputs the latest published data for daily
+    margin forecast for D+2 t D+14
+  tags:
+  - Margin Forecast
+parameters:
+- name: year
+  in: query
+  required: true
+  type: integer
+  format: int32
+  pointer: '#/paths/~1forecast~1margin~1weekly~1evolution/get/parameters/0'
+- name: week
+  in: query
+  required: true
+  type: integer
+  format: int32
+  pointer: '#/paths/~1forecast~1margin~1weekly~1evolution/get/parameters/1'
+- name: range
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - 52W
+  - 156W
+  pointer: '#/paths/~1forecast~1margin~1weekly~1evolution/get/parameters/2'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  - csv
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1forecast~1margin~1weekly~1evolution/get/parameters/3'
+body: unknown
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/json
+  - application/xml
+  - text/csv
+  - text/json
+  - text/plain
+  - text/xml
+  schema_pointer: '#/paths/~1forecast~1margin~1weekly~1evolution/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].publishTime
+  - $.data[].margin
+  - $.data[].week
+  - $.data[].year
+  - $.data[].weekStartDate
+  - $.metadata
+  - $.metadata.datasets
+  - $.metadata.datasets[]
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - format
+    - range
+    - week
+    - year
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1forecast~1margin~1weekly~1evolution/get/parameters'
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value: unknown
+    basis: absent
+    note: no error responses are documented
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 10 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1forecast~1margin~1weekly~1evolution/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

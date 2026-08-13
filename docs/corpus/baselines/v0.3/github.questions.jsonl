@@ -1,0 +1,3 @@
+{"addressed_to":"human","capability":"deletion_detection","collection":"GET /repos/{owner}/{repo}/issues","requirement":"DL-1"}
+{"addressed_to":"experiment","capability":"full_load","collection":"GET /repos/{owner}/{repo}/issues","requirement":"FL-3"}
+{"addressed_to":"human","capability":"incremental_sync","collection":"GET /repos/{owner}/{repo}/issues","requirement":"IN-3"}

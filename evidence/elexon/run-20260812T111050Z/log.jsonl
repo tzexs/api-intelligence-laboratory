@@ -1,0 +1,25 @@
+{"at": "2026-08-12T11:10:50.570059+00:00", "event": "run_start", "api_id": "elexon", "environment": "production", "endpoints": ["get__CDN", "get__balancing_acceptances", "get__balancing_acceptances_acceptanceNumber", "get__balancing_acceptances_all", "get__balancing_acceptances_all_latest", "get__balancing_bid_offer", "get__balancing_bid_offer_all", "get__balancing_dynamic", "get__balancing_dynamic_all", "get__balancing_dynamic_dynamicParameters", "get__balancing_dynamic_dynamicParameters_all", "get__balancing_dynamic_rates"], "experiments": ["basic"], "budget": {"max_requests": 25, "spent": 0, "allowed_hosts": ["data.elexon.co.uk", "developer.data.elexon.co.uk"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 2.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "credentials": "no credential is required", "dry_run": false}
+{"at": "2026-08-12T11:10:50.611888+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__CDN"}
+{"at": "2026-08-12T11:10:50.861613+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__CDN", "status": "completed", "requests": 1, "budget_remaining": 24}
+{"at": "2026-08-12T11:10:50.862204+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__balancing_acceptances"}
+{"at": "2026-08-12T11:10:50.862956+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__balancing_acceptances", "status": "blocked", "requests": 0, "budget_remaining": 24}
+{"at": "2026-08-12T11:10:50.863191+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__balancing_acceptances_acceptanceNumber"}
+{"at": "2026-08-12T11:10:50.863716+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__balancing_acceptances_acceptanceNumber", "status": "blocked", "requests": 0, "budget_remaining": 24}
+{"at": "2026-08-12T11:10:50.863868+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__balancing_acceptances_all"}
+{"at": "2026-08-12T11:10:50.864195+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__balancing_acceptances_all", "status": "blocked", "requests": 0, "budget_remaining": 24}
+{"at": "2026-08-12T11:10:50.864321+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__balancing_acceptances_all_latest"}
+{"at": "2026-08-12T11:10:52.684449+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__balancing_acceptances_all_latest", "status": "completed", "requests": 1, "budget_remaining": 23}
+{"at": "2026-08-12T11:10:52.684907+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__balancing_bid_offer"}
+{"at": "2026-08-12T11:10:52.685543+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__balancing_bid_offer", "status": "blocked", "requests": 0, "budget_remaining": 23}
+{"at": "2026-08-12T11:10:52.685819+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__balancing_bid_offer_all"}
+{"at": "2026-08-12T11:10:52.686520+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__balancing_bid_offer_all", "status": "blocked", "requests": 0, "budget_remaining": 23}
+{"at": "2026-08-12T11:10:52.686757+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__balancing_dynamic"}
+{"at": "2026-08-12T11:10:52.687315+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__balancing_dynamic", "status": "blocked", "requests": 0, "budget_remaining": 23}
+{"at": "2026-08-12T11:10:52.687495+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__balancing_dynamic_all"}
+{"at": "2026-08-12T11:10:52.688013+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__balancing_dynamic_all", "status": "blocked", "requests": 0, "budget_remaining": 23}
+{"at": "2026-08-12T11:10:52.688180+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__balancing_dynamic_dynamicParameters"}
+{"at": "2026-08-12T11:10:52.688563+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__balancing_dynamic_dynamicParameters", "status": "blocked", "requests": 0, "budget_remaining": 23}
+{"at": "2026-08-12T11:10:52.688749+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__balancing_dynamic_dynamicParameters_all"}
+{"at": "2026-08-12T11:10:52.689078+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__balancing_dynamic_dynamicParameters_all", "status": "blocked", "requests": 0, "budget_remaining": 23}
+{"at": "2026-08-12T11:10:52.689207+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__balancing_dynamic_rates"}
+{"at": "2026-08-12T11:10:52.689526+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__balancing_dynamic_rates", "status": "blocked", "requests": 0, "budget_remaining": 23}

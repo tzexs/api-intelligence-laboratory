@@ -1,0 +1,38 @@
+id: elexon
+provider: Elexon (BSC / Kinnect)
+name: Elexon Insights API
+tier: A
+role: development
+environment: production
+base_url: https://data.elexon.co.uk
+documentation_url: https://developer.data.elexon.co.uk/
+allowed_hosts: [data.elexon.co.uk, developer.data.elexon.co.uk]
+auth: { mode: none, required: false }
+budget: { max_requests: 25, min_interval_seconds: 2.0 }
+sources:
+  - kind: openapi
+    uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+    media_type: application/json
+collections:
+  - id: nonbm
+    method: GET
+    path: /datasets/NONBM
+    url: https://data.elexon.co.uk/bmrs/api/v1/datasets/NONBM
+    baseline_params:
+      from: "2025-08-01"
+      to: "2025-08-02"
+      format: json
+    page_size_param: null
+    time_filter_param: from
+    max_pages: 2
+coverage:
+  auth: none
+  pagination: page_number
+  incremental: timestamp_filter
+  deletion: not_observable
+  rate_limit: none_signalled
+  spec: strong_openapi
+  errors: structured
+notes: >
+  Coverage cells CLAIMED BY DOCUMENTATION. Content negotiation across JSON, XML
+  and CSV is the distinguishing property; no corpus member has that.

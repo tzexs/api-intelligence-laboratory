@@ -1,0 +1,25 @@
+{"classification":"runtime_only","confidence":"very_high","group":0,"kinds":["experimental"],"predicate":"collection.max_page_size","status":"accepted","subject":"GET /pokemon","value":1351}
+{"classification":"agreement","confidence":"very_high","group":0,"kinds":["documented","observed"],"predicate":"collection.pagination_style","status":"accepted","subject":"GET /pokemon","value":"next_url"}
+{"classification":"runtime_only","confidence":"very_high","group":0,"kinds":["observed"],"predicate":"operation.reachable","status":"accepted","subject":"GET /pokemon","value":true}
+{"classification":"runtime_only","confidence":"very_high","group":0,"kinds":["experimental"],"predicate":"ordering.guaranteed","status":"accepted","subject":"GET /pokemon","value":true}
+{"classification":"runtime_only","confidence":"very_high","group":0,"kinds":["observed"],"predicate":"field.exists","status":"accepted","subject":"GET /pokemon::$.count","value":true}
+{"classification":"runtime_only","confidence":"high","group":0,"kinds":["observed"],"predicate":"field.type","status":"accepted","subject":"GET /pokemon::$.count","value":"integer"}
+{"classification":"runtime_only","confidence":"very_high","group":0,"kinds":["observed"],"predicate":"field.exists","status":"accepted","subject":"GET /pokemon::$.next","value":true}
+{"classification":"computed_only","confidence":"very_low","group":0,"kinds":["inferred"],"predicate":"field.semantic_role","status":"supported","subject":"GET /pokemon::$.next","value":"cursor"}
+{"classification":"runtime_only","confidence":"high","group":0,"kinds":["observed"],"predicate":"field.type","status":"accepted","subject":"GET /pokemon::$.next","value":"string"}
+{"classification":"runtime_only","confidence":"very_high","group":0,"kinds":["observed"],"predicate":"field.exists","status":"accepted","subject":"GET /pokemon::$.previous","value":true}
+{"classification":"runtime_only","confidence":"high","group":0,"kinds":["observed"],"predicate":"field.nullable","status":"accepted","subject":"GET /pokemon::$.previous","value":true}
+{"classification":"runtime_only","confidence":"high","group":0,"kinds":["observed"],"predicate":"field.type","status":"accepted","subject":"GET /pokemon::$.previous","value":"string"}
+{"classification":"runtime_only","confidence":"very_high","group":0,"kinds":["observed"],"predicate":"field.exists","status":"accepted","subject":"GET /pokemon::$.results","value":true}
+{"classification":"runtime_only","confidence":"high","group":0,"kinds":["observed"],"predicate":"field.type","status":"accepted","subject":"GET /pokemon::$.results","value":"array"}
+{"classification":"runtime_only","confidence":"very_high","group":0,"kinds":["observed"],"predicate":"field.exists","status":"accepted","subject":"GET /pokemon::$.results[]","value":true}
+{"classification":"runtime_only","confidence":"high","group":0,"kinds":["observed"],"predicate":"field.nullable","status":"accepted","subject":"GET /pokemon::$.results[]","value":false}
+{"classification":"runtime_only","confidence":"high","group":0,"kinds":["observed"],"predicate":"field.type","status":"accepted","subject":"GET /pokemon::$.results[]","value":"object"}
+{"classification":"runtime_only","confidence":"very_high","group":0,"kinds":["observed"],"predicate":"field.exists","status":"accepted","subject":"GET /pokemon::$.results[].name","value":true}
+{"classification":"runtime_only","confidence":"high","group":0,"kinds":["observed"],"predicate":"field.nullable","status":"accepted","subject":"GET /pokemon::$.results[].name","value":false}
+{"classification":"runtime_only","confidence":"high","group":0,"kinds":["observed"],"predicate":"field.type","status":"accepted","subject":"GET /pokemon::$.results[].name","value":"string"}
+{"classification":"runtime_only","confidence":"very_high","group":0,"kinds":["observed"],"predicate":"field.exists","status":"accepted","subject":"GET /pokemon::$.results[].url","value":true}
+{"classification":"runtime_only","confidence":"high","group":0,"kinds":["observed"],"predicate":"field.nullable","status":"accepted","subject":"GET /pokemon::$.results[].url","value":false}
+{"classification":"runtime_only","confidence":"high","group":0,"kinds":["observed"],"predicate":"field.type","status":"accepted","subject":"GET /pokemon::$.results[].url","value":"string"}
+{"classification":"static_only","confidence":"low","group":0,"kinds":["documented"],"predicate":"filter.supported","status":"supported","subject":"GET /pokemon::?limit","value":true}
+{"classification":"static_only","confidence":"low","group":0,"kinds":["documented"],"predicate":"auth.scheme_required","status":"supported","subject":"pokeapi","value":"none"}

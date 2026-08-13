@@ -1,0 +1,100 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__api_v3_CountryInfo_countryCode
+source:
+  kind: openapi
+  artifact_id: src_4a6a7d5e85f36638ea06f57b6ca2de2e
+  uri: https://nagerholidays.com/openapi/community-v3.json
+  pointer: '#/paths/~1api~1v3~1CountryInfo~1{countryCode}/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /api/v3/CountryInfo/{countryCode}
+  server: https://date.nager.at
+  operation_id: unknown
+  summary: Retrieves detailed information about a specific country
+  description: Provide a valid `ISO 3166-1 alpha-2` country code to retrieve country metadata. The response
+    includes commonly used and official country names, the assigned region, and if available neighboring
+    countries based on geographical borders.
+  tags:
+  - Country
+parameters:
+- name: countryCode
+  in: path
+  required: true
+  type: string
+  default: us
+  description: The 2-letter ISO 3166-1 country code (e.g., "US", "GB").
+  pointer: '#/paths/~1api~1v3~1CountryInfo~1{countryCode}/get/parameters/0'
+body: unknown
+responses:
+- status: '200'
+  description: Returns the requested country information.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1api~1v3~1CountryInfo~1{countryCode}/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.commonName
+  - $.nativeName
+  - $.officialName
+  - $.countryCode
+  - $.region
+  - $.borders
+  - $.borders[]
+  - $.borders[].commonName
+  - $.borders[].nativeName
+  - $.borders[].officialName
+  - $.borders[].countryCode
+  - $.borders[].region
+- status: '404'
+  description: The provided country code is invalid or not recognized.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1api~1v3~1CountryInfo~1{countryCode}/get/responses/404/content/application~1json/schema'
+  schema_paths:
+  - $.type
+  - $.title
+  - $.status
+  - $.detail
+  - $.instance
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '404'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1api~1v3~1CountryInfo~1{countryCode}/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 12 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1api~1v3~1CountryInfo~1{countryCode}/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

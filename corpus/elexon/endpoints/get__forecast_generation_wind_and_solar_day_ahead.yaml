@@ -1,0 +1,143 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__forecast_generation_wind_and_solar_day_ahead
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1forecast~1generation~1wind-and-solar~1day-ahead/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /forecast/generation/wind-and-solar/day-ahead
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Day-ahead generation forecast for wind and solar (DGWS/B1440)
+  description: This endpoint provides day-ahead forecast generation data for wind and solar. This endpoint
+    filters by startTime and provides a maximum data output range of 7 days.
+  tags:
+  - Generation Forecast
+parameters:
+- name: from
+  in: query
+  required: true
+  type: string
+  format: date-time
+  example: '2023-07-18'
+  pointer: '#/paths/~1forecast~1generation~1wind-and-solar~1day-ahead/get/parameters/0'
+- name: to
+  in: query
+  required: true
+  type: string
+  format: date-time
+  example: '2023-07-21'
+  pointer: '#/paths/~1forecast~1generation~1wind-and-solar~1day-ahead/get/parameters/1'
+- name: settlementPeriodFrom
+  in: query
+  required: unknown
+  type: integer
+  format: int32
+  example: 36
+  pointer: '#/paths/~1forecast~1generation~1wind-and-solar~1day-ahead/get/parameters/2'
+- name: settlementPeriodTo
+  in: query
+  required: unknown
+  type: integer
+  format: int32
+  example: 12
+  pointer: '#/paths/~1forecast~1generation~1wind-and-solar~1day-ahead/get/parameters/3'
+- name: processType
+  in: query
+  required: true
+  type: string
+  enum:
+  - all
+  - day ahead
+  - intraday process
+  - intraday total
+  pointer: '#/paths/~1forecast~1generation~1wind-and-solar~1day-ahead/get/parameters/4'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  - csv
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1forecast~1generation~1wind-and-solar~1day-ahead/get/parameters/5'
+body: unknown
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/json
+  - application/xml
+  - text/csv
+  - text/json
+  - text/plain
+  - text/xml
+  schema_pointer: '#/paths/~1forecast~1generation~1wind-and-solar~1day-ahead/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].publishTime
+  - $.data[].processType
+  - $.data[].businessType
+  - $.data[].psrType
+  - $.data[].startTime
+  - $.data[].settlementDate
+  - $.data[].settlementPeriod
+  - $.data[].quantity
+  - $.metadata
+  - $.metadata.datasets
+  - $.metadata.datasets[]
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - format
+    - from
+    - processType
+    - settlementPeriodFrom
+    - settlementPeriodTo
+    - to
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1forecast~1generation~1wind-and-solar~1day-ahead/get/parameters'
+  date_params:
+    value:
+    - from
+    - to
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1forecast~1generation~1wind-and-solar~1day-ahead/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value: unknown
+    basis: absent
+    note: no error responses are documented
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 13 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1forecast~1generation~1wind-and-solar~1day-ahead/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

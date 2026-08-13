@@ -1,0 +1,7 @@
+{"at": "2026-08-12T00:53:06.579681+00:00", "event": "run_start", "api_id": "open_charge_map", "environment": "production", "experiments": ["X-01", "X-02", "X-03"], "collections": ["poi"], "budget": {"max_requests": 20, "spent": 0, "allowed_hosts": ["api.openchargemap.io", "raw.githubusercontent.com"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 3.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "authenticated": false}
+{"at": "2026-08-12T00:53:06.611020+00:00", "event": "experiment_start", "experiment": "X-01", "collection": "poi"}
+{"at": "2026-08-12T00:53:06.674613+00:00", "event": "experiment_end", "experiment": "X-01", "collection": "poi", "status": "inconclusive", "claims": 0, "requests": 1, "budget_remaining": 19}
+{"at": "2026-08-12T00:53:06.674971+00:00", "event": "experiment_start", "experiment": "X-02", "collection": "poi"}
+{"at": "2026-08-12T00:53:09.630911+00:00", "event": "experiment_end", "experiment": "X-02", "collection": "poi", "status": "inconclusive", "claims": 0, "requests": 1, "budget_remaining": 18}
+{"at": "2026-08-12T00:53:09.631395+00:00", "event": "experiment_start", "experiment": "X-03", "collection": "poi"}
+{"at": "2026-08-12T00:53:09.654189+00:00", "event": "experiment_end", "experiment": "X-03", "collection": "poi", "status": "completed", "claims": 0, "requests": 0, "budget_remaining": 18}

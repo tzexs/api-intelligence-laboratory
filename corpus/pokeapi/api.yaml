@@ -1,0 +1,72 @@
+# PokeAPI -- Tier A, no credentials, no OpenAPI, and no timestamps at all.
+#
+# This entry earns its place by being a NEGATIVE case. Proposal 0001 section 6:
+# X-02 must fail at sub-claim 1 here and produce the positive conclusion "no
+# incremental mechanism is available", not an empty section in a report. An
+# experiment framework that can only describe APIs that work is not measuring
+# anything.
+#
+# It also fills three coverage cells nothing else in milestone 1 fills:
+# next-URL pagination, no machine-readable specification, and a collection whose
+# records carry no modification timestamp of any kind.
+
+id: pokeapi
+provider: PokeAPI
+name: PokeAPI v2
+tier: A
+role: development
+environment: production
+api_version: "2"
+
+base_url: https://pokeapi.co/api/v2
+documentation_url: https://pokeapi.co/docs/v2
+allowed_hosts:
+  - pokeapi.co
+
+auth:
+  mode: none
+  required: false
+
+budget:
+  max_requests: 20
+  min_interval_seconds: 1.5
+
+sources:
+  # No OpenAPI document is published, which is itself the point. The only
+  # machine-readable statement available is a human transcription of the docs.
+  - kind: documentation
+    uri: statements.yaml
+    local: true
+    media_type: application/yaml
+
+study_paths: []
+
+collections:
+  - id: pokemon
+    method: GET
+    path: /pokemon
+    url: https://pokeapi.co/api/v2/pokemon
+    page_size_param: limit
+    page_size: 5
+    oversized_page_size: 5000
+    # Deliberately null: there is no candidate time filter to probe, and
+    # inventing one would manufacture a negative result rather than observe it.
+    time_filter_param: null
+    max_pages: 3
+
+coverage:
+  auth: none
+  pagination: next_url,offset
+  incremental: none_available
+  deletion: not_observable
+  rate_limit: none_signalled
+  spec: no_openapi
+  errors: unstructured
+
+notes: >
+  Records in the /pokemon collection are {name, url} references with no
+  timestamp of any kind. The expected outcome is that X-02 terminates at
+  sub-claim 1 with a positive negative: timestamp-based incremental extraction
+  is not available here, and any plan claiming otherwise is unsound. Whether an
+  id-based or full-reload strategy is viable is a separate question this
+  milestone does not attempt to answer.

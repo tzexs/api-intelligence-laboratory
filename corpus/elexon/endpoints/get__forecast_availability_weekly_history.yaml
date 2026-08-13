@@ -1,0 +1,140 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__forecast_availability_weekly_history
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1forecast~1availability~1weekly~1history/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /forecast/availability/weekly/history
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: History of the three-year generation capacity forecast (FOU2T3YW)
+  description: This endpoint provides the latest three-year forecast from a given DateTime
+  tags:
+  - Generation Forecast
+parameters:
+- name: publishTime
+  in: query
+  required: true
+  type: string
+  format: date-time
+  example: '2024-06-07T15:00:00Z'
+  description: The UTC publish time to query. This should be in the format yyyy-MM-ddT:HH:mm:ssZ.
+  pointer: '#/paths/~1forecast~1availability~1weekly~1history/get/parameters/0'
+- name: level
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - total
+  - fuelType
+  - bmUnit
+  example: fuelType
+  description: 'The filter level for the forecast. This can be one of the following: - `total`: the total
+    forecast for the given time period. - `bmUnit`: the forecast for each specified BM unit. - `fuelType`:
+    the forecast aggregated, and optionally filtered by fuel type.'
+  pointer: '#/paths/~1forecast~1availability~1weekly~1history/get/parameters/1'
+- name: bmUnit
+  in: query
+  required: unknown
+  type: array
+  description: 'The BM units to query. Add each unit separately. Either the Elexon ID (Eg: `T_CARR-1`)
+    or National Grid ID (Eg: `CARR-1`) can be used. Between 1 and 10 units should be queried when using
+    the `bmUnit` level.'
+  pointer: '#/paths/~1forecast~1availability~1weekly~1history/get/parameters/2'
+- name: fuelType
+  in: query
+  required: unknown
+  type: array
+  example:
+  - CCGT
+  description: The fuel type to query when using the `fuelType` level. Add each fuel type separately.
+    If no fuel types are supplied, all fuel types will be returned.
+  pointer: '#/paths/~1forecast~1availability~1weekly~1history/get/parameters/3'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  - csv
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1forecast~1availability~1weekly~1history/get/parameters/4'
+body: unknown
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/json
+  - application/xml
+  - text/csv
+  - text/json
+  - text/plain
+  - text/xml
+  schema_pointer: '#/paths/~1forecast~1availability~1weekly~1history/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].dataset
+  - $.data[].publishTime
+  - $.data[].fuelType
+  - $.data[].ngcBmUnit
+  - $.data[].bmUnit
+  - $.data[].outputUsable
+  - $.data[].year
+  - $.data[].calendarWeekNumber
+  - $.metadata
+  - $.metadata.datasets
+  - $.metadata.datasets[]
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - bmUnit
+    - format
+    - fuelType
+    - level
+    - publishTime
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1forecast~1availability~1weekly~1history/get/parameters'
+  date_params:
+    value:
+    - publishTime
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1forecast~1availability~1weekly~1history/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value: unknown
+    basis: absent
+    note: no error responses are documented
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 13 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1forecast~1availability~1weekly~1history/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

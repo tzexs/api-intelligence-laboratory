@@ -1,0 +1,75 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__api_v3_Version
+source:
+  kind: openapi
+  artifact_id: src_4a6a7d5e85f36638ea06f57b6ca2de2e
+  uri: https://nagerholidays.com/openapi/community-v3.json
+  pointer: '#/paths/~1api~1v3~1Version/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /api/v3/Version
+  server: https://date.nager.at
+  operation_id: unknown
+  summary: Retrieve the current version information of the Nager.Date library
+  description: This endpoint returns detailed version information about the Nager.Date implementation
+    running on the server, including the exact NuGet package version used by the API.
+  tags:
+  - Version
+parameters: []
+body: unknown
+responses:
+- status: '200'
+  description: Successfully retrieved version information.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1api~1v3~1Version/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.name
+  - $.version
+- status: '500'
+  description: An unexpected server error occurred.
+  media_types:
+  - application/json
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1api~1v3~1Version/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 2 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1api~1v3~1Version/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

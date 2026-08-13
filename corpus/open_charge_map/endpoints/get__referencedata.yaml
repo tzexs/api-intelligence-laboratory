@@ -1,0 +1,190 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__referencedata
+source:
+  kind: openapi
+  artifact_id: src_b8a18cb73e98f686de43a99916640dd7
+  uri: https://raw.githubusercontent.com/openchargemap/ocm-docs/refs/heads/master/Model/schema/ocm-openapi-spec.yaml
+  pointer: '#/paths/~1referencedata/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /referencedata
+  server: https://api.openchargemap.io/v3
+  operation_id: get-referencedata
+  summary: Core Reference Data
+  description: Returns the core reference data used for looking up IDs such as Connection Types, Operators,
+    Countries etc. This information is useful for UIs such as editing systems or for fetching results
+    in the lighter non-verbose mode, then hydrating POI results back into complex objects.
+parameters:
+- name: countryid
+  in: query
+  required: unknown
+  type: array
+  description: Optional filter on countryid, exact match on a given numeric country id (comma separated
+    list)
+  pointer: '#/paths/~1referencedata/get/parameters/0'
+body: unknown
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1referencedata/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.ChargerTypes
+  - $.ChargerTypes[]
+  - $.ChargerTypes[].ID
+  - $.ChargerTypes[].Title
+  - $.ChargerTypes[].Comments
+  - $.ChargerTypes[].IsFastChargeCapable
+  - $.ConnectionTypes
+  - $.ConnectionTypes[]
+  - $.ConnectionTypes[].FormalName
+  - $.ConnectionTypes[].IsDiscontinued
+  - $.ConnectionTypes[].IsObsolete
+  - $.ConnectionTypes[].ID
+  - $.ConnectionTypes[].Title
+  - $.CheckinStatusTypes
+  - $.CheckinStatusTypes[]
+  - $.CheckinStatusTypes[].ID
+  - $.CheckinStatusTypes[].Title
+  - $.CheckinStatusTypes[].IsAutomatedCheckin
+  - $.CheckinStatusTypes[].IsPositive
+  - $.Countries
+  - $.Countries[]
+  - $.Countries[].ID
+  - $.Countries[].ISOCode
+  - $.Countries[].ContinentCode
+  - $.Countries[].Title
+  - $.CurrentTypes
+  - $.CurrentTypes[]
+  - $.CurrentTypes[].ID
+  - $.CurrentTypes[].Title
+  - $.DataProviders
+  - $.DataProviders[]
+  - $.DataProviders[].WebsiteURL
+  - $.DataProviders[].Comments
+  - $.DataProviders[].DataProviderStatusType
+  - $.DataProviders[].DataProviderStatusType.IsProviderEnabled
+  - $.DataProviders[].DataProviderStatusType.ID
+  - $.DataProviders[].DataProviderStatusType.description
+  - $.DataProviders[].IsRestrictedEdit
+  - $.DataProviders[].IsOpenDataLicensed
+  - $.DataProviders[].IsApprovedImport
+  - $.DataProviders[].License
+  - $.DataProviders[].DateLastImported
+  - $.DataProviders[].ID
+  - $.DataProviders[].Title
+  - $.DataTypes
+  - $.MetadataGroups
+  - $.Operators
+  - $.Operators[]
+  - $.Operators[].WebsiteURL
+  - $.Operators[].Comments
+  - $.Operators[].PhonePrimaryContact
+  - $.Operators[].PhoneSecondaryContact
+  - $.Operators[].IsPrivateIndividual
+  - $.Operators[].AddressInfo
+  - $.Operators[].AddressInfo.ID
+  - $.Operators[].AddressInfo.AddressLine1
+  - $.Operators[].AddressInfo.AddressLine2
+  - $.Operators[].AddressInfo.Town
+  - $.Operators[].AddressInfo.StateOrProvince
+  - $.Operators[].AddressInfo.Postcode
+  - $.Operators[].AddressInfo.CountryID
+  - $.Operators[].AddressInfo.Country
+  - $.Operators[].AddressInfo.Country.ID
+  - $.Operators[].AddressInfo.Country.ISOCode
+  - $.Operators[].AddressInfo.Country.ContinentCode
+  - $.Operators[].AddressInfo.Country.Title
+  - $.Operators[].AddressInfo.Latitude
+  - $.Operators[].AddressInfo.Longitude
+  - $.Operators[].AddressInfo.ContactTelephone1
+  - $.Operators[].AddressInfo.ContactTelephone2
+  - $.Operators[].AddressInfo.ContactEmail
+  - $.Operators[].AddressInfo.AccessComments
+  - $.Operators[].AddressInfo.RelatedURL
+  - $.Operators[].AddressInfo.Distance
+  - $.Operators[].AddressInfo.DistanceUnit
+  - $.Operators[].AddressInfo.Title
+  - $.Operators[].BookingURL
+  - $.Operators[].ContactEmail
+  - $.Operators[].FaultReportEmail
+  - $.Operators[].IsRestrictedEdit
+  - $.Operators[].ID
+  - $.Operators[].Title
+  - $.StatusTypes
+  - $.StatusTypes[]
+  - $.StatusTypes[].IsOperational
+  - $.StatusTypes[].IsUserSelectable
+  - $.StatusTypes[].ID
+  - $.StatusTypes[].Title
+  - $.SubmissionStatusTypes
+  - $.SubmissionStatusTypes[]
+  - $.SubmissionStatusTypes[].ID
+  - $.SubmissionStatusTypes[].Title
+  - $.SubmissionStatusTypes[].IsLive
+  - $.UsageTypes
+  - $.UsageTypes[]
+  - $.UsageTypes[].IsPayAtLocation
+  - $.UsageTypes[].IsMembershipRequired
+  - $.UsageTypes[].IsAccessKeyRequired
+  - $.UsageTypes[].ID
+  - $.UsageTypes[].Title
+  - $.UserCommentTypes
+  - $.UserCommentTypes[]
+  - $.UserCommentTypes[].ID
+  - $.UserCommentTypes[].Title
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - countryid
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1referencedata/get/parameters'
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value:
+      APIKeyQueryString:
+        type: apiKey
+        in: query
+        name: key
+        scheme: unknown
+      APIKeyHeader:
+        type: apiKey
+        in: header
+        name: X-API-Key
+        scheme: unknown
+    basis: spec
+    note: operation requires security scheme(s) ['APIKeyHeader', 'APIKeyQueryString']
+    pointer: '#/security'
+  error_statuses:
+    value: unknown
+    basis: absent
+    note: no error responses are documented
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 104 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1referencedata/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

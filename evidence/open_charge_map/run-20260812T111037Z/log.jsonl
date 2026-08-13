@@ -1,0 +1,13 @@
+{"at": "2026-08-12T11:10:37.415948+00:00", "event": "run_start", "api_id": "open_charge_map", "environment": "production", "endpoints": ["get__openapi", "get__poi", "get__referencedata", "post__comment", "post__mediaitem", "post__profile_authenticate"], "experiments": ["basic"], "budget": {"max_requests": 20, "spent": 0, "allowed_hosts": ["api.openchargemap.io", "raw.githubusercontent.com"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 3.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "credentials": "no credential in $OCM_API_KEY; auth is optional for this API", "dry_run": false}
+{"at": "2026-08-12T11:10:37.463430+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__openapi"}
+{"at": "2026-08-12T11:10:37.901496+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__openapi", "status": "completed", "requests": 1, "budget_remaining": 19}
+{"at": "2026-08-12T11:10:37.901994+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__poi"}
+{"at": "2026-08-12T11:10:40.630640+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__poi", "status": "completed", "requests": 1, "budget_remaining": 18}
+{"at": "2026-08-12T11:10:40.631174+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__referencedata"}
+{"at": "2026-08-12T11:10:43.512716+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__referencedata", "status": "completed", "requests": 1, "budget_remaining": 17}
+{"at": "2026-08-12T11:10:43.513154+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "post__comment"}
+{"at": "2026-08-12T11:10:43.513900+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "post__comment", "status": "blocked", "requests": 0, "budget_remaining": 17}
+{"at": "2026-08-12T11:10:43.514161+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "post__mediaitem"}
+{"at": "2026-08-12T11:10:43.514813+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "post__mediaitem", "status": "blocked", "requests": 0, "budget_remaining": 17}
+{"at": "2026-08-12T11:10:43.515153+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "post__profile_authenticate"}
+{"at": "2026-08-12T11:10:43.516896+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "post__profile_authenticate", "status": "blocked", "requests": 0, "budget_remaining": 17}

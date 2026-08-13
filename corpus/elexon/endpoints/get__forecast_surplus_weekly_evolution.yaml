@@ -1,0 +1,118 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__forecast_surplus_weekly_evolution
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1forecast~1surplus~1weekly~1evolution/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /forecast/surplus/weekly/evolution
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Evolution weekly surplus forecast (OCNMFW, OCNMF3Y)
+  description: This endpoint provides the evolution Generating Plant Operating Surplus covering 2 weeks
+    ahead to 156 weeks ahead in MW values. The weekly API outputs the latest published data for weekly
+    surplus forecast for W+2 to W+156
+  tags:
+  - Surplus Forecast
+parameters:
+- name: year
+  in: query
+  required: true
+  type: integer
+  format: int32
+  pointer: '#/paths/~1forecast~1surplus~1weekly~1evolution/get/parameters/0'
+- name: week
+  in: query
+  required: true
+  type: integer
+  format: int32
+  pointer: '#/paths/~1forecast~1surplus~1weekly~1evolution/get/parameters/1'
+- name: range
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - 52W
+  - 156W
+  pointer: '#/paths/~1forecast~1surplus~1weekly~1evolution/get/parameters/2'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  - csv
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1forecast~1surplus~1weekly~1evolution/get/parameters/3'
+body: unknown
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/json
+  - application/xml
+  - text/csv
+  - text/json
+  - text/plain
+  - text/xml
+  schema_pointer: '#/paths/~1forecast~1surplus~1weekly~1evolution/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].publishTime
+  - $.data[].surplus
+  - $.data[].week
+  - $.data[].year
+  - $.data[].weekStartDate
+  - $.metadata
+  - $.metadata.datasets
+  - $.metadata.datasets[]
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - format
+    - range
+    - week
+    - year
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1forecast~1surplus~1weekly~1evolution/get/parameters'
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value: unknown
+    basis: absent
+    note: no error responses are documented
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 10 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1forecast~1surplus~1weekly~1evolution/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

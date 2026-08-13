@@ -1,0 +1,3 @@
+{"at": "2026-08-12T00:54:38.969270+00:00", "event": "run_start", "api_id": "smard", "environment": "production", "experiments": ["X-03"], "collections": ["index_hour"], "budget": {"max_requests": 20, "spent": 0, "allowed_hosts": ["raw.githubusercontent.com", "smard.api.bund.dev", "www.smard.de"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 2.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "authenticated": false}
+{"at": "2026-08-12T00:54:39.016811+00:00", "event": "experiment_start", "experiment": "X-03", "collection": "index_hour"}
+{"at": "2026-08-12T00:54:39.018320+00:00", "event": "experiment_end", "experiment": "X-03", "collection": "index_hour", "status": "completed", "claims": 0, "requests": 0, "budget_remaining": 20}

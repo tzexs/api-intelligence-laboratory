@@ -1,0 +1,163 @@
+{
+  "apis": {
+    "elexon": {
+      "context": {
+        "api_id": "elexon",
+        "api_version": null,
+        "as_of": "2026-08-12T01:26:49.434946+00:00",
+        "environment": "production",
+        "tenant": null
+      },
+      "counts": {
+        "capability": 12,
+        "claims": 10127,
+        "questions": 10,
+        "resolution": 10107
+      },
+      "digests": {
+        "capability": "477b6696d02555c290cd4670d919a4ffb788e572c6a9f114401bd5b8d75de532",
+        "claims": "d1d379763ef065aad52296cd40b8d35ef23160785ac69eb414cac62e931ac063",
+        "questions": "d80d84bf68d0cd527399f129b489ce74493a6d1a65d420e820aba0c91ac2f7ed",
+        "resolution": "522c41559babda0b99c9d6378770014c813069c76ed8cc793ec962e0d8662c0b"
+      }
+    },
+    "github": {
+      "context": {
+        "api_id": "github",
+        "api_version": "2022-11-28",
+        "as_of": "2026-08-12T01:26:49.434946+00:00",
+        "environment": "production",
+        "tenant": null
+      },
+      "counts": {
+        "capability": 12,
+        "claims": 2432,
+        "questions": 3,
+        "resolution": 2216
+      },
+      "digests": {
+        "capability": "eb57019706761c04afa38ab5c39fb0dd6857c144650c242dbbc0ae8f6ff2e6cb",
+        "claims": "7e9c858172bf5bf661385ab42f94379b276a050c00dbf8b40002d71beb679020",
+        "questions": "2bfd6f86907e52e60860daa9f27d7ba0403ecd2832238bd60df5a41100999a0e",
+        "resolution": "fda0487fb5133e71f30ec1810824a129c7a2d9e64a549f680b9b2cd9b1ee4cb9"
+      }
+    },
+    "mock_provider": {
+      "context": {
+        "api_id": "mock_provider",
+        "api_version": "1.4.0",
+        "as_of": "2026-08-12T01:26:49.434946+00:00",
+        "environment": "simulated",
+        "tenant": null
+      },
+      "counts": {
+        "capability": 12,
+        "claims": 107,
+        "questions": 2,
+        "resolution": 78
+      },
+      "digests": {
+        "capability": "943e3f80e419ac2b04fed3ac5f6f9f7ca5dc5ba5eb76933871d95b7c924961fc",
+        "claims": "03be70775ef8a2219f458dca141b2610f6eb49e17a1b60b0c4234758650a90be",
+        "questions": "e47245c19a645d05aa45f003914b6805fcdcb49eeb802b7136dc96e0dac7e776",
+        "resolution": "32d125bc1f6a31217f581ca560b7a11f57e40c0a8758fe69c68b32a2a3583a98"
+      }
+    },
+    "open_charge_map": {
+      "context": {
+        "api_id": "open_charge_map",
+        "api_version": "3.1",
+        "as_of": "2026-08-12T01:26:49.434946+00:00",
+        "environment": "production",
+        "tenant": null
+      },
+      "counts": {
+        "capability": 12,
+        "claims": 696,
+        "questions": 12,
+        "resolution": 695
+      },
+      "digests": {
+        "capability": "6fc0bde295a56538873679eb21ea40c640163ee45a00fa94b94247b429802795",
+        "claims": "28b1d1c5470458c6cf3b249a270b2bf6c99fe3f86a46007efd6e993f840dc6aa",
+        "questions": "42d352a206d5242132088d373e22ccc6c551d6895b2a1378f4ad2c79a36a6150",
+        "resolution": "f5c1ac392e3fdc3407df548061b326d4de4b9c640d89b4799c308dd9dd136e46"
+      }
+    },
+    "open_meteo": {
+      "context": {
+        "api_id": "open_meteo",
+        "api_version": null,
+        "as_of": "2026-08-12T01:26:49.434946+00:00",
+        "environment": "production",
+        "tenant": null
+      },
+      "counts": {
+        "capability": 12,
+        "claims": 2592,
+        "questions": 8,
+        "resolution": 2563
+      },
+      "digests": {
+        "capability": "22aae2d9f96f4e66eb56daa6ea554c3f8ba3ee1490575ebfebacb67cd4535ac6",
+        "claims": "fa1027b2be8d4973c8a962bd89946a723ec5336eec3a1263994449a5fcfaaf0e",
+        "questions": "5be0d267e527e02aa4613234baef62f7a640c38bec774cb5de129506d9ad30c7",
+        "resolution": "e959c29130bb7842be6d71af918e9692fe91e943884af01942b5c07493b2027a"
+      }
+    },
+    "pokeapi": {
+      "context": {
+        "api_id": "pokeapi",
+        "api_version": "2",
+        "as_of": "2026-08-12T01:26:49.434946+00:00",
+        "environment": "production",
+        "tenant": null
+      },
+      "counts": {
+        "capability": 12,
+        "claims": 26,
+        "questions": 9,
+        "resolution": 25
+      },
+      "digests": {
+        "capability": "cdb84627d70bf697bb5c74222dab6b8058ef14e9f9ef8fe6258fccf2f064d90b",
+        "claims": "baa7bcf8b2e354671081dd0acbbc3b9d48d2dbad012ebfa8b17a4e5466215159",
+        "questions": "83845e1cb0f0e695165e073b41bbfdca86e31456e681e0c73b087d11847e7790",
+        "resolution": "72172689dcaf02edc8e35ffd6508054134d24f2582927d9a5d5ea48d9617078f"
+      }
+    },
+    "smard": {
+      "context": {
+        "api_id": "smard",
+        "api_version": null,
+        "as_of": "2026-08-12T01:26:49.434946+00:00",
+        "environment": "production",
+        "tenant": null
+      },
+      "counts": {
+        "capability": 12,
+        "claims": 54,
+        "questions": 9,
+        "resolution": 50
+      },
+      "digests": {
+        "capability": "7aba94eee1118cce187b047a279c17a5b453ca2781cc5b4757192f6241c29e79",
+        "claims": "8ab06572224ec386cc9aa187a95556eafb81d3e760e008b24a30464bfedbc895",
+        "questions": "0a3333793df1e66886dc1d7a313074f123bf31ddd886ebf47bdf7fadff360522",
+        "resolution": "e7f4f35ad5dfc3986289970a1eb999db78c91e49e616c923247bfce8079adc15"
+      }
+    }
+  },
+  "code_versions": {
+    "extractor.openapi": "v0",
+    "extractor.responses": "v0",
+    "extractor.statements": "v0",
+    "gates": "v0",
+    "heuristics": "v0",
+    "resolver": "v0",
+    "vocabulary": "v0"
+  },
+  "created_at": "2026-08-12T01:26:49.435616+00:00",
+  "note": "First baseline covering the derived view. Captured before C1a/C4a/C3d so their effect on Findings 0001 and 0003 is measurable. Claim layer for github/pokeapi/mock_provider is identical to development-v0.1.lock.json.",
+  "version": "v0.2"
+}

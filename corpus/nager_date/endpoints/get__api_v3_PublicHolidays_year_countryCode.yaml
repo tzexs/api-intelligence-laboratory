@@ -1,0 +1,120 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__api_v3_PublicHolidays_year_countryCode
+source:
+  kind: openapi
+  artifact_id: src_4a6a7d5e85f36638ea06f57b6ca2de2e
+  uri: https://nagerholidays.com/openapi/community-v3.json
+  pointer: '#/paths/~1api~1v3~1PublicHolidays~1{year}~1{countryCode}/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /api/v3/PublicHolidays/{year}/{countryCode}
+  server: https://date.nager.at
+  operation_id: unknown
+  summary: Retrieve the list of all public holidays for the specified year and country
+  description: This endpoint returns all officially recognized public holidays for the given country and
+    year. Each holiday entry includes the local and English holiday names, information about whether the
+    holiday applies nationally or only in specific subdivisions, and the associated holiday type classifications.
+  tags:
+  - PublicHoliday
+parameters:
+- name: year
+  in: path
+  required: true
+  type: integer
+  format: int32
+  default: 2026
+  description: The target year for which public holidays should be retrieved.
+  pointer: '#/paths/~1api~1v3~1PublicHolidays~1{year}~1{countryCode}/get/parameters/0'
+- name: countryCode
+  in: path
+  required: true
+  type: string
+  default: us
+  description: A valid `ISO 3166-1 alpha-2` country code.
+  pointer: '#/paths/~1api~1v3~1PublicHolidays~1{year}~1{countryCode}/get/parameters/1'
+body: unknown
+responses:
+- status: '200'
+  description: Successfully retrieved the list of public holidays.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1api~1v3~1PublicHolidays~1{year}~1{countryCode}/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $[]
+  - $[].date
+  - $[].localName
+  - $[].name
+  - $[].countryCode
+  - $[].fixed
+  - $[].global
+  - $[].counties
+  - $[].counties[]
+  - $[].launchYear
+  - $[].types
+  - $[].types[]
+- status: '400'
+  description: The request was invalid. See the validation details for more information.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1api~1v3~1PublicHolidays~1{year}~1{countryCode}/get/responses/400/content/application~1json/schema'
+  schema_paths:
+  - $.type
+  - $.title
+  - $.status
+  - $.detail
+  - $.instance
+- status: '404'
+  description: The provided country code is invalid or not recognized.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1api~1v3~1PublicHolidays~1{year}~1{countryCode}/get/responses/404/content/application~1json/schema'
+  schema_paths:
+  - $.type
+  - $.title
+  - $.status
+  - $.detail
+  - $.instance
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '404'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1api~1v3~1PublicHolidays~1{year}~1{countryCode}/get/responses'
+  response_shape:
+    value: array_at_root
+    basis: spec
+    note: 12 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1api~1v3~1PublicHolidays~1{year}~1{countryCode}/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

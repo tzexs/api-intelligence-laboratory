@@ -1,0 +1,107 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__date
+source:
+  kind: openapi
+  artifact_id: src_e38804965823bcbd7db06471aa6a2b8b
+  uri: https://api.frankfurter.app/openapi.json
+  pointer: '#/paths/~1{date}/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /{date}
+  server: https://api.frankfurter.dev/v1
+  operation_id: unknown
+  summary: Get rates for a past date
+  description: Returns historical rates for the working day closest to the specified date
+  tags:
+  - historical-rates
+parameters:
+- name: date
+  in: path
+  required: true
+  type: string
+  format: date
+  example: '2024-01-15'
+  description: The date for the historical rates
+  pointer: '#/paths/~1{date}/get/parameters/0'
+- name: base
+  in: query
+  required: false
+  type: unknown
+  default: EUR
+  description: Base currency to convert from
+  pointer: '#/paths/~1{date}/get/parameters/1'
+- name: symbols
+  in: query
+  required: false
+  type: array
+  example: USD,GBP
+  explode: false
+  description: Comma-separated list of currencies to convert to
+  pointer: '#/paths/~1{date}/get/parameters/2'
+body: unknown
+responses:
+- status: '200'
+  description: Historical rates
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1{date}/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.amount
+  - $.base
+  - $.date
+  - $.rates
+- status: '404'
+  description: Resource not found
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1{date}/get/responses/404/content/application~1json/schema'
+  schema_paths:
+  - $.message
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - base
+    - symbols
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1{date}/get/parameters'
+  date_params:
+    value:
+    - date
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1{date}/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '404'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1{date}/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 4 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1{date}/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

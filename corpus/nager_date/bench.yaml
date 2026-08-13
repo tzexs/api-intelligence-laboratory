@@ -1,0 +1,9 @@
+# Investigation defaults for Nager.Date.
+#
+# Path variables here are real data rather than opaque tokens, which is the
+# structural difference this API was added to exercise: an engineer supplies a
+# country and a year, and both are meaningful values a person can choose.
+
+default_parameters:
+  countryCode: DE
+  year: 2026

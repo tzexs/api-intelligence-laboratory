@@ -1,0 +1,21 @@
+# Investigation defaults for Open Charge Map.
+#
+# This API requires an API key. No key is held, so the runtime side plans as
+# BLOCKED missing_credentials. That is a recorded result, not a failure: the
+# endpoints stay in the corpus, `bench show` still works on every one of them,
+# and the documentary surface remains fully investigable.
+#
+# To unblock:  export OCM_API_KEY=...    (the value never enters the repository
+# and is registered with the redactor before the first request)
+
+default_parameters:
+  countrycode: DE
+  # Small on purpose. Experiments need several pages, not much data.
+  maxresults: 5
+
+notes: >
+  Three of the six imported operations are POST. They plan as BLOCKED
+  method_not_allowed, because non-read-only methods are permitted only against
+  sandbox or simulated environments — enforced in lab/acquire/registry.py at
+  corpus-load time, not here. They are left enabled so that the refusal is
+  visible in the evidence rather than hidden by configuration.

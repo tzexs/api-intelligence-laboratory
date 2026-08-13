@@ -1,0 +1,43 @@
+# Frankfurter — the second extensibility test, and the first one aimed at the
+# Workbench rather than at lab/bench.
+#
+# Section 29 Workflow E of the Workbench brief: take an API nobody here has
+# looked at, acquire its specification, import its endpoints, and investigate it
+# through the UI with no change to lab/bench or lab/workbench.
+#
+# Chosen for what it does differently from the existing corpus: reference
+# exchange rates published by the ECB, with a DATE IN THE PATH rather than in a
+# query parameter, and an endpoint whose path segment is the literal word
+# `latest`. Nothing in the corpus has a temporal path variable.
+id: frankfurter
+provider: Frankfurter (European Central Bank data)
+name: Frankfurter exchange rates API
+tier: A
+role: development
+environment: production
+base_url: https://api.frankfurter.dev
+documentation_url: https://frankfurter.dev/
+# api.frankfurter.app is here because the specification is not served from the
+# host that serves the API — api.frankfurter.dev/openapi.json returns 404 while
+# api.frankfurter.app/openapi.json returns the document. This is the SECOND
+# corpus member with that property (Nager.Date was the first), which makes
+# "one API = one host" look like an assumption worth not making.
+allowed_hosts: [api.frankfurter.dev, frankfurter.dev, api.frankfurter.app]
+auth: { mode: none, required: false }
+budget: { max_requests: 15, min_interval_seconds: 1.0 }
+sources:
+  - kind: openapi
+    uri: https://api.frankfurter.app/openapi.json
+    media_type: application/json
+coverage:
+  auth: none
+  pagination: none
+  incremental: none_available
+  deletion: not_observable
+  rate_limit: none_signalled
+  spec: strong_openapi
+  errors: structured
+notes: >
+  Added to answer a question about the Workbench, not about exchange rates.
+  A date carried in the path rather than in a query parameter is the structural
+  property no other corpus member has.

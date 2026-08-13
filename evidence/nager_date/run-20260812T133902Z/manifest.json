@@ -1,0 +1,56 @@
+{
+  "run_id": "run-20260812T133902Z",
+  "api_id": "nager_date",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": null,
+  "code_dirty": true,
+  "started_at": "2026-08-12T13:39:03.005038Z",
+  "finished_at": "2026-08-12T13:39:10.252375Z",
+  "budget": {
+    "max_requests": 20,
+    "spent": 8,
+    "allowed_hosts": [
+      "date.nager.at",
+      "nagerholidays.com"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 1.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "basic",
+    "shape"
+  ],
+  "request_count": 8,
+  "notes": null,
+  "bench": {
+    "endpoints": [
+      "get__api_v3_AvailableCountries",
+      "get__api_v3_CountryInfo_countryCode",
+      "get__api_v3_IsTodayPublicHoliday_countryCode",
+      "get__api_v3_LongWeekend_year_countryCode",
+      "get__api_v3_NextPublicHolidaysWorldwide",
+      "get__api_v3_NextPublicHolidays_countryCode",
+      "get__api_v3_PublicHolidays_year_countryCode",
+      "get__api_v3_Version"
+    ],
+    "experiments": [
+      "basic",
+      "shape"
+    ],
+    "overrides": {},
+    "date_window": {
+      "start": null,
+      "end": null
+    },
+    "credentials": "no credential is required",
+    "dry_run": false,
+    "written_at": "2026-08-12T13:39:10.253318+00:00"
+  }
+}

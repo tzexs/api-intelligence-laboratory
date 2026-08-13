@@ -1,0 +1,7 @@
+{"at": "2026-08-12T11:07:56.169537+00:00", "event": "run_start", "api_id": "elexon", "environment": "production", "endpoints": ["get__generation_outturn_current"], "experiments": ["basic", "shape", "incremental"], "budget": {"max_requests": 25, "spent": 0, "allowed_hosts": ["data.elexon.co.uk", "developer.data.elexon.co.uk"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 2.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "credentials": "no credential is required", "dry_run": false}
+{"at": "2026-08-12T11:07:56.214982+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__generation_outturn_current"}
+{"at": "2026-08-12T11:07:56.822612+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__generation_outturn_current", "status": "completed", "requests": 1, "budget_remaining": 24}
+{"at": "2026-08-12T11:07:56.822927+00:00", "event": "experiment_start", "experiment": "shape", "endpoint": "get__generation_outturn_current"}
+{"at": "2026-08-12T11:07:56.823482+00:00", "event": "experiment_end", "experiment": "shape", "endpoint": "get__generation_outturn_current", "status": "completed", "requests": 1, "budget_remaining": 24}
+{"at": "2026-08-12T11:07:56.823570+00:00", "event": "experiment_start", "experiment": "incremental", "endpoint": "get__generation_outturn_current"}
+{"at": "2026-08-12T11:07:56.823910+00:00", "event": "experiment_end", "experiment": "incremental", "endpoint": "get__generation_outturn_current", "status": "completed", "requests": 1, "budget_remaining": 24}

@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Credentials never enter the repository. api.yaml holds environment-variable
+# references only; the values live here and here is not tracked.
+.env
+.env.*
+!.env.example
+
+# NOTE: runs/, knowledge/ and reports/ are deliberately NOT ignored.
+# Proposal 0001 section 1.1: committing derived artefacts is what makes
+# corpus-wide conclusion diffs visible in git.
+
+# macOS
+.DS_Store

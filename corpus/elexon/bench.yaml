@@ -1,0 +1,22 @@
+# Investigation defaults for the Elexon Insights API.
+#
+# 318 operations from one specification. Most take a from/to window; many also
+# take path variables with no default, and those plan as BLOCKED
+# unresolved_path_variable until an operator supplies a value.
+
+default_parameters:
+  # Elexon serves JSON, XML and CSV from the same operation. Pinning the format
+  # keeps the shape experiment comparing like with like; dropping this
+  # parameter is itself an experiment worth running.
+  format: json
+
+# No date_window is pinned here, so the planner uses a short rolling window a
+# couple of days back — settlement data publishes with a lag, and a window
+# ending "now" returns empty for reasons that have nothing to do with the
+# filter under test. Pass --from/--to to pin a window and make a run repeatable;
+# whichever window was used is recorded in the run manifest either way.
+
+notes: >
+  The distinguishing property of this API is content negotiation across JSON,
+  XML and CSV from one operation. Nothing observed so far establishes that the
+  three representations carry the same records.

@@ -1,0 +1,62 @@
+{
+  "github": {
+    "artifacts": [
+      {
+        "bytes": 2575,
+        "id": "src_6bc0ac8cca128e127e4c07edaa2cb15f",
+        "sha256": "6bc0ac8cca128e127e4c07edaa2cb15f0f0b72099398ed79e9daf15d1562a29f",
+        "uri": "statements.yaml"
+      },
+      {
+        "bytes": 12920264,
+        "id": "src_80850db290cde4eb487e0efb587cf27f",
+        "sha256": "80850db290cde4eb487e0efb587cf27f305e77b6bef96933ed8a09b5169d5b1d",
+        "uri": "https://raw.githubusercontent.com/github/rest-api-description/main/descriptions/api.github.com/api.github.com.json"
+      }
+    ],
+    "claim_count": 2432,
+    "claim_set_sha256": "e7a5c402ef8572c3568b7221ee0539c1d35a72471d97a28325bf2f6cf379fd18",
+    "evidence_count": 2173,
+    "runs": [
+      "run-20260811T173541Z"
+    ]
+  },
+  "mock_provider": {
+    "artifacts": [
+      {
+        "bytes": 2173,
+        "id": "src_4ab41fbfb8d2bc38f3a892e5f6e15407",
+        "sha256": "4ab41fbfb8d2bc38f3a892e5f6e15407e70c454b115d3b9da440b03a255c7019",
+        "uri": "statements.yaml"
+      },
+      {
+        "bytes": 5966,
+        "id": "src_b08854922d47bb3545c2853c6878231b",
+        "sha256": "b08854922d47bb3545c2853c6878231b0257caf88e5f2147819c3eaf49d88536",
+        "uri": "../../mock_provider/openapi.json"
+      }
+    ],
+    "claim_count": 107,
+    "claim_set_sha256": "2043d2d172f7fa1ec5d8da2645fdc8f4309be03b478025cbd6e5dd661e4b7572",
+    "evidence_count": 89,
+    "runs": [
+      "run-20260811T173530Z"
+    ]
+  },
+  "pokeapi": {
+    "artifacts": [
+      {
+        "bytes": 1357,
+        "id": "src_cd3636ee51bf72934fc265e2ad295889",
+        "sha256": "cd3636ee51bf72934fc265e2ad29588996adbfdbf9f665c94b1d10448152376b",
+        "uri": "statements.yaml"
+      }
+    ],
+    "claim_count": 26,
+    "claim_set_sha256": "5bd0b1835e587d183b8c1ec8aaa799a75cf85e955f9bd81ccf59cb0a62d04677",
+    "evidence_count": 18,
+    "runs": [
+      "run-20260811T173531Z"
+    ]
+  }
+}

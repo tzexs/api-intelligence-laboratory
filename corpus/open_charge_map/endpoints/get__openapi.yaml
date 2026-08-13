@@ -1,0 +1,74 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__openapi
+source:
+  kind: openapi
+  artifact_id: src_b8a18cb73e98f686de43a99916640dd7
+  uri: https://raw.githubusercontent.com/openchargemap/ocm-docs/refs/heads/master/Model/schema/ocm-openapi-spec.yaml
+  pointer: '#/paths/~1openapi/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /openapi
+  server: https://api.openchargemap.io/v3
+  operation_id: get-openapi
+  summary: Retrieve OpenAPI definition
+  description: Retrieve the current OpenAPI format (YAML) definition for this API. This is useful for
+    documentation tools, mocking, testing and client generation.
+parameters: []
+body: unknown
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - text/plain
+  schema_pointer: '#/paths/~1openapi/get/responses/200/content/text~1plain/schema'
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value:
+      APIKeyQueryString:
+        type: apiKey
+        in: query
+        name: key
+        scheme: unknown
+      APIKeyHeader:
+        type: apiKey
+        in: header
+        name: X-API-Key
+        scheme: unknown
+    basis: spec
+    note: operation requires security scheme(s) ['APIKeyHeader', 'APIKeyQueryString']
+    pointer: '#/security'
+  error_statuses:
+    value: unknown
+    basis: absent
+    note: no error responses are documented
+  response_shape:
+    value: unknown
+    basis: absent
+    note: no success response schema in the specification
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

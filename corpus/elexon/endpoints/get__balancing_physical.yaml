@@ -1,0 +1,169 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__balancing_physical
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1balancing~1physical/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /balancing/physical
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Physical data per BMU (PN, QPN, MILS, MELS)
+  description: 'This endpoint provides the physical data for a requested BMU. It returns the data valid
+    over a given time range. By default, all of the relevant datasets are returned: PN, QPN, MILS, & MELS.
+    The results from each dataset are transformed to a common response model, with fields not present
+    in all 4 datasets dropped. By default, the from and to parameters filter the data by start time inclusively.
+    I…'
+  tags:
+  - Balancing Mechanism Physical
+parameters:
+- name: bmUnit
+  in: query
+  required: true
+  type: string
+  example: 2__HFLEX001
+  description: The BM Unit to query.
+  pointer: '#/paths/~1balancing~1physical/get/parameters/0'
+- name: from
+  in: query
+  required: true
+  type: string
+  format: date-time
+  example: 2022-09-22T00:00Z
+  description: The "from" start time or settlement date for the filter.
+  pointer: '#/paths/~1balancing~1physical/get/parameters/1'
+- name: to
+  in: query
+  required: true
+  type: string
+  format: date-time
+  example: 2022-09-23T00:00Z
+  description: The "to" start time or settlement date for the filter.
+  pointer: '#/paths/~1balancing~1physical/get/parameters/2'
+- name: settlementPeriodFrom
+  in: query
+  required: unknown
+  type: integer
+  format: int32
+  description: The "from" settlement period for the filter. This should be an integer from 1-50 inclusive.
+  pointer: '#/paths/~1balancing~1physical/get/parameters/3'
+- name: settlementPeriodTo
+  in: query
+  required: unknown
+  type: integer
+  format: int32
+  description: The "to" settlement period for the filter. This should be an integer from 1-50 inclusive.
+  pointer: '#/paths/~1balancing~1physical/get/parameters/4'
+- name: dataset
+  in: query
+  required: unknown
+  type: array
+  example:
+  - PN
+  - MILS
+  description: Datasets to filter. If empty, all datasets will be returned.
+  pointer: '#/paths/~1balancing~1physical/get/parameters/5'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  - csv
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1balancing~1physical/get/parameters/6'
+body: unknown
+responses:
+- status: '200'
+  description: Data retrieved
+  media_types:
+  - application/json
+  - application/xml
+  - text/csv
+  - text/json
+  - text/plain
+  - text/xml
+  schema_pointer: '#/paths/~1balancing~1physical/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].dataset
+  - $.data[].settlementDate
+  - $.data[].settlementPeriod
+  - $.data[].timeFrom
+  - $.data[].timeTo
+  - $.data[].levelFrom
+  - $.data[].levelTo
+  - $.data[].nationalGridBmUnit
+  - $.data[].bmUnit
+  - $.metadata
+  - $.metadata.datasets
+  - $.metadata.datasets[]
+- status: '400'
+  description: Error with query parameters - see response for details
+  media_types: []
+- status: '429'
+  description: Too many requests
+  media_types: []
+- status: '500'
+  description: Server error - please try again later
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - bmUnit
+    - dataset
+    - format
+    - from
+    - settlementPeriodFrom
+    - settlementPeriodTo
+    - to
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1balancing~1physical/get/parameters'
+  date_params:
+    value:
+    - from
+    - to
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1balancing~1physical/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '429'
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1balancing~1physical/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 14 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1balancing~1physical/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

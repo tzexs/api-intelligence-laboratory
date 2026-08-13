@@ -1,0 +1,114 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__datasets_NONBM_stream
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1datasets~1NONBM~1stream/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /datasets/NONBM/stream
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Non-BM STOR (NONBM) stream
+  description: This endpoint provides data about the Short Term Operating Reserves (STOR) that have been
+    made use of by NGESO. This is activity that is outside of the Balancing Mechanism and takes place
+    to meet the need to increase generation or decrease demand. To retrieve data from a particular time
+    window, use the optional start and end time parameters. These times should be expressed as defined
+    within <a hr…
+  tags:
+  - BMRS Datasets
+parameters:
+- name: from
+  in: query
+  required: unknown
+  type: string
+  format: date-time
+  example: 2022-06-25T13:15Z
+  description: The start of the data publish time window.
+  pointer: '#/paths/~1datasets~1NONBM~1stream/get/parameters/0'
+- name: to
+  in: query
+  required: unknown
+  type: string
+  format: date-time
+  example: 2022-06-27T19:45Z
+  description: The end of the data publish time window.
+  pointer: '#/paths/~1datasets~1NONBM~1stream/get/parameters/1'
+body: unknown
+responses:
+- status: '200'
+  description: Data retrieved
+  media_types:
+  - application/json
+  - text/json
+  - text/plain
+  schema_pointer: '#/paths/~1datasets~1NONBM~1stream/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $[]
+  - $[].dataset
+  - $[].publishTime
+  - $[].startTime
+  - $[].settlementDate
+  - $[].settlementPeriod
+  - $[].generation
+- status: '400'
+  description: Error with query parameters - see response for details
+  media_types: []
+- status: '429'
+  description: Too many requests
+  media_types: []
+- status: '500'
+  description: Server error - please try again later
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - from
+    - to
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1datasets~1NONBM~1stream/get/parameters'
+  date_params:
+    value:
+    - from
+    - to
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1datasets~1NONBM~1stream/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '429'
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1datasets~1NONBM~1stream/get/responses'
+  response_shape:
+    value: array_at_root
+    basis: spec
+    note: 7 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1datasets~1NONBM~1stream/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

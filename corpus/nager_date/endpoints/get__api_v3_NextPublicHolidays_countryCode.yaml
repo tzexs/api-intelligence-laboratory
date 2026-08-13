@@ -1,0 +1,90 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__api_v3_NextPublicHolidays_countryCode
+source:
+  kind: openapi
+  artifact_id: src_4a6a7d5e85f36638ea06f57b6ca2de2e
+  uri: https://nagerholidays.com/openapi/community-v3.json
+  pointer: '#/paths/~1api~1v3~1NextPublicHolidays~1{countryCode}/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /api/v3/NextPublicHolidays/{countryCode}
+  server: https://date.nager.at
+  operation_id: unknown
+  summary: Retrieve all upcoming public holidays occurring within the next 365 days for a given country
+  description: The list includes only future holidays relative to the current date and is useful for forecasting,
+    event planning, and applications that provide forward-looking holiday insights.
+  tags:
+  - PublicHoliday
+parameters:
+- name: countryCode
+  in: path
+  required: true
+  type: string
+  default: us
+  description: A valid `ISO 3166-1 alpha-2` country code.
+  pointer: '#/paths/~1api~1v3~1NextPublicHolidays~1{countryCode}/get/parameters/0'
+body: unknown
+responses:
+- status: '200'
+  description: A list of upcoming public holidays for the next 365 days.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1api~1v3~1NextPublicHolidays~1{countryCode}/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $[]
+  - $[].date
+  - $[].localName
+  - $[].name
+  - $[].countryCode
+  - $[].fixed
+  - $[].global
+  - $[].counties
+  - $[].counties[]
+  - $[].launchYear
+  - $[].types
+  - $[].types[]
+- status: '204'
+  description: No upcoming holidays were found for the specified country.
+  media_types:
+  - application/json
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value: unknown
+    basis: absent
+    note: no error responses are documented
+  response_shape:
+    value: array_at_root
+    basis: spec
+    note: 12 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1api~1v3~1NextPublicHolidays~1{countryCode}/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

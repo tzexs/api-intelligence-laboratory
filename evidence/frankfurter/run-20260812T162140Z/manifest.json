@@ -1,0 +1,55 @@
+{
+  "run_id": "run-20260812T162140Z",
+  "api_id": "frankfurter",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": null,
+  "code_dirty": true,
+  "started_at": "2026-08-12T16:21:40.562930Z",
+  "finished_at": "2026-08-12T16:21:42.697524Z",
+  "budget": {
+    "max_requests": 15,
+    "spent": 3,
+    "allowed_hosts": [
+      "api.frankfurter.app",
+      "api.frankfurter.dev",
+      "frankfurter.dev"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 1.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "basic",
+    "shape",
+    "window"
+  ],
+  "request_count": 3,
+  "notes": null,
+  "bench": {
+    "endpoints": [
+      "get__start_date_end_date"
+    ],
+    "experiments": [
+      "basic",
+      "shape",
+      "window"
+    ],
+    "overrides": {},
+    "date_window": {
+      "start": null,
+      "end": null
+    },
+    "accept": null,
+    "extra_header_names": [],
+    "experiment_config": {},
+    "credentials": "no credential is required",
+    "dry_run": false,
+    "written_at": "2026-08-12T16:21:42.698527+00:00"
+  }
+}

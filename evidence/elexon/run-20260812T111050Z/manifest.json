@@ -1,0 +1,58 @@
+{
+  "run_id": "run-20260812T111050Z",
+  "api_id": "elexon",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": null,
+  "code_dirty": true,
+  "started_at": "2026-08-12T11:10:50.569917Z",
+  "finished_at": "2026-08-12T11:10:52.690223Z",
+  "budget": {
+    "max_requests": 25,
+    "spent": 2,
+    "allowed_hosts": [
+      "data.elexon.co.uk",
+      "developer.data.elexon.co.uk"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 2.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "basic"
+  ],
+  "request_count": 2,
+  "notes": null,
+  "bench": {
+    "endpoints": [
+      "get__CDN",
+      "get__balancing_acceptances",
+      "get__balancing_acceptances_acceptanceNumber",
+      "get__balancing_acceptances_all",
+      "get__balancing_acceptances_all_latest",
+      "get__balancing_bid_offer",
+      "get__balancing_bid_offer_all",
+      "get__balancing_dynamic",
+      "get__balancing_dynamic_all",
+      "get__balancing_dynamic_dynamicParameters",
+      "get__balancing_dynamic_dynamicParameters_all",
+      "get__balancing_dynamic_rates"
+    ],
+    "experiments": [
+      "basic"
+    ],
+    "overrides": {},
+    "date_window": {
+      "start": null,
+      "end": null
+    },
+    "credentials": "no credential is required",
+    "dry_run": false,
+    "written_at": "2026-08-12T11:10:52.690842+00:00"
+  }
+}

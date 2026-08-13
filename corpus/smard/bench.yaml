@@ -1,0 +1,20 @@
+# Investigation defaults for SMARD.
+#
+# Every value here is an OPERATOR CHOICE, not something a source stated. They
+# are applied only to endpoints that actually declare a parameter of the same
+# name, so a default cannot leak onto an operation it does not belong to.
+
+default_parameters:
+  # All three are path variables the specification enumerates. These particular
+  # values were picked because they are the combination the SMARD site itself
+  # links to; nothing about them is privileged.
+  filter: 1223          # Stromerzeugung: Braunkohle
+  region: DE
+  resolution: hour
+
+notes: >
+  Two of the three imported endpoints embed a {timestamp} in the path whose
+  legal values are only obtainable from the index endpoint's response. They will
+  plan as BLOCKED unresolved_path_variable, which is the correct result: the
+  laboratory cannot address them from static configuration alone. Recorded in
+  Findings 0003 as L8. Supply a timestamp with --param to investigate them.

@@ -1,0 +1,7 @@
+{"at": "2026-08-12T16:21:40.563033+00:00", "event": "run_start", "api_id": "frankfurter", "environment": "production", "endpoints": ["get__start_date_end_date"], "experiments": ["basic", "shape", "window"], "budget": {"max_requests": 15, "spent": 0, "allowed_hosts": ["api.frankfurter.app", "api.frankfurter.dev", "frankfurter.dev"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 1.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "credentials": "no credential is required", "dry_run": false}
+{"at": "2026-08-12T16:21:40.584472+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__start_date_end_date"}
+{"at": "2026-08-12T16:21:40.775120+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__start_date_end_date", "status": "completed", "requests": 1, "budget_remaining": 14}
+{"at": "2026-08-12T16:21:40.775565+00:00", "event": "experiment_start", "experiment": "shape", "endpoint": "get__start_date_end_date"}
+{"at": "2026-08-12T16:21:40.776766+00:00", "event": "experiment_end", "experiment": "shape", "endpoint": "get__start_date_end_date", "status": "completed", "requests": 1, "budget_remaining": 14}
+{"at": "2026-08-12T16:21:40.777055+00:00", "event": "experiment_start", "experiment": "window", "endpoint": "get__start_date_end_date"}
+{"at": "2026-08-12T16:21:42.696268+00:00", "event": "experiment_end", "experiment": "window", "endpoint": "get__start_date_end_date", "status": "completed", "requests": 2, "budget_remaining": 12}

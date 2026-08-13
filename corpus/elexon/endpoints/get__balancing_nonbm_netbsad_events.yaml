@@ -1,0 +1,153 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__balancing_nonbm_netbsad_events
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1balancing~1nonbm~1netbsad~1events/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /balancing/nonbm/netbsad/events
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Net balancing services adjustment events (NETBSAD)
+  description: This endpoint provides data about the start of NGESO Net Balancing Services Adjustment
+    (NETBSAD) events. An event is a point in time where one of the NETBSAD values has changed from 0 to
+    a value. Each event details the start time of the event and the NETBSAD values associated with the
+    start of the event. By default, the before parameter filters the data by start time. If the settlementPeriodBefor…
+  tags:
+  - Balancing Services Adjustment - Net
+parameters:
+- name: count
+  in: query
+  required: true
+  type: integer
+  format: int32
+  example: 3
+  description: The number of events to return.
+  pointer: '#/paths/~1balancing~1nonbm~1netbsad~1events/get/parameters/0'
+- name: before
+  in: query
+  required: unknown
+  type: string
+  format: date-time
+  description: If specified, filters events to those with a start time before or at the date, or a settlement
+    date before the date if settlementPeriodBefore is also specified. If omitted, latest events are returned.
+  pointer: '#/paths/~1balancing~1nonbm~1netbsad~1events/get/parameters/1'
+- name: settlementPeriodBefore
+  in: query
+  required: unknown
+  type: integer
+  format: int32
+  description: Filters events to those with a settlement period before or at the value. Before parameter
+    must be specified if this is specified.
+  pointer: '#/paths/~1balancing~1nonbm~1netbsad~1events/get/parameters/2'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  - csv
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1balancing~1nonbm~1netbsad~1events/get/parameters/3'
+body: unknown
+responses:
+- status: '200'
+  description: Data retrieved
+  media_types:
+  - application/json
+  - application/xml
+  - text/csv
+  - text/json
+  - text/plain
+  - text/xml
+  schema_pointer: '#/paths/~1balancing~1nonbm~1netbsad~1events/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].startTime
+  - $.data[].settlementDate
+  - $.data[].settlementPeriod
+  - $.data[].netBuyPriceCostAdjustmentEnergy
+  - $.data[].netBuyPriceVolumeAdjustmentEnergy
+  - $.data[].netBuyPriceVolumeAdjustmentSystem
+  - $.data[].buyPricePriceAdjustment
+  - $.data[].netSellPriceCostAdjustmentEnergy
+  - $.data[].netSellPriceVolumeAdjustmentEnergy
+  - $.data[].netSellPriceVolumeAdjustmentSystem
+  - $.data[].sellPricePriceAdjustment
+  - $.metadata
+  - $.metadata.datasets
+  - $.metadata.datasets[]
+- status: '400'
+  description: Error with query parameters - see response for details
+  media_types: []
+- status: '429'
+  description: Too many requests
+  media_types: []
+- status: '500'
+  description: Server error - please try again later
+  media_types: []
+declared:
+  pagination:
+    value: cursor
+    basis: heuristic
+    note: nominated from parameter name(s) ['before', 'count']; the specification declares the parameters,
+      not the contract. Requires the pagination experiment.
+    pointer: '#/paths/~1balancing~1nonbm~1netbsad~1events/get/parameters'
+  pagination_params:
+    value:
+      size: count
+      cursor: before
+    basis: heuristic
+    note: nominated from parameter name(s) ['before', 'count']; the specification declares the parameters,
+      not the contract. Requires the pagination experiment.
+    pointer: '#/paths/~1balancing~1nonbm~1netbsad~1events/get/parameters'
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - before
+    - count
+    - format
+    - settlementPeriodBefore
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1balancing~1nonbm~1netbsad~1events/get/parameters'
+  date_params:
+    value:
+    - before
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1balancing~1nonbm~1netbsad~1events/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '429'
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1balancing~1nonbm~1netbsad~1events/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 16 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1balancing~1nonbm~1netbsad~1events/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

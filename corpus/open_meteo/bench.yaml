@@ -1,0 +1,18 @@
+# Investigation defaults for Open-Meteo.
+
+default_parameters:
+  # latitude and longitude are declared required and the API cannot be called
+  # without them. Berlin, matching the collection the milestone-1 pipeline used,
+  # so runtime observations from the two subsystems are about the same request.
+  latitude: 52.52
+  longitude: 13.41
+  # Without a variable list the response carries only metadata. Requesting one
+  # hourly variable is what makes the columnar structure appear at all — which
+  # is the property this API is in the corpus for.
+  hourly: temperature_2m
+
+notes: >
+  The response is COLUMNAR: parallel arrays under `hourly`, one of which is
+  `time`. Row identity is positional and is asserted by nothing in the payload.
+  The shape experiment should report a columnar candidate rather than an empty
+  collection; Findings 0003 §2.2 records what happened when it could not.

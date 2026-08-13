@@ -1,0 +1,66 @@
+{
+  "run_id": "run-20260812T110137Z",
+  "api_id": "open_meteo",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": null,
+  "code_dirty": true,
+  "started_at": "2026-08-12T11:01:37.680065Z",
+  "finished_at": "2026-08-12T11:01:37.709710Z",
+  "budget": {
+    "max_requests": 20,
+    "spent": 0,
+    "allowed_hosts": [
+      "api.open-meteo.com",
+      "open-meteo.com",
+      "raw.githubusercontent.com"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 1.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "basic",
+    "auth",
+    "shape",
+    "schema",
+    "errors",
+    "pagination",
+    "filter",
+    "window",
+    "ordering",
+    "incremental"
+  ],
+  "request_count": 0,
+  "notes": null,
+  "bench": {
+    "endpoints": [
+      "get__v1_forecast"
+    ],
+    "experiments": [
+      "basic",
+      "auth",
+      "shape",
+      "schema",
+      "errors",
+      "pagination",
+      "filter",
+      "window",
+      "ordering",
+      "incremental"
+    ],
+    "overrides": {},
+    "date_window": {
+      "start": null,
+      "end": null
+    },
+    "credentials": "no credential is required",
+    "dry_run": true,
+    "written_at": "2026-08-12T11:01:37.710106+00:00"
+  }
+}

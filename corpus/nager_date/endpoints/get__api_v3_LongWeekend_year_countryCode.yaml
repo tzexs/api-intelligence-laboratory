@@ -1,0 +1,121 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__api_v3_LongWeekend_year_countryCode
+source:
+  kind: openapi
+  artifact_id: src_4a6a7d5e85f36638ea06f57b6ca2de2e
+  uri: https://nagerholidays.com/openapi/community-v3.json
+  pointer: '#/paths/~1api~1v3~1LongWeekend~1{year}~1{countryCode}/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /api/v3/LongWeekend/{year}/{countryCode}
+  server: https://date.nager.at
+  operation_id: unknown
+  summary: Retrieve all long weekends for a given country and year
+  description: A long weekend is calculated based on public holidays that create an extended break of
+    at least three consecutive days. Optional bridge days-weekdays between a holiday and a weekend-can
+    be included to identify potential extended leave opportunities.
+  tags:
+  - LongWeekend
+parameters:
+- name: year
+  in: path
+  required: true
+  type: integer
+  format: int32
+  default: 2026
+  description: The target year for which long-weekend data should be calculated.
+  pointer: '#/paths/~1api~1v3~1LongWeekend~1{year}~1{countryCode}/get/parameters/0'
+- name: countryCode
+  in: path
+  required: true
+  type: string
+  default: us
+  description: A valid `ISO 3166-1 alpha-2` country code determining the region of interest.
+  pointer: '#/paths/~1api~1v3~1LongWeekend~1{year}~1{countryCode}/get/parameters/1'
+- name: availableBridgeDays
+  in: query
+  required: unknown
+  type: integer
+  format: int32
+  default: 1
+  description: The maximum number of bridge days to include when determining long-weekend opportunities.
+  pointer: '#/paths/~1api~1v3~1LongWeekend~1{year}~1{countryCode}/get/parameters/2'
+- name: subdivisionCode
+  in: query
+  required: unknown
+  type: string
+  description: Narrow the calculation to a specific federal state, province, or subdivision (where supported).
+  pointer: '#/paths/~1api~1v3~1LongWeekend~1{year}~1{countryCode}/get/parameters/3'
+body: unknown
+responses:
+- status: '200'
+  description: Successfully returns the calculated long-weekend results for the specified country and
+    year.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1api~1v3~1LongWeekend~1{year}~1{countryCode}/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $[]
+  - $[].startDate
+  - $[].endDate
+  - $[].dayCount
+  - $[].needBridgeDay
+  - $[].bridgeDays
+  - $[].bridgeDays[]
+- status: '404'
+  description: The provided country code is invalid or not recognized.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1api~1v3~1LongWeekend~1{year}~1{countryCode}/get/responses/404/content/application~1json/schema'
+  schema_paths:
+  - $.type
+  - $.title
+  - $.status
+  - $.detail
+  - $.instance
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - availableBridgeDays
+    - subdivisionCode
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1api~1v3~1LongWeekend~1{year}~1{countryCode}/get/parameters'
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '404'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1api~1v3~1LongWeekend~1{year}~1{countryCode}/get/responses'
+  response_shape:
+    value: array_at_root
+    basis: spec
+    note: 7 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1api~1v3~1LongWeekend~1{year}~1{countryCode}/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

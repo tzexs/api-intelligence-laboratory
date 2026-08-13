@@ -1,0 +1,96 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__forecast_generation_wind_earliest_stream
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1forecast~1generation~1wind~1earliest~1stream/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /forecast/generation/wind/earliest/stream
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Historic view of the earliest forecasted wind generation (WINDFOR) stream
+  description: This endpoint provides the earliest wind generation forecast data. This provides wind generation
+    forecast for wind farms which are visible to the ESO and have operational metering. Updated data is
+    published by NGESO up to 8 times a day at 03:30, 05:30, 08:30, 10:30, 12:30, 16:30, 19:30 and 23:30.
+    Results are filtered by a range of DateTime parameters. This endpoint has an optimised JSON payload
+    a…
+  tags:
+  - Generation Forecast
+parameters:
+- name: from
+  in: query
+  required: true
+  type: string
+  format: date-time
+  pointer: '#/paths/~1forecast~1generation~1wind~1earliest~1stream/get/parameters/0'
+- name: to
+  in: query
+  required: true
+  type: string
+  format: date-time
+  pointer: '#/paths/~1forecast~1generation~1wind~1earliest~1stream/get/parameters/1'
+body: unknown
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/json
+  - text/json
+  - text/plain
+  schema_pointer: '#/paths/~1forecast~1generation~1wind~1earliest~1stream/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $[]
+  - $[].publishTime
+  - $[].startTime
+  - $[].settlementDate
+  - $[].settlementPeriod
+  - $[].generation
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - from
+    - to
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1forecast~1generation~1wind~1earliest~1stream/get/parameters'
+  date_params:
+    value:
+    - from
+    - to
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1forecast~1generation~1wind~1earliest~1stream/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value: unknown
+    basis: absent
+    note: no error responses are documented
+  response_shape:
+    value: array_at_root
+    basis: spec
+    note: 6 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1forecast~1generation~1wind~1earliest~1stream/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

@@ -1,0 +1,7 @@
+{"at": "2026-08-11T17:35:31.774061+00:00", "event": "run_start", "api_id": "pokeapi", "environment": "production", "experiments": ["X-01", "X-02", "X-03"], "collections": ["pokemon"], "budget": {"max_requests": 20, "spent": 0, "allowed_hosts": ["pokeapi.co"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 1.5, "max_retry_after_seconds": 30.0, "max_retries": 2}, "authenticated": false}
+{"at": "2026-08-11T17:35:31.803205+00:00", "event": "experiment_start", "experiment": "X-01", "collection": "pokemon"}
+{"at": "2026-08-11T17:35:37.919704+00:00", "event": "experiment_end", "experiment": "X-01", "collection": "pokemon", "status": "completed", "claims": 23, "requests": 5, "budget_remaining": 15}
+{"at": "2026-08-11T17:35:37.920195+00:00", "event": "experiment_start", "experiment": "X-02", "collection": "pokemon"}
+{"at": "2026-08-11T17:35:39.441954+00:00", "event": "experiment_end", "experiment": "X-02", "collection": "pokemon", "status": "completed", "claims": 0, "requests": 1, "budget_remaining": 14}
+{"at": "2026-08-11T17:35:39.442397+00:00", "event": "experiment_start", "experiment": "X-03", "collection": "pokemon"}
+{"at": "2026-08-11T17:35:39.445661+00:00", "event": "experiment_end", "experiment": "X-03", "collection": "pokemon", "status": "completed", "claims": 0, "requests": 0, "budget_remaining": 14}

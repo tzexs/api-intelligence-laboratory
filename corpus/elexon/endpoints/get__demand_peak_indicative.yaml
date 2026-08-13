@@ -1,0 +1,150 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__demand_peak_indicative
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1demand~1peak~1indicative/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /demand/peak/indicative
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Indicative peak demand per day (S0142, ITSDO, FUELHH)
+  description: Indicative demand peaks using operational metering data are daily maxima values determined
+    from ITSDO and FUELHH data used to determine and visualise Triad. Indicative demand peaks using settlement
+    metering data are daily maxima values determined from metered volume data from the S0142_bpi file.
+    These peaks are not used for Triad visualisation as they are always calculated based on the latest
+    run…
+  tags:
+  - Demand
+parameters:
+- name: data
+  in: query
+  required: true
+  type: string
+  enum:
+  - operational
+  - settlement
+  example: operational
+  description: The type of data. Supports values of 'operational' or 'settlement'.
+  pointer: '#/paths/~1demand~1peak~1indicative/get/parameters/0'
+- name: triadSeasonStartYear
+  in: query
+  required: unknown
+  type: integer
+  format: int32
+  description: A year indicating the Triad season starting on 1 November of the given year, e.g. 2021.
+  pointer: '#/paths/~1demand~1peak~1indicative/get/parameters/1'
+- name: from
+  in: query
+  required: unknown
+  type: string
+  format: date
+  example: '2021-10-01'
+  description: The start of the requested date range.
+  pointer: '#/paths/~1demand~1peak~1indicative/get/parameters/2'
+- name: to
+  in: query
+  required: unknown
+  type: string
+  format: date
+  example: '2021-10-30'
+  description: The end of the requested date range.
+  pointer: '#/paths/~1demand~1peak~1indicative/get/parameters/3'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  - csv
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1demand~1peak~1indicative/get/parameters/4'
+body: unknown
+responses:
+- status: '200'
+  description: Data retrieved
+  media_types:
+  - application/json
+  - application/xml
+  - text/csv
+  - text/json
+  - text/plain
+  - text/xml
+  schema_pointer: '#/paths/~1demand~1peak~1indicative/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].settlementDate
+  - $.data[].settlementPeriod
+  - $.data[].halfHourEndTime
+  - $.data[].demand
+  - $.data[].settlementRunType
+  - $.metadata
+  - $.metadata.datasets
+  - $.metadata.datasets[]
+- status: '400'
+  description: Error with query parameters - see response for details
+  media_types: []
+- status: '429'
+  description: Too many requests
+  media_types: []
+- status: '500'
+  description: Server error - please try again later
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - data
+    - format
+    - from
+    - to
+    - triadSeasonStartYear
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1demand~1peak~1indicative/get/parameters'
+  date_params:
+    value:
+    - from
+    - to
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1demand~1peak~1indicative/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '429'
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1demand~1peak~1indicative/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 10 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1demand~1peak~1indicative/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

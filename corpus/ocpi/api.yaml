@@ -1,0 +1,44 @@
+id: ocpi
+provider: EVRoaming Foundation
+name: OCPI 2.3.0
+tier: B
+role: evaluation
+environment: production
+# PLACEHOLDER. OCPI has no fixed base URL: peers exchange endpoints at runtime
+# through the Versions and Credentials modules. Discovery 01 section 2.1 said API
+# identity is not equivalent to a URL; this is the case that proves it.
+base_url: https://ocpi.github.io/openapi-specification
+documentation_url: https://ocpi.github.io/openapi-specification/ocpi/2.3.0/
+allowed_hosts: [ocpi.github.io, raw.githubusercontent.com]
+auth:
+  mode: bearer
+  env_var: OCPI_TOKEN
+  scheme: Token
+  required: true
+budget: { max_requests: 5, min_interval_seconds: 2.0 }
+sources:
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/ocpi/openapi-specification/master/ocpi/2.3.0/modules/locations/sender-interface.yaml
+    media_type: application/yaml
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/ocpi/openapi-specification/master/ocpi/2.3.0/modules/locations/receiver-interface.yaml
+    media_type: application/yaml
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/ocpi/openapi-specification/master/ocpi/2.3.0/modules/cdrs/sender-interface.yaml
+    media_type: application/yaml
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/ocpi/openapi-specification/master/ocpi/2.3.0/modules/versions/interface.yaml
+    media_type: application/yaml
+collections: []
+coverage:
+  auth: bearer
+  pagination: link_header
+  incremental: timestamp_filter
+  deletion: soft_delete_flag
+  rate_limit: none_signalled
+  spec: strong_openapi
+  errors: structured
+notes: >
+  Role-dependent surface: every module has BOTH a sender-interface and a
+  receiver-interface, and which one applies depends on whether you are CPO or
+  MSP. No corpus member has a surface that varies by the caller's role.

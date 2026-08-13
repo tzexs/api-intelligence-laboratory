@@ -1,0 +1,33 @@
+{
+  "run_id": "run-20260812T013238Z",
+  "api_id": "mock_provider",
+  "environment": "simulated",
+  "lab_version": "0.1.0",
+  "code_revision": null,
+  "code_dirty": true,
+  "started_at": "2026-08-12T01:32:38.283210Z",
+  "finished_at": "2026-08-12T01:32:38.338853Z",
+  "budget": {
+    "max_requests": 60,
+    "spent": 12,
+    "allowed_hosts": [
+      "127.0.0.1"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS",
+      "POST"
+    ],
+    "min_interval_seconds": 0.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "X-01",
+    "X-02",
+    "X-03"
+  ],
+  "request_count": 12,
+  "notes": null
+}

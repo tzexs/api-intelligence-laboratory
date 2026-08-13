@@ -1,0 +1,76 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: post__mediaitem
+source:
+  kind: openapi
+  artifact_id: src_b8a18cb73e98f686de43a99916640dd7
+  uri: https://raw.githubusercontent.com/openchargemap/ocm-docs/refs/heads/master/Model/schema/ocm-openapi-spec.yaml
+  pointer: '#/paths/~1mediaitem/post'
+  importer: openapi/v1
+operation:
+  method: POST
+  path: /mediaitem
+  server: https://api.openchargemap.io/v3
+  operation_id: post-mediaitem
+  summary: Add Media Item (Photo)
+  description: Submit a photo for a specific charging location
+parameters: []
+body:
+  required: unknown
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1mediaitem/post/requestBody/content/application~1json/schema'
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1mediaitem/post/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.status
+  - $.description
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value:
+      UserAuthentication:
+        type: http
+        in: unknown
+        name: unknown
+        scheme: bearer
+    basis: spec
+    note: operation requires security scheme(s) ['UserAuthentication']
+    pointer: '#/paths/~1mediaitem/post/security'
+  error_statuses:
+    value: unknown
+    basis: absent
+    note: no error responses are documented
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 2 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1mediaitem/post/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

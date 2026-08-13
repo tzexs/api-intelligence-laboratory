@@ -1,0 +1,85 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: put__locations_country_code_party_id_location_id_evse_uid_connector_id
+source:
+  kind: openapi
+  artifact_id: src_bcb024ccede0bf010a7f5fbfac6759e4
+  uri: https://raw.githubusercontent.com/ocpi/openapi-specification/master/ocpi/2.3.0/modules/locations/receiver-interface.yaml
+  pointer: '#/paths/~1locations~1{country_code}~1{party_id}~1{location_id}~1{evse_uid}~1{connector_id}/put'
+  importer: openapi/v1
+operation:
+  method: PUT
+  path: /locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}
+  server: https://ocpi.github.io/openapi-specification
+  operation_id: receiverPutConnector
+  summary: Create or replace a Connector
+  description: The CPO pushes a new or updated Connector object to the eMSP. When the PUT only contains
+    a Connector Object, the Receiver SHALL also set the new last_updated value on the parent EVSE and
+    Location Objects.
+  tags:
+  - Locations
+parameters: []
+body:
+  required: true
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1locations~1{country_code}~1{party_id}~1{location_id}~1{evse_uid}~1{connector_id}/put/requestBody/content/application~1json/schema'
+responses:
+- status: '200'
+  media_types: []
+- status: '201'
+  media_types: []
+- status: '400'
+  media_types: []
+- status: '401'
+  media_types: []
+- status: '404'
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value:
+      ocpiAuthorization:
+        type: unknown
+        in: unknown
+        name: unknown
+        scheme: unknown
+    basis: spec
+    note: operation requires security scheme(s) ['ocpiAuthorization']
+    pointer: '#/security'
+  error_statuses:
+    value:
+    - '400'
+    - '401'
+    - '404'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1locations~1{country_code}~1{party_id}~1{location_id}~1{evse_uid}~1{connector_id}/put/responses'
+  response_shape:
+    value: unknown
+    basis: absent
+    note: no success response schema in the specification
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

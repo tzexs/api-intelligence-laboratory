@@ -1,0 +1,31 @@
+id: entsoe
+provider: ENTSO-E
+name: ENTSO-E Transparency Platform RESTful API
+tier: B
+role: evaluation
+environment: production
+base_url: https://web-api.tp.entsoe.eu
+documentation_url: https://transparency.entsoe.eu/
+allowed_hosts: [web-api.tp.entsoe.eu, transparency.entsoe.eu]
+auth:
+  mode: api_key_query
+  env_var: ENTSOE_SECURITY_TOKEN
+  query_param: securityToken
+  required: true
+budget: { max_requests: 10, min_interval_seconds: 3.0 }
+sources:
+  - kind: documentation
+    uri: https://transparency.entsoe.eu/content/static_content/download?path=%2FStatic%20content%2Fweb%20api%2FRestfulAPI_IG.pdf
+    media_type: text/html
+collections: []
+coverage:
+  auth: api_key
+  pagination: none
+  incremental: timestamp_filter
+  deletion: not_observable
+  rate_limit: none_signalled
+  spec: no_openapi
+  errors: structured
+notes: >
+  XML-only responses and no machine-readable specification. The documentation is
+  a PDF behind a portal; the fetched artifact is the portal page, not the PDF.

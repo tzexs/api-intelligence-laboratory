@@ -1,0 +1,129 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__forecast_demand_day_ahead_history
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1forecast~1demand~1day-ahead~1history/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /forecast/demand/day-ahead/history
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: History of the day-ahead demand forecast (NDF, TSDF)
+  description: This endpoint provides the day and day ahead demand forecast and are categorized as National
+    Demand Forecast (NDF) and Transmission System Demand Forecast (TSDF); the forecast values are derived
+    by NGESO and is based on historically metered generation output for Great Britain. The data is updated
+    every 30 minutes and within 15 minutes of the end of the effective Settlement Period. NDF takes into
+    …
+  tags:
+  - Demand Forecast
+parameters:
+- name: publishTime
+  in: query
+  required: true
+  type: string
+  format: date-time
+  pointer: '#/paths/~1forecast~1demand~1day-ahead~1history/get/parameters/0'
+- name: boundary
+  in: query
+  required: unknown
+  type: string
+  description: Omitting this will return only national data. Specifying boundary=zonal will return only
+    zonal data.
+  pointer: '#/paths/~1forecast~1demand~1day-ahead~1history/get/parameters/1'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  - csv
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1forecast~1demand~1day-ahead~1history/get/parameters/2'
+body: unknown
+responses:
+- status: '200'
+  description: Data retrieved
+  media_types:
+  - application/json
+  - application/xml
+  - text/csv
+  - text/json
+  - text/plain
+  - text/xml
+  schema_pointer: '#/paths/~1forecast~1demand~1day-ahead~1history/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].publishTime
+  - $.data[].transmissionSystemDemand
+  - $.data[].nationalDemand
+  - $.data[].startTime
+  - $.data[].settlementDate
+  - $.data[].settlementPeriod
+  - $.data[].boundary
+  - $.metadata
+  - $.metadata.datasets
+  - $.metadata.datasets[]
+- status: '400'
+  description: Error with query parameters - see response for details
+  media_types: []
+- status: '429'
+  description: Too many requests
+  media_types: []
+- status: '500'
+  description: Server error - please try again later
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - boundary
+    - format
+    - publishTime
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1forecast~1demand~1day-ahead~1history/get/parameters'
+  date_params:
+    value:
+    - publishTime
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1forecast~1demand~1day-ahead~1history/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '429'
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1forecast~1demand~1day-ahead~1history/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 12 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1forecast~1demand~1day-ahead~1history/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

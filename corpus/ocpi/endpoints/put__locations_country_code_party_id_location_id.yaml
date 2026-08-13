@@ -1,0 +1,82 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: put__locations_country_code_party_id_location_id
+source:
+  kind: openapi
+  artifact_id: src_bcb024ccede0bf010a7f5fbfac6759e4
+  uri: https://raw.githubusercontent.com/ocpi/openapi-specification/master/ocpi/2.3.0/modules/locations/receiver-interface.yaml
+  pointer: '#/paths/~1locations~1{country_code}~1{party_id}~1{location_id}/put'
+  importer: openapi/v1
+operation:
+  method: PUT
+  path: /locations/{country_code}/{party_id}/{location_id}
+  server: https://ocpi.github.io/openapi-specification
+  operation_id: receiverPutLocation
+  summary: Create or replace a Location
+  description: The CPO pushes available Location objects to the eMSP. PUT can be used to send new Location
+    objects to the eMSP but also to replace existing Locations. The country_code and party_id in the URL
+    SHALL be the same value as the country_code and party_id in the Location object being pushed.
+  tags:
+  - Locations
+parameters: []
+body:
+  required: true
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1locations~1{country_code}~1{party_id}~1{location_id}/put/requestBody/content/application~1json/schema'
+responses:
+- status: '200'
+  media_types: []
+- status: '201'
+  media_types: []
+- status: '400'
+  media_types: []
+- status: '401'
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value:
+      ocpiAuthorization:
+        type: unknown
+        in: unknown
+        name: unknown
+        scheme: unknown
+    basis: spec
+    note: operation requires security scheme(s) ['ocpiAuthorization']
+    pointer: '#/security'
+  error_statuses:
+    value:
+    - '400'
+    - '401'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1locations~1{country_code}~1{party_id}~1{location_id}/put/responses'
+  response_shape:
+    value: unknown
+    basis: absent
+    note: no success response schema in the specification
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

@@ -1,0 +1,12 @@
+{"capability":"deletion_detection","collection":"GET /repos/{owner}/{repo}/issues","ready":false,"reason":"no_claim","requirement":"DL-1","satisfied":false}
+{"capability":"full_load","collection":"GET /repos/{owner}/{repo}/issues","ready":false,"reason":null,"requirement":"FL-1","satisfied":true}
+{"capability":"full_load","collection":"GET /repos/{owner}/{repo}/issues","ready":false,"reason":null,"requirement":"FL-2","satisfied":true}
+{"capability":"full_load","collection":"GET /repos/{owner}/{repo}/issues","ready":false,"reason":"no_claim","requirement":"FL-3","satisfied":false}
+{"capability":"full_load","collection":"GET /repos/{owner}/{repo}/issues","ready":false,"reason":null,"requirement":"FL-4","satisfied":true}
+{"capability":"full_load","collection":"GET /repos/{owner}/{repo}/issues","ready":false,"reason":null,"requirement":"FL-5","satisfied":true}
+{"capability":"incremental_sync","collection":"GET /repos/{owner}/{repo}/issues","ready":false,"reason":null,"requirement":"IN-1","satisfied":true}
+{"capability":"incremental_sync","collection":"GET /repos/{owner}/{repo}/issues","ready":false,"reason":null,"requirement":"IN-2","satisfied":true}
+{"capability":"incremental_sync","collection":"GET /repos/{owner}/{repo}/issues","ready":false,"reason":"evidence_kind_missing","requirement":"IN-3","satisfied":false}
+{"capability":"incremental_sync","collection":"GET /repos/{owner}/{repo}/issues","ready":false,"reason":null,"requirement":"IN-4","satisfied":true}
+{"capability":"incremental_sync","collection":"GET /repos/{owner}/{repo}/issues","ready":false,"reason":null,"requirement":"IN-5","satisfied":true}
+{"capability":"incremental_sync","collection":"GET /repos/{owner}/{repo}/issues","ready":false,"reason":null,"requirement":"IN-6","satisfied":true}

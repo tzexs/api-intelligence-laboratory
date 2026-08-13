@@ -1,0 +1,150 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__datasets_NETBSAD
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1datasets~1NETBSAD/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /datasets/NETBSAD
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Net Balancing Services Adjustment Data (NETBSAD)
+  description: This endpoint provides Net Balancing Services Adjustment data received from NGESO. Net
+    Balancing Services Adjustment data covers the buy/sell price, cost and volume adjustments for each
+    settlement period. By default, the from and to parameters filter the data by time inclusively. If
+    the settlementPeriodFrom or settlementPeriodTo parameters are provided, the corresponding from or
+    to parameter inst…
+  tags:
+  - BMRS Datasets
+parameters:
+- name: from
+  in: query
+  required: true
+  type: string
+  format: date-time
+  example: 2022-10-10T00:00Z
+  description: The "from" start time or settlement date for the filter.
+  pointer: '#/paths/~1datasets~1NETBSAD/get/parameters/0'
+- name: to
+  in: query
+  required: true
+  type: string
+  format: date-time
+  example: 2022-10-17T00:00Z
+  description: The "to" start time or settlement date for the filter.
+  pointer: '#/paths/~1datasets~1NETBSAD/get/parameters/1'
+- name: settlementPeriodFrom
+  in: query
+  required: unknown
+  type: integer
+  format: int32
+  description: The "from" settlement period for the filter. This should be an integer from 1-50 inclusive.
+  pointer: '#/paths/~1datasets~1NETBSAD/get/parameters/2'
+- name: settlementPeriodTo
+  in: query
+  required: unknown
+  type: integer
+  format: int32
+  description: The "to" settlement period for the filter. This should be an integer from 1-50 inclusive.
+  pointer: '#/paths/~1datasets~1NETBSAD/get/parameters/3'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  - csv
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1datasets~1NETBSAD/get/parameters/4'
+body: unknown
+responses:
+- status: '200'
+  description: Data retrieved
+  media_types:
+  - application/json
+  - application/xml
+  - text/csv
+  - text/json
+  - text/plain
+  - text/xml
+  schema_pointer: '#/paths/~1datasets~1NETBSAD/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].dataset
+  - $.data[].settlementDate
+  - $.data[].settlementPeriod
+  - $.data[].netBuyPriceCostAdjustmentEnergy
+  - $.data[].netBuyPriceVolumeAdjustmentEnergy
+  - $.data[].netBuyPriceVolumeAdjustmentSystem
+  - $.data[].buyPricePriceAdjustment
+  - $.data[].netSellPriceCostAdjustmentEnergy
+  - $.data[].netSellPriceVolumeAdjustmentEnergy
+  - $.data[].netSellPriceVolumeAdjustmentSystem
+  - $.data[].sellPricePriceAdjustment
+- status: '400'
+  description: Error with query parameters - see response for details
+  media_types: []
+- status: '429'
+  description: Too many requests
+  media_types: []
+- status: '500'
+  description: Server error - please try again later
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - format
+    - from
+    - settlementPeriodFrom
+    - settlementPeriodTo
+    - to
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1datasets~1NETBSAD/get/parameters'
+  date_params:
+    value:
+    - from
+    - to
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1datasets~1NETBSAD/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '429'
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1datasets~1NETBSAD/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 13 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1datasets~1NETBSAD/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

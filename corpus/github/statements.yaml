@@ -1,0 +1,65 @@
+# Statements transcribed from GitHub's published documentation.
+#
+# Mission section 9 places prose interpretation in the eventual AI layer, so for
+# milestone 1 a person does the transcription and records the exact sentence they
+# relied on. The quote is the provenance: a reader who disagrees with the
+# interpretation can see precisely what was interpreted.
+#
+# These are DOCUMENTED evidence. Under the confidence table, documentation ranks
+# at authority 2 for field.semantic_role -- enough to make a field a candidate
+# worth testing, never enough to satisfy gate IN-3, which requires a
+# demonstration.
+
+statements:
+  - subject:
+      kind: field
+      method: GET
+      path: "/repos/{owner}/{repo}/issues"
+      record_path: "$[].updated_at"
+    predicate: field.semantic_role
+    value: modification_time
+    kind: documented
+    source_url: https://docs.github.com/en/rest/issues/issues#list-repository-issues
+    quote: >
+      Only show results that were last updated after the given time. This is a
+      timestamp in ISO 8601 format. [Transcribed from the description of the
+      `since` query parameter, which is the documentation's clearest statement
+      that issues carry a last-updated instant and that `since` filters on it.]
+
+  - subject:
+      kind: parameter
+      method: GET
+      path: "/repos/{owner}/{repo}/issues"
+      name: since
+    predicate: filter.supported
+    value: true
+    kind: documented
+    source_url: https://docs.github.com/en/rest/issues/issues#list-repository-issues
+    quote: >
+      Only show results that were last updated after the given time. This is a
+      timestamp in ISO 8601 format.
+
+  - subject:
+      kind: collection
+      method: GET
+      path: "/repos/{owner}/{repo}/issues"
+    predicate: collection.max_page_size
+    value: 100
+    kind: documented
+    source_url: https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api
+    quote: >
+      The number of results per page (max 100).
+
+  - subject:
+      kind: collection
+      method: GET
+      path: "/repos/{owner}/{repo}/issues"
+    predicate: collection.pagination_style
+    value: link_header
+    kind: documented
+    source_url: https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api
+    quote: >
+      The response will include a link header with the URLs of the next,
+      previous, first, and last pages of results. [Recorded because GitHub's own
+      OpenAPI description does not represent this mechanism, so the
+      specification and the documentation disagree about what is knowable.]

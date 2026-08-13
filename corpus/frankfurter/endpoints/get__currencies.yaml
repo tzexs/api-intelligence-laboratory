@@ -1,0 +1,64 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__currencies
+source:
+  kind: openapi
+  artifact_id: src_e38804965823bcbd7db06471aa6a2b8b
+  uri: https://api.frankfurter.app/openapi.json
+  pointer: '#/paths/~1currencies/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /currencies
+  server: https://api.frankfurter.dev/v1
+  operation_id: unknown
+  summary: Get available currencies
+  description: Returns a list of available currencies with their full names
+  tags:
+  - metadata
+parameters: []
+body: unknown
+responses:
+- status: '200'
+  description: List of available currencies
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1currencies/get/responses/200/content/application~1json/schema'
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value: unknown
+    basis: absent
+    note: no error responses are documented
+  response_shape:
+    value: unknown
+    basis: absent
+    note: no success response schema in the specification
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

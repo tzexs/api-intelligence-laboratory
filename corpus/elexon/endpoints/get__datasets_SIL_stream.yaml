@@ -1,0 +1,125 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__datasets_SIL_stream
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1datasets~1SIL~1stream/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /datasets/SIL/stream
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Stable Import Limit (SIL) stream
+  description: This endpoint provides Stable Import Limit data received from NGESO. Stable Import Limit
+    is a negative megawatt value, expressing the minimum stable operating level at which a particular
+    BM Unit can import power from the transmission system. If no date window is chosen, the search will
+    default to results from last 24 hours. This endpoint has an optimised JSON payload and is aimed at
+    frequent requ…
+  tags:
+  - BMRS Datasets
+parameters:
+- name: from
+  in: query
+  required: unknown
+  type: string
+  format: date-time
+  example: 2022-07-20T13:15Z
+  description: The start of the data time window.
+  pointer: '#/paths/~1datasets~1SIL~1stream/get/parameters/0'
+- name: to
+  in: query
+  required: unknown
+  type: string
+  format: date-time
+  example: 2022-07-21T13:15Z
+  description: The end of the data time window.
+  pointer: '#/paths/~1datasets~1SIL~1stream/get/parameters/1'
+- name: bmUnit
+  in: query
+  required: unknown
+  type: array
+  example:
+  - T_KILLPG-1
+  description: The BM units to query. Add each unit separately. If no BM unit is selected all BM units
+    will be displayed.
+  pointer: '#/paths/~1datasets~1SIL~1stream/get/parameters/2'
+body: unknown
+responses:
+- status: '200'
+  description: Data retrieved
+  media_types:
+  - application/json
+  - text/json
+  - text/plain
+  schema_pointer: '#/paths/~1datasets~1SIL~1stream/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $[]
+  - $[].dataset
+  - $[].settlementDate
+  - $[].settlementPeriod
+  - $[].time
+  - $[].level
+  - $[].nationalGridBmUnit
+  - $[].bmUnit
+- status: '400'
+  description: Error with query parameters - see response for details
+  media_types: []
+- status: '429'
+  description: Too many requests
+  media_types: []
+- status: '500'
+  description: Server error - please try again later
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - bmUnit
+    - from
+    - to
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1datasets~1SIL~1stream/get/parameters'
+  date_params:
+    value:
+    - from
+    - to
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1datasets~1SIL~1stream/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '429'
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1datasets~1SIL~1stream/get/responses'
+  response_shape:
+    value: array_at_root
+    basis: spec
+    note: 8 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1datasets~1SIL~1stream/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

@@ -1,0 +1,150 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__balancing_acceptances_all
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1balancing~1acceptances~1all/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /balancing/acceptances/all
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Market-wide bid-offer acceptances (BOALF)
+  description: This endpoint provides the bid-offer acceptance data (BOALF) for multiple requested BMUs
+    or all BMUs. It returns the data valid for a single settlement period. The settlement period must
+    be specified as a date and settlement period. The date parameter must be provided in the exact format
+    yyyy-MM-dd.
+  tags:
+  - Bid-Offer Acceptances
+parameters:
+- name: settlementDate
+  in: query
+  required: true
+  type: string
+  format: date
+  example: '2023-01-24'
+  description: The settlement date for the filter.
+  pointer: '#/paths/~1balancing~1acceptances~1all/get/parameters/0'
+- name: settlementPeriod
+  in: query
+  required: true
+  type: integer
+  format: int32
+  example: 39
+  description: The settlement period for the filter. This should be an integer from 1-50 inclusive.
+  pointer: '#/paths/~1balancing~1acceptances~1all/get/parameters/1'
+- name: bmUnit
+  in: query
+  required: unknown
+  type: array
+  example:
+  - T_DINO-2
+  - HUMR-1
+  description: The BM Units to query. Elexon or NGC BMU IDs can be used. If omitted, results for all BM
+    units will be returned.
+  pointer: '#/paths/~1balancing~1acceptances~1all/get/parameters/2'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  - csv
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1balancing~1acceptances~1all/get/parameters/3'
+body: unknown
+responses:
+- status: '200'
+  description: Data retrieved
+  media_types:
+  - application/json
+  - application/xml
+  - text/csv
+  - text/json
+  - text/plain
+  - text/xml
+  schema_pointer: '#/paths/~1balancing~1acceptances~1all/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].settlementDate
+  - $.data[].settlementPeriodFrom
+  - $.data[].settlementPeriodTo
+  - $.data[].timeFrom
+  - $.data[].timeTo
+  - $.data[].levelFrom
+  - $.data[].levelTo
+  - $.data[].nationalGridBmUnit
+  - $.data[].bmUnit
+  - $.data[].acceptanceNumber
+  - $.data[].acceptanceTime
+  - $.data[].deemedBoFlag
+  - $.data[].soFlag
+  - $.data[].storFlag
+  - $.data[].rrFlag
+  - $.metadata
+  - $.metadata.datasets
+  - $.metadata.datasets[]
+- status: '400'
+  description: Error with query parameters - see response for details
+  media_types: []
+- status: '429'
+  description: Too many requests
+  media_types: []
+- status: '500'
+  description: Server error - please try again later
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - bmUnit
+    - format
+    - settlementDate
+    - settlementPeriod
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1balancing~1acceptances~1all/get/parameters'
+  date_params:
+    value:
+    - settlementDate
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1balancing~1acceptances~1all/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '429'
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1balancing~1acceptances~1all/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 20 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1balancing~1acceptances~1all/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

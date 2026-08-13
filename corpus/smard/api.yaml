@@ -1,0 +1,39 @@
+id: smard
+provider: Bundesnetzagentur (SMARD)
+name: SMARD Strommarktdaten
+tier: A
+role: development
+environment: production
+base_url: https://www.smard.de/app
+documentation_url: https://smard.api.bund.dev/
+allowed_hosts: [www.smard.de, smard.api.bund.dev, raw.githubusercontent.com]
+auth: { mode: none, required: false }
+budget: { max_requests: 20, min_interval_seconds: 2.0 }
+sources:
+  # NOTE: published by bundesAPI, a community project. NOT by the
+  # Bundesnetzagentur. The provider does not publish this specification.
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/bundesAPI/smard-api/main/openapi.yaml
+    media_type: application/yaml
+collections:
+  # Only the INDEX endpoint can be configured. The series endpoint's URL embeds a
+  # timestamp that is only knowable from the index response, so it is not
+  # addressable by a static collection URL. That is recorded, not worked around.
+  - id: index_hour
+    method: GET
+    path: /chart_data/{filter}/{region}/index_{resolution}.json
+    url: https://www.smard.de/app/chart_data/1223/DE/index_hour.json
+    page_size_param: null
+    time_filter_param: null
+    max_pages: 2
+coverage:
+  auth: none
+  pagination: none
+  incremental: none_available
+  deletion: not_observable
+  rate_limit: none_signalled
+  spec: weak_openapi
+  errors: http_only
+notes: >
+  The OpenAPI is THIRD-PARTY, not provider-published. Treating it as a provider
+  statement would be a provenance error.

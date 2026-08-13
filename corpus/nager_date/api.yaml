@@ -1,0 +1,44 @@
+# Nager.Date — added to test one claim and nothing else.
+#
+# This API is in the corpus as the EXTENSIBILITY TEST for the experimental
+# bench: section 17 of the PoC brief asks whether a fifth, previously unknown
+# API can be added without changing the framework's core. It was chosen because
+# nobody here had looked at it before, and because it is structurally unlike the
+# first four: bare arrays of objects at the root, path variables that are real
+# data (country code, year) rather than opaque tokens, and no query parameters
+# at all on most operations.
+#
+# It has NOT informed any hypothesis, and it fills no behavioural cell that the
+# corpus lacked. Promoting it beyond this role is a decision to record, not to
+# drift into.
+id: nager_date
+provider: Nager.Date
+name: Nager.Date public holiday API
+tier: A
+role: development
+environment: production
+base_url: https://date.nager.at
+documentation_url: https://date.nager.at/swagger/index.html
+# nagerholidays.com is here because the specification is not served from the
+# API's own host: date.nager.at/openapi/... 301s to it. The documentation page
+# does not mention this, and the URL an engineer would guess
+# (/swagger/v3/swagger.json) returns an HTML docs shell with HTTP 200 — which
+# the bench refused to import rather than parsing into nonsense.
+allowed_hosts: [date.nager.at, nagerholidays.com]
+auth: { mode: none, required: false }
+budget: { max_requests: 20, min_interval_seconds: 1.0 }
+sources:
+  - kind: openapi
+    uri: https://nagerholidays.com/openapi/community-v3.json
+    media_type: application/json
+coverage:
+  auth: none
+  pagination: none
+  incremental: none_available
+  deletion: not_observable
+  rate_limit: none_signalled
+  spec: strong_openapi
+  errors: structured
+notes: >
+  Added to answer a question about the laboratory, not about the API. See
+  docs/findings for what adding it cost.

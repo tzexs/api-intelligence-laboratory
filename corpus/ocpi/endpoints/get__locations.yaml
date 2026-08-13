@@ -1,0 +1,85 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__locations
+source:
+  kind: openapi
+  artifact_id: src_0cc801f577432158503aad20f5a39723
+  uri: https://raw.githubusercontent.com/ocpi/openapi-specification/master/ocpi/2.3.0/modules/locations/sender-interface.yaml
+  pointer: '#/paths/~1locations/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /locations
+  server: https://ocpi.github.io/openapi-specification
+  operation_id: senderGetLocations
+  summary: Get list of Locations
+  description: 'Fetch a list of Locations (paginated) and optionally filter on last_updated using date_from/date_to.
+    If the optional parameters date_from and/or date_to are provided, only Locations with last_updated
+    between the given date_from (including) and date_to (excluding) will be returned. In order for this
+    to work properly, the following logic MUST be implemented accordingly: If an EVSE is updated, also
+    …'
+  tags:
+  - Locations
+parameters: []
+body: unknown
+responses:
+- status: '200'
+  description: Successful response containing a list of Location objects.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1locations/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+- status: '400'
+  media_types: []
+- status: '401'
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value:
+      ocpiAuthorization:
+        type: unknown
+        in: unknown
+        name: unknown
+        scheme: unknown
+    basis: spec
+    note: operation requires security scheme(s) ['ocpiAuthorization']
+    pointer: '#/security'
+  error_statuses:
+    value:
+    - '400'
+    - '401'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1locations/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 2 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1locations/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

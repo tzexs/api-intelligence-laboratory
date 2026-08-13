@@ -1,0 +1,818 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__poi
+source:
+  kind: openapi
+  artifact_id: src_b8a18cb73e98f686de43a99916640dd7
+  uri: https://raw.githubusercontent.com/openchargemap/ocm-docs/refs/heads/master/Model/schema/ocm-openapi-spec.yaml
+  pointer: '#/paths/~1poi/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /poi
+  server: https://api.openchargemap.io/v3
+  operation_id: get-poi
+  summary: Retrieve POI list (sites)
+  description: Used to fetch a list of POIs (sites) within a geographic boundary or near a specific latitude/longitude.
+    This is the primary method for most applications and services to consume data from Open Charge Map.
+parameters:
+- name: output
+  in: query
+  required: unknown
+  type: string
+  default: json
+  description: Optional output format `json`,`geojson`,`xml`,`csv`, JSON is the default and recommended
+    as the highest fidelity.
+  pointer: '#/paths/~1poi/get/parameters/0'
+- name: client
+  in: query
+  required: unknown
+  type: string
+  description: String to identify your client application. Optional but recommended to distinguish your
+    client from other bots/crawlers
+  pointer: '#/paths/~1poi/get/parameters/1'
+- name: maxresults
+  in: query
+  required: unknown
+  type: integer
+  default: 100
+  description: Limit on max number of results returned
+  pointer: '#/paths/~1poi/get/parameters/2'
+- name: countrycode
+  in: query
+  required: unknown
+  type: string
+  description: 2-character ISO Country code to filter to one specific country
+  pointer: '#/paths/~1poi/get/parameters/3'
+- name: countryid
+  in: query
+  required: unknown
+  type: array
+  example: US,GB
+  description: Exact match on a given numeric country id (comma separated list)
+  pointer: '#/paths/~1poi/get/parameters/4'
+- name: latitude
+  in: query
+  required: unknown
+  type: integer
+  description: Latitude for distance calculation and filtering
+  pointer: '#/paths/~1poi/get/parameters/5'
+- name: longitude
+  in: query
+  required: unknown
+  type: number
+  description: Longitude for distance calculation and filtering
+  pointer: '#/paths/~1poi/get/parameters/6'
+- name: distance
+  in: query
+  required: unknown
+  type: number
+  description: Optionally filter results by a max distance from the given latitude/longitude
+  pointer: '#/paths/~1poi/get/parameters/7'
+- name: distanceunit
+  in: query
+  required: unknown
+  type: string
+  default: Miles
+  description: '`miles` or `km` distance unit'
+  pointer: '#/paths/~1poi/get/parameters/8'
+- name: operatorid
+  in: query
+  required: unknown
+  type: array
+  example: 1,2,3
+  description: Exact match on a given EVSE operator id (comma separated list)
+  pointer: '#/paths/~1poi/get/parameters/9'
+- name: connectiontypeid
+  in: query
+  required: unknown
+  type: array
+  example: 1,2,3
+  description: Exact match on a given connection type id (comma separated list)
+  pointer: '#/paths/~1poi/get/parameters/10'
+- name: levelid
+  in: query
+  required: unknown
+  type: array
+  example: 1,2,3
+  description: Exact match on a given charging level (1-3) id (comma separated list)
+  pointer: '#/paths/~1poi/get/parameters/11'
+- name: usagetypeid
+  in: query
+  required: unknown
+  type: array
+  example: 1,2,3
+  description: Exact match on a given usage type id (comma separated list)
+  pointer: '#/paths/~1poi/get/parameters/12'
+- name: statustypeid
+  in: query
+  required: unknown
+  type: array
+  example: 1,2,3
+  description: Exact match on a given status type id (comma separated list)
+  pointer: '#/paths/~1poi/get/parameters/13'
+- name: dataproviderid
+  in: query
+  required: unknown
+  type: array
+  description: Exact match on a given data provider id id (comma separated list).
+  pointer: '#/paths/~1poi/get/parameters/14'
+- name: opendata
+  in: query
+  required: unknown
+  type: boolean
+  description: Use opendata=true for only OCM provided ("Open") data.
+  pointer: '#/paths/~1poi/get/parameters/15'
+- name: includecomments
+  in: query
+  required: unknown
+  type: boolean
+  default: 'false'
+  description: If true, user comments and media items will be include in result set
+  pointer: '#/paths/~1poi/get/parameters/16'
+- name: verbose
+  in: query
+  required: unknown
+  type: boolean
+  default: 'true'
+  description: Set to false to get a smaller result set with null items removed.
+  pointer: '#/paths/~1poi/get/parameters/17'
+- name: compact
+  in: query
+  required: unknown
+  type: boolean
+  default: 'false'
+  description: Set to true to remove reference data objects from output (just returns IDs for common reference
+    data such as DataProvider etc).
+  pointer: '#/paths/~1poi/get/parameters/18'
+- name: camelcase
+  in: query
+  required: unknown
+  type: boolean
+  default: false
+  description: Set to true to get a property names in camelCase format.
+  pointer: '#/paths/~1poi/get/parameters/19'
+- name: chargepointid
+  in: query
+  required: unknown
+  type: string
+  description: Exact match on a given OCM POI ID (comma separated list)
+  pointer: '#/paths/~1poi/get/parameters/20'
+- name: boundingbox
+  in: query
+  required: unknown
+  type: array
+  description: 'Filter results to a given bounding box. specify top left and bottom right box corners
+    as: (lat,lng),(lat2,lng2)'
+  pointer: '#/paths/~1poi/get/parameters/21'
+- name: polygon
+  in: query
+  required: unknown
+  type: string
+  description: Filter results within a given Polygon. Specify an encoded polyline for the polygon shape.
+    Polygon will be automatically closed from the last point to the first point.
+  pointer: '#/paths/~1poi/get/parameters/22'
+- name: polyline
+  in: query
+  required: unknown
+  type: string
+  description: Filter results along an encoded polyline, use with distance param to increase search distance
+    along line. Polyline is expanded into a polygon to cover the search distance.
+  pointer: '#/paths/~1poi/get/parameters/23'
+- name: sortby
+  in: query
+  required: unknown
+  type: string
+  description: Default sort order is based on spatial index but you can optionally sort by `modified_asc`
+    for results in order of modification (oldest to newest), or ` id_asc` for results in order of ID
+  pointer: '#/paths/~1poi/get/parameters/24'
+- name: modifiedsince
+  in: query
+  required: unknown
+  type: string
+  description: Filter to results modified after the given date
+  pointer: '#/paths/~1poi/get/parameters/25'
+- name: greaterthanid
+  in: query
+  required: unknown
+  type: string
+  description: Filter to items with ID greater than given value
+  pointer: '#/paths/~1poi/get/parameters/26'
+body: unknown
+responses:
+- status: '200'
+  description: List of POIs (sites) with associated equipment summary information.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1poi/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $[]
+  - $[].ID
+  - $[].UUID
+  - $[].UserComments
+  - $[].UserComments[]
+  - $[].UserComments[].ID
+  - $[].UserComments[].ChargePointID
+  - $[].UserComments[].CommentTypeID
+  - $[].UserComments[].CommentType
+  - $[].UserComments[].CommentType.ID
+  - $[].UserComments[].CommentType.Title
+  - $[].UserComments[].UserName
+  - $[].UserComments[].Comment
+  - $[].UserComments[].RelatedURL
+  - $[].UserComments[].DateCreated
+  - $[].UserComments[].User
+  - $[].UserComments[].User.ID
+  - $[].UserComments[].User.Username
+  - $[].UserComments[].User.ReputationPoints
+  - $[].UserComments[].User.ProfileImageURL
+  - $[].UserComments[].CheckinStatusTypeID
+  - $[].UserComments[].CheckinStatusType
+  - $[].UserComments[].CheckinStatusType.ID
+  - $[].UserComments[].CheckinStatusType.Title
+  - $[].UserComments[].CheckinStatusType.IsAutomatedCheckin
+  - $[].UserComments[].CheckinStatusType.IsPositive
+  - $[].MediaItems
+  - $[].MediaItems[]
+  - $[].MediaItems[].ID
+  - $[].MediaItems[].ChargePointID
+  - $[].MediaItems[].ItemURL
+  - $[].MediaItems[].ItemThumbnailURL
+  - $[].MediaItems[].Comment
+  - $[].MediaItems[].IsEnabled
+  - $[].MediaItems[].IsVideo
+  - $[].MediaItems[].IsFeaturedItem
+  - $[].MediaItems[].IsExternalResource
+  - $[].MediaItems[].User
+  - $[].MediaItems[].User.ID
+  - $[].MediaItems[].User.Username
+  - $[].MediaItems[].User.ReputationPoints
+  - $[].MediaItems[].User.ProfileImageURL
+  - $[].MediaItems[].DateCreated
+  - $[].IsRecentlyVerified
+  - $[].DateLastVerified
+  - $[].ParentChargePointID
+  - $[].DataProviderID
+  - $[].DataProvidersReference
+  - $[].OperatorID
+  - $[].OperatorsReference
+  - $[].UsageTypeID
+  - $[].UsageCost
+  - $[].AddressInfo
+  - $[].AddressInfo.ID
+  - $[].AddressInfo.AddressLine1
+  - $[].AddressInfo.AddressLine2
+  - $[].AddressInfo.Town
+  - $[].AddressInfo.StateOrProvince
+  - $[].AddressInfo.Postcode
+  - $[].AddressInfo.CountryID
+  - $[].AddressInfo.Country
+  - $[].AddressInfo.Country.ID
+  - $[].AddressInfo.Country.ISOCode
+  - $[].AddressInfo.Country.ContinentCode
+  - $[].AddressInfo.Country.Title
+  - $[].AddressInfo.Latitude
+  - $[].AddressInfo.Longitude
+  - $[].AddressInfo.ContactTelephone1
+  - $[].AddressInfo.ContactTelephone2
+  - $[].AddressInfo.ContactEmail
+  - $[].AddressInfo.AccessComments
+  - $[].AddressInfo.RelatedURL
+  - $[].AddressInfo.Distance
+  - $[].AddressInfo.DistanceUnit
+  - $[].AddressInfo.Title
+  - $[].Connections
+  - $[].Connections[]
+  - $[].Connections[].ID
+  - $[].Connections[].ConnectionTypeID
+  - $[].Connections[].ConnectionType
+  - $[].Connections[].ConnectionType.FormalName
+  - $[].Connections[].ConnectionType.IsDiscontinued
+  - $[].Connections[].ConnectionType.IsObsolete
+  - $[].Connections[].ConnectionType.ID
+  - $[].Connections[].ConnectionType.Title
+  - $[].Connections[].Reference
+  - $[].Connections[].StatusTypeID
+  - $[].Connections[].StatusType
+  - $[].Connections[].StatusType.IsOperational
+  - $[].Connections[].StatusType.IsUserSelectable
+  - $[].Connections[].StatusType.ID
+  - $[].Connections[].StatusType.Title
+  - $[].Connections[].LevelID
+  - $[].Connections[].Level
+  - $[].Connections[].Level.ID
+  - $[].Connections[].Level.Title
+  - $[].Connections[].Level.Comments
+  - $[].Connections[].Level.IsFastChargeCapable
+  - $[].Connections[].Amps
+  - $[].Connections[].Voltage
+  - $[].Connections[].PowerKW
+  - $[].Connections[].CurrentTypeID
+  - $[].Connections[].CurrentType
+  - $[].Connections[].CurrentType.ID
+  - $[].Connections[].CurrentType.Title
+  - $[].Connections[].Quantity
+  - $[].Connections[].Comments
+  - $[].NumberOfPoints
+  - $[].GeneralComments
+  - $[].DatePlanned
+  - $[].DateLastConfirmed
+  - $[].StatusTypeID
+  - $[].DateLastStatusUpdate
+  - $[].MetadataValues
+  - $[].MetadataValues[]
+  - $[].DataQualityLevel
+  - $[].DateCreated
+  - $[].SubmissionStatusTypeID
+  - $[].DataProvider
+  - $[].DataProvider.WebsiteURL
+  - $[].DataProvider.Comments
+  - $[].DataProvider.DataProviderStatusType
+  - $[].DataProvider.DataProviderStatusType.IsProviderEnabled
+  - $[].DataProvider.DataProviderStatusType.ID
+  - $[].DataProvider.DataProviderStatusType.description
+  - $[].DataProvider.IsRestrictedEdit
+  - $[].DataProvider.IsOpenDataLicensed
+  - $[].DataProvider.IsApprovedImport
+  - $[].DataProvider.License
+  - $[].DataProvider.DateLastImported
+  - $[].DataProvider.ID
+  - $[].DataProvider.Title
+  - $[].OperatorInfo
+  - $[].OperatorInfo.WebsiteURL
+  - $[].OperatorInfo.Comments
+  - $[].OperatorInfo.PhonePrimaryContact
+  - $[].OperatorInfo.PhoneSecondaryContact
+  - $[].OperatorInfo.IsPrivateIndividual
+  - $[].OperatorInfo.AddressInfo
+  - $[].OperatorInfo.AddressInfo.ID
+  - $[].OperatorInfo.AddressInfo.AddressLine1
+  - $[].OperatorInfo.AddressInfo.AddressLine2
+  - $[].OperatorInfo.AddressInfo.Town
+  - $[].OperatorInfo.AddressInfo.StateOrProvince
+  - $[].OperatorInfo.AddressInfo.Postcode
+  - $[].OperatorInfo.AddressInfo.CountryID
+  - $[].OperatorInfo.AddressInfo.Country
+  - $[].OperatorInfo.AddressInfo.Country.ID
+  - $[].OperatorInfo.AddressInfo.Country.ISOCode
+  - $[].OperatorInfo.AddressInfo.Country.ContinentCode
+  - $[].OperatorInfo.AddressInfo.Country.Title
+  - $[].OperatorInfo.AddressInfo.Latitude
+  - $[].OperatorInfo.AddressInfo.Longitude
+  - $[].OperatorInfo.AddressInfo.ContactTelephone1
+  - $[].OperatorInfo.AddressInfo.ContactTelephone2
+  - $[].OperatorInfo.AddressInfo.ContactEmail
+  - $[].OperatorInfo.AddressInfo.AccessComments
+  - $[].OperatorInfo.AddressInfo.RelatedURL
+  - $[].OperatorInfo.AddressInfo.Distance
+  - $[].OperatorInfo.AddressInfo.DistanceUnit
+  - $[].OperatorInfo.AddressInfo.Title
+  - $[].OperatorInfo.BookingURL
+  - $[].OperatorInfo.ContactEmail
+  - $[].OperatorInfo.FaultReportEmail
+  - $[].OperatorInfo.IsRestrictedEdit
+  - $[].OperatorInfo.ID
+  - $[].OperatorInfo.Title
+  - $[].UsageType
+  - $[].UsageType.IsPayAtLocation
+  - $[].UsageType.IsMembershipRequired
+  - $[].UsageType.IsAccessKeyRequired
+  - $[].UsageType.ID
+  - $[].UsageType.Title
+  - $[].StatusType
+  - $[].StatusType.IsOperational
+  - $[].StatusType.IsUserSelectable
+  - $[].StatusType.ID
+  - $[].StatusType.Title
+  - $[].SubmissionStatus
+  - $[].SubmissionStatus.ID
+  - $[].SubmissionStatus.Title
+  - $[].SubmissionStatus.IsLive
+  example:
+    Example Results:
+    - DataProvider:
+        WebsiteURL: http://openchargemap.org
+        Comments: null
+        DataProviderStatusType:
+          IsProviderEnabled: true
+          ID: 1
+          description: Manual Data Entry
+        IsRestrictedEdit: false
+        IsOpenDataLicensed: true
+        IsApprovedImport: true
+        License: Licensed under Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+        DateLastImported: null
+        ID: 1
+        description: Open Charge Map Contributors
+      OperatorInfo:
+        WebsiteURL: https://www.afconev.co.il/
+        Comments: null
+        PhonePrimaryContact: null
+        PhoneSecondaryContact: null
+        IsPrivateIndividual: false
+        AddressInfo: null
+        BookingURL: null
+        ContactEmail: null
+        FaultReportEmail: null
+        IsRestrictedEdit: false
+        ID: 3435
+        description: Afcon (Israel)
+      UsageType:
+        IsPayAtLocation: false
+        IsMembershipRequired: true
+        IsAccessKeyRequired: true
+        ID: 4
+        description: Public - Membership Required
+      StatusType:
+        IsOperational: true
+        IsUserSelectable: true
+        ID: 50
+        description: Operational
+      SubmissionStatus:
+        IsLive: true
+        ID: 200
+        description: Submission Published
+      UserComments: null
+      PercentageSimilarity: null
+      MediaItems: null
+      IsRecentlyVerified: true
+      DateLastVerified: '2021-11-07T16:36:00Z'
+      ID: 189853
+      UUID: 1686CE5C-95E8-450B-93C3-95D1B1AF98D4
+      ParentChargePointID: null
+      DataProviderID: 1
+      DataProvidersReference: null
+      OperatorID: 3435
+      OperatorsReference: null
+      UsageTypeID: 4
+      UsageCost: null
+      AddressInfo:
+        ID: 190212
+        description: בית משה
+        AddressLine1: כצנלסון 10
+        AddressLine2: null
+        Town: Ashkelon
+        StateOrProvince: South District
+        Postcode: '78100'
+        CountryID: 111
+        Country:
+          ISOCode: IL
+          ContinentCode: AS
+          ID: 111
+          description: Israel
+        Latitude: 31.66148706692408
+        Longitude: 34.587748089749425
+        ContactTelephone1: null
+        ContactTelephone2: null
+        ContactEmail: null
+        AccessComments: null
+        RelatedURL: https://account.afconev.co.il/findCharger?31.6615343,34.5873913,20z,%D7%9B%D7%A6%D7%A0%D7%9C%D7%A1%D7%95%D7%9F%2010%20%D7%90%D7%A9%D7%A7%D7%9C%D7%95%D7%9F,494si
+        Distance: null
+        DistanceUnit: 0
+      Connections:
+      - ID: 307235
+        ConnectionTypeID: 25
+        ConnectionType:
+          FormalName: IEC 62196-2 Type 2
+          IsDiscontinued: false
+          IsObsolete: false
+          ID: 25
+          description: Type 2 (Socket Only)
+        Reference: null
+        StatusTypeID: 50
+        StatusType:
+          IsOperational: true
+          IsUserSelectable: true
+          ID: 50
+          description: Operational
+        LevelID: 2
+        Level:
+          Comments: Over 2 kW, usually non-domestic socket type
+          IsFastChargeCapable: false
+          ID: 2
+          description: 'Level 2 : Medium (Over 2kW)'
+        Amps: null
+        Voltage: null
+        PowerKW: 22
+        CurrentTypeID: 20
+        CurrentType:
+          Description: Alternating Current - Three Phase
+          ID: 20
+          description: AC (Three-Phase)
+        Quantity: 3
+        Comments: null
+      - ID: 307236
+        ConnectionTypeID: 33
+        ConnectionType:
+          FormalName: IEC 62196-3 Configuration FF
+          IsDiscontinued: false
+          IsObsolete: false
+          ID: 33
+          description: CCS (Type 2)
+        Reference: null
+        StatusTypeID: 50
+        StatusType:
+          IsOperational: true
+          IsUserSelectable: true
+          ID: 50
+          description: Operational
+        LevelID: 3
+        Level:
+          Comments: 40KW and Higher
+          IsFastChargeCapable: true
+          ID: 3
+          description: 'Level 3:  High (Over 40kW)'
+        Amps: null
+        Voltage: null
+        PowerKW: 50
+        CurrentTypeID: 30
+        CurrentType:
+          Description: Direct Current
+          ID: 30
+          description: DC
+        Quantity: 1
+        Comments: null
+      NumberOfPoints: 4
+      GeneralComments: null
+      DatePlanned: null
+      DateLastConfirmed: null
+      StatusTypeID: 50
+      DateLastStatusUpdate: '2021-11-07T16:36:00Z'
+      MetadataValues: null
+      DataQualityLevel: 1
+      DateCreated: '2021-11-07T16:36:00Z'
+      SubmissionStatusTypeID: 200
+    - ID: 148527
+      UUID: 4C524AA1-3413-4D56-804C-480304FEB0FB
+      UserComments:
+      - ID: string
+        ChargePointID: 0
+        CommentTypeID: 0
+        CommentType:
+          ID: 0
+          Title: string
+        UserName: string
+        Comment: string
+        RelatedURL: string
+        DateCreated: '2019-08-24T14:15:22Z'
+        User:
+          ID: 0
+          Username: string
+          ReputationPoints: 0
+          ProfileImageURL: string
+        CheckinStatusTypeID: 0
+        CheckinStatusType:
+          ID: 0
+          Title: string
+          IsAutomatedCheckin: true
+          IsPositive: true
+      MediaItems:
+      - ID: string
+        ChargePointID: string
+        ItemURL: string
+        ItemThumbnailURL: string
+        Comment: string
+        IsEnabled: true
+        IsVideo: true
+        IsFeaturedItem: true
+        IsExternalResource: true
+        User:
+          ID: 0
+          Username: string
+          ReputationPoints: 0
+          ProfileImageURL: string
+        DateCreated: string
+      IsRecentlyVerified: true
+      DateLastVerified: '2020-02-04T06:33:00Z'
+      ParentChargePointID: 0
+      DataProviderID: 1
+      DataProvidersReference: string
+      OperatorID: 3
+      OperatorsReference: PG-84306
+      UsageTypeID: 4
+      UsageCost: See network operators app for current charges
+      AddressInfo:
+        ID: 148879
+        AddressLine1: Buttsgrove Way
+        AddressLine2: null
+        Town: Huntingdon
+        StateOrProvince: string
+        Postcode: PE29 1PE
+        CountryID: 1
+        Country:
+          ID: 1
+          ISOCode: GB
+          ContinentCode: EU
+          Title: United Kingdom
+        Latitude: 52.343197
+        Longitude: -0.170632
+        ContactTelephone1: null
+        ContactTelephone2: null
+        ContactEmail: string
+        AccessComments: string
+        RelatedURL: null
+        Distance: null
+        DistanceUnit: 1
+        Title: string
+      Connections:
+      - ID: 206241
+        ConnectionTypeID: 25
+        ConnectionType:
+          FormalName: IEC 62196-2 Type 2
+          IsDiscontinued: false
+          IsObsolete: false
+          ID: 25
+          Title: Type 2 (Socket Only)
+        Reference: null
+        StatusTypeID: 50
+        StatusType:
+          IsOperational: true
+          IsUserSelectable: true
+          ID: 50
+          Title: Operational
+        LevelID: 2
+        Level:
+          ID: 2
+          Title: 'Level 2 : Medium (Over 2kW)'
+          Comments: Over 2 kW, usually non-domestic socket type
+          IsFastChargeCapable: true
+        Amps: 32
+        Voltage: 230
+        PowerKW: 7.4
+        CurrentTypeID: 10
+        CurrentType:
+          ID: 10
+          Title: AC (Single-Phase)
+        Quantity: 2
+        Comments: string
+      NumberOfPoints: 2
+      GeneralComments: This is an open charge unit installed at the Coneygear Centre at Buttsgrove Way,
+        Huntingdon
+      DatePlanned: '2020-02-04T06:33:00Z'
+      DateLastConfirmed: '2020-02-04T06:33:00Z'
+      StatusTypeID: 50
+      DateLastStatusUpdate: '2020-02-04T06:33:00Z'
+      MetadataValues:
+      - null
+      DataQualityLevel: 5
+      DateCreated: '2020-02-04T06:33:00Z'
+      SubmissionStatusTypeID: 200
+      DataProvider:
+        WebsiteURL: https://openchargemap.org
+        Comments: string
+        DataProviderStatusType:
+          IsProviderEnabled: true
+          ID:
+          - 1
+          description:
+          - Manual Data Entry
+        IsRestrictedEdit: false
+        IsOpenDataLicensed: null - true
+        IsApprovedImport: null - true
+        License: Licensed under Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+        DateLastImported: null - '2020-02-04T23:09:00Z'
+        ID: 1
+        Title: Open Charge Map Contributors
+      OperatorInfo:
+        WebsiteURL: http://www.pod-point.com/
+        Comments: null
+        PhonePrimaryContact: null
+        PhoneSecondaryContact: null
+        IsPrivateIndividual: false
+        AddressInfo:
+          ID: 148879
+          AddressLine1: Buttsgrove Way
+          AddressLine2: null
+          Town: Huntingdon
+          StateOrProvince: string
+          Postcode: PE29 1PE
+          CountryID: 1
+          Country:
+            ID: 1
+            ISOCode: GB
+            ContinentCode: EU
+            Title: United Kingdom
+          Latitude: 52.343197
+          Longitude: -0.170632
+          ContactTelephone1: null
+          ContactTelephone2: null
+          ContactEmail: string
+          AccessComments: string
+          RelatedURL: null
+          Distance: null
+          DistanceUnit: 1
+          Title: string
+        BookingURL: string
+        ContactEmail: enquiries@pod-point.com
+        FaultReportEmail: enquiries@pod-point.com
+        IsRestrictedEdit: true
+        ID: 0
+        Title: POD Point (UK)
+      UsageType:
+        IsPayAtLocation: true
+        IsMembershipRequired: true
+        IsAccessKeyRequired: true
+        ID: 0
+        Title: Public - Membership Required
+      StatusType:
+        IsOperational: true
+        IsUserSelectable: true
+        ID: 50
+        Title: Operational
+      SubmissionStatus:
+        ID: 200
+        Title: string
+        IsLive: false
+declared:
+  pagination:
+    value: size_only
+    basis: heuristic
+    note: nominated from parameter name(s) ['maxresults']; the specification declares the parameters,
+      not the contract. Requires the pagination experiment.
+    pointer: '#/paths/~1poi/get/parameters'
+  pagination_params:
+    value:
+      size: maxresults
+    basis: heuristic
+    note: nominated from parameter name(s) ['maxresults']; the specification declares the parameters,
+      not the contract. Requires the pagination experiment.
+    pointer: '#/paths/~1poi/get/parameters'
+  ordering:
+    value:
+    - sortby
+    basis: heuristic
+    note: nominated from parameter names; the effect on result order is untested
+    pointer: '#/paths/~1poi/get/parameters'
+  filters:
+    value:
+    - boundingbox
+    - camelcase
+    - chargepointid
+    - client
+    - compact
+    - connectiontypeid
+    - countrycode
+    - countryid
+    - dataproviderid
+    - distance
+    - distanceunit
+    - greaterthanid
+    - includecomments
+    - latitude
+    - levelid
+    - longitude
+    - maxresults
+    - modifiedsince
+    - opendata
+    - operatorid
+    - output
+    - polygon
+    - polyline
+    - sortby
+    - statustypeid
+    - usagetypeid
+    - verbose
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1poi/get/parameters'
+  date_params:
+    value:
+    - modifiedsince
+    - opendata
+    - operatorid
+    basis: heuristic
+    note: nominated from parameter names only; no date format is declared, so these may not be temporal
+      at all
+    pointer: '#/paths/~1poi/get/parameters'
+  authentication:
+    value:
+      APIKeyQueryString:
+        type: apiKey
+        in: query
+        name: key
+        scheme: unknown
+      APIKeyHeader:
+        type: apiKey
+        in: header
+        name: X-API-Key
+        scheme: unknown
+    basis: spec
+    note: operation requires security scheme(s) ['APIKeyHeader', 'APIKeyQueryString']
+    pointer: '#/security'
+  error_statuses:
+    value: unknown
+    basis: absent
+    note: no error responses are documented
+  response_shape:
+    value: array_at_root
+    basis: spec
+    note: 182 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1poi/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

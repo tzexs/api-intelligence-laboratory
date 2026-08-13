@@ -1,0 +1,83 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__cdrs
+source:
+  kind: openapi
+  artifact_id: src_073e88d9c665958d2916cc9a887593b5
+  uri: https://raw.githubusercontent.com/ocpi/openapi-specification/master/ocpi/2.3.0/modules/cdrs/sender-interface.yaml
+  pointer: '#/paths/~1cdrs/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /cdrs
+  server: https://ocpi.github.io/openapi-specification
+  operation_id: senderGetCdrs
+  summary: Get list of CDRs
+  description: Fetch CDRs from the CPO's system. If additional parameters date_from and/or date_to are
+    provided, only CDRs with last_updated between the given date_from (including) and date_to (excluding)
+    will be returned. This request is paginated.
+  tags:
+  - CDRs
+parameters: []
+body: unknown
+responses:
+- status: '200'
+  description: Successful response containing a list of CDRs.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1cdrs/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+- status: '400'
+  media_types: []
+- status: '401'
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value:
+      ocpiAuthorization:
+        type: unknown
+        in: unknown
+        name: unknown
+        scheme: unknown
+    basis: spec
+    note: operation requires security scheme(s) ['ocpiAuthorization']
+    pointer: '#/security'
+  error_statuses:
+    value:
+    - '400'
+    - '401'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1cdrs/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 2 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1cdrs/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

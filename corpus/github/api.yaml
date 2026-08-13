@@ -1,0 +1,84 @@
+# GitHub REST API -- Tier A, no credentials required.
+#
+# Chosen for behavioural reasons, not brand: Link-header pagination that its own
+# OpenAPI does not describe, a `since` filter whose boundary semantics are worth
+# testing, rate-limit headers on every response, and a specification large and
+# rigorous enough to be a fair test of "strong OpenAPI".
+#
+# Unauthenticated GitHub allows 60 requests per hour. The budget below is set
+# well under that on purpose: a run that quietly overshoots would poison every
+# rate-limit observation that follows it, so exceeding it aborts the run.
+# Setting GITHUB_TOKEN raises the ceiling to 5000/hour but is never required.
+
+id: github
+provider: GitHub
+name: GitHub REST API
+tier: A
+role: development
+environment: production
+api_version: "2022-11-28"
+
+base_url: https://api.github.com
+documentation_url: https://docs.github.com/en/rest
+allowed_hosts:
+  - api.github.com
+  - raw.githubusercontent.com
+
+auth:
+  mode: bearer
+  env_var: GITHUB_TOKEN
+  scheme: Bearer
+  # Unauthenticated access works; the laboratory proceeds without credentials
+  # rather than refusing to run.
+  required: false
+
+budget:
+  max_requests: 25
+  min_interval_seconds: 2.0
+  max_retry_after_seconds: 30.0
+
+sources:
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/github/rest-api-description/main/descriptions/api.github.com/api.github.com.json
+    media_type: application/json
+  - kind: documentation
+    uri: statements.yaml
+    local: true
+    media_type: application/yaml
+
+study_paths:
+  - /repos/{owner}/{repo}/issues
+
+collections:
+  - id: issues
+    method: GET
+    path: /repos/{owner}/{repo}/issues
+    # A public repository with enough issue history to page through. Read-only.
+    url: https://api.github.com/repos/pallets/flask/issues
+    baseline_params:
+      state: all
+      sort: updated
+      direction: desc
+    page_size_param: per_page
+    page_size: 5
+    # GitHub documents a maximum of 100. Asking for more tests whether it
+    # clamps silently or rejects.
+    oversized_page_size: 200
+    time_filter_param: since
+    max_pages: 3
+
+coverage:
+  auth: none,bearer
+  pagination: link_header
+  incremental: timestamp_filter
+  deletion: hard_unobservable
+  rate_limit: headers,retry_after
+  spec: strong_openapi
+  errors: structured
+
+notes: >
+  The interesting property for this laboratory is that GitHub's OpenAPI does not
+  describe Link-header pagination at all, so the mechanism is discoverable only
+  at runtime. Deletion of an issue is not exposed through the list endpoint,
+  which makes GitHub the corpus's first genuine "deletion is not observable"
+  case rather than a gap in our knowledge.

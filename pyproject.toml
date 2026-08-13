@@ -1,0 +1,74 @@
+[project]
+name = "api-intelligence-laboratory"
+version = "0.1.0"
+description = "An empirical research environment for API ingestion knowledge"
+requires-python = ">=3.13"
+dependencies = [
+    "pydantic>=2.9",
+    "httpx>=0.27",
+    "typer>=0.12",
+    "structlog>=24.4",
+    "pyyaml>=6.0",
+    "jsonschema>=4.23",
+]
+
+[project.optional-dependencies]
+mock = [
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+]
+# The Experimental API Workbench. Same two packages as the mock provider, named
+# separately so `bench serve` does not read as depending on a test fixture.
+workbench = [
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+]
+
+[project.scripts]
+lab = "lab.cli:app"
+# The experimental bench, also reachable as `lab bench ...`. A second entry
+# point rather than new top-level `lab` commands: `lab run <api>` already means
+# "execute the collection experiments and emit claims", and the bench's `run`
+# is a different thing with different outputs.
+bench = "lab.bench.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "respx>=0.21",
+    "ruff>=0.7",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["lab"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+filterwarnings = [
+    "error::DeprecationWarning",
+    # Starlette's TestClient warns about its own httpx usage; not ours to fix.
+    "ignore:Using `httpx` with `starlette.testclient`:DeprecationWarning",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# typer's and FastAPI's documented idiom is a call in the argument default.
+"lab/cli.py" = ["B008"]
+"lab/bench/cli.py" = ["B008"]
+"lab/workbench/app.py" = ["B008"]
+# Test data and assertion messages read better unwrapped.
+"tests/*" = ["E501"]

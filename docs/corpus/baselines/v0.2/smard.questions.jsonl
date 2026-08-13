@@ -1,0 +1,9 @@
+{"addressed_to":"human","capability":"deletion_detection","collection":"GET /chart_data/{filter}/{region}/index_{resolution}.json","requirement":"DL-1"}
+{"addressed_to":"experiment","capability":"full_load","collection":"GET /chart_data/{filter}/{region}/index_{resolution}.json","requirement":"FL-2"}
+{"addressed_to":"experiment","capability":"full_load","collection":"GET /chart_data/{filter}/{region}/index_{resolution}.json","requirement":"FL-4"}
+{"addressed_to":"static","capability":"incremental_sync","collection":"GET /chart_data/{filter}/{region}/index_{resolution}.json","requirement":"IN-1"}
+{"addressed_to":"experiment","capability":"incremental_sync","collection":"GET /chart_data/{filter}/{region}/index_{resolution}.json","requirement":"IN-2"}
+{"addressed_to":"human","capability":"incremental_sync","collection":"GET /chart_data/{filter}/{region}/index_{resolution}.json","requirement":"IN-3"}
+{"addressed_to":"experiment","capability":"incremental_sync","collection":"GET /chart_data/{filter}/{region}/index_{resolution}.json","requirement":"IN-4"}
+{"addressed_to":"experiment","capability":"incremental_sync","collection":"GET /chart_data/{filter}/{region}/index_{resolution}.json","requirement":"IN-5"}
+{"addressed_to":"experiment","capability":"incremental_sync","collection":"GET /chart_data/{filter}/{region}/index_{resolution}.json","requirement":"IN-6"}

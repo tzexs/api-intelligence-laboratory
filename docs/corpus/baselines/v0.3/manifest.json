@@ -1,0 +1,163 @@
+{
+  "apis": {
+    "elexon": {
+      "context": {
+        "api_id": "elexon",
+        "api_version": null,
+        "as_of": "2026-08-12T01:33:38.661048+00:00",
+        "environment": "production",
+        "tenant": null
+      },
+      "counts": {
+        "capability": 12,
+        "claims": 10121,
+        "questions": 9,
+        "resolution": 10105
+      },
+      "digests": {
+        "capability": "ce63c91be1a9ee2b8710cdd0b606320f6cbfbc00bdd5fa802b3fc128304d5d16",
+        "claims": "1fc806fccb8fad3399d24a03b8e81aebfb9114029921857e89cccce6ce2f5159",
+        "questions": "1df507c9f659a68f76f54362a2959d173aa0eccd2949a1a4137c2a00e86b0e31",
+        "resolution": "0b0f38d5a81aba71ee9e379f6f2c3b706f9ae15b63ada3c818c9a26b4cba3c19"
+      }
+    },
+    "github": {
+      "context": {
+        "api_id": "github",
+        "api_version": "2022-11-28",
+        "as_of": "2026-08-12T01:33:38.661048+00:00",
+        "environment": "production",
+        "tenant": null
+      },
+      "counts": {
+        "capability": 12,
+        "claims": 2432,
+        "questions": 3,
+        "resolution": 2210
+      },
+      "digests": {
+        "capability": "eb57019706761c04afa38ab5c39fb0dd6857c144650c242dbbc0ae8f6ff2e6cb",
+        "claims": "7e9c858172bf5bf661385ab42f94379b276a050c00dbf8b40002d71beb679020",
+        "questions": "2bfd6f86907e52e60860daa9f27d7ba0403ecd2832238bd60df5a41100999a0e",
+        "resolution": "97ee8572bcbbef8ac47c7226f1f7844842242738bfc5db92b4960eeff6704513"
+      }
+    },
+    "mock_provider": {
+      "context": {
+        "api_id": "mock_provider",
+        "api_version": "1.4.0",
+        "as_of": "2026-08-12T01:33:38.661048+00:00",
+        "environment": "simulated",
+        "tenant": null
+      },
+      "counts": {
+        "capability": 12,
+        "claims": 108,
+        "questions": 2,
+        "resolution": 79
+      },
+      "digests": {
+        "capability": "943e3f80e419ac2b04fed3ac5f6f9f7ca5dc5ba5eb76933871d95b7c924961fc",
+        "claims": "1055d1a0fb3a92d56c49cb808af0d20ddcb2472963909024535dc59d7f843683",
+        "questions": "e47245c19a645d05aa45f003914b6805fcdcb49eeb802b7136dc96e0dac7e776",
+        "resolution": "35fd33830ba936549e03561f2dd76e48e8b5c34d86dbdbb07a28b9df4d8bbe26"
+      }
+    },
+    "open_charge_map": {
+      "context": {
+        "api_id": "open_charge_map",
+        "api_version": "3.1",
+        "as_of": "2026-08-12T01:33:38.661048+00:00",
+        "environment": "production",
+        "tenant": null
+      },
+      "counts": {
+        "capability": 12,
+        "claims": 698,
+        "questions": 12,
+        "resolution": 697
+      },
+      "digests": {
+        "capability": "ba188a691483b2c90e2845061858923baa3ac926661a6138d20abd311ffe65eb",
+        "claims": "831838e6850211b0cacec0d78c7cf9961dd19acd7935ee8f6e96ec7bd88ecdc4",
+        "questions": "42d352a206d5242132088d373e22ccc6c551d6895b2a1378f4ad2c79a36a6150",
+        "resolution": "3bed4e440633920e60fa873a26f5ea32b845bdf4fcb7342a05810ac3a1780548"
+      }
+    },
+    "open_meteo": {
+      "context": {
+        "api_id": "open_meteo",
+        "api_version": null,
+        "as_of": "2026-08-12T01:33:38.661048+00:00",
+        "environment": "production",
+        "tenant": null
+      },
+      "counts": {
+        "capability": 12,
+        "claims": 2592,
+        "questions": 9,
+        "resolution": 2563
+      },
+      "digests": {
+        "capability": "7c8c3ea867e8710188d2f712c337e0e78ea0d4403363c67f95e142fa226d498f",
+        "claims": "77532ce4de5b61f0fa22857ad902d265c012c13a196d47885539d5cb953f94b4",
+        "questions": "ad06a2de6c51d76b91dfe6c792edc6daacacee31b155f503b5b6e5c1c2dacb92",
+        "resolution": "8d34f70bc96c0977609c197a8fda179e6539901b60be8d1d447e2fd5a99bcaac"
+      }
+    },
+    "pokeapi": {
+      "context": {
+        "api_id": "pokeapi",
+        "api_version": "2",
+        "as_of": "2026-08-12T01:33:38.661048+00:00",
+        "environment": "production",
+        "tenant": null
+      },
+      "counts": {
+        "capability": 12,
+        "claims": 26,
+        "questions": 9,
+        "resolution": 25
+      },
+      "digests": {
+        "capability": "cdb84627d70bf697bb5c74222dab6b8058ef14e9f9ef8fe6258fccf2f064d90b",
+        "claims": "baa7bcf8b2e354671081dd0acbbc3b9d48d2dbad012ebfa8b17a4e5466215159",
+        "questions": "83845e1cb0f0e695165e073b41bbfdca86e31456e681e0c73b087d11847e7790",
+        "resolution": "72172689dcaf02edc8e35ffd6508054134d24f2582927d9a5d5ea48d9617078f"
+      }
+    },
+    "smard": {
+      "context": {
+        "api_id": "smard",
+        "api_version": null,
+        "as_of": "2026-08-12T01:33:38.661048+00:00",
+        "environment": "production",
+        "tenant": null
+      },
+      "counts": {
+        "capability": 12,
+        "claims": 54,
+        "questions": 9,
+        "resolution": 50
+      },
+      "digests": {
+        "capability": "7aba94eee1118cce187b047a279c17a5b453ca2781cc5b4757192f6241c29e79",
+        "claims": "e627281378c9bb54ed990d429d6122550823c56456022778bf43fd031c581f71",
+        "questions": "0a3333793df1e66886dc1d7a313074f123bf31ddd886ebf47bdf7fadff360522",
+        "resolution": "e7f4f35ad5dfc3986289970a1eb999db78c91e49e616c923247bfce8079adc15"
+      }
+    }
+  },
+  "code_versions": {
+    "extractor.openapi": "v0",
+    "extractor.responses": "v0",
+    "extractor.statements": "v0",
+    "gates": "v0",
+    "heuristics": "v0",
+    "resolver": "v0",
+    "vocabulary": "v0"
+  },
+  "created_at": "2026-08-12T01:33:38.661348+00:00",
+  "note": "After C1a (failed attempts reach the extractor), C4a (no pagination conclusion from an insufficient sample) and C3d (null is an absence, not a rival type). Five APIs re-derived from immutable inputs because the model cannot retract a claim made by a superseded rule; github and pokeapi untouched.",
+  "version": "v0.3"
+}

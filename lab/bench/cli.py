@@ -1,0 +1,644 @@
+"""``bench`` -- the engineer's command line for investigating an API.
+
+Available both as its own entry point and mounted under ``lab bench``. It is a
+separate namespace from the milestone-1 pipeline on purpose: ``lab run <api>``
+already means "execute the collection experiments and emit claims", and
+overloading it would make two subsystems with different outputs share a verb.
+
+The loop the commands are shaped around::
+
+    bench list                     which APIs exist
+    bench import <api>             specification -> endpoint definitions
+    bench endpoints <api>          which endpoints exist
+    bench show <api> <endpoint>    what the documentation says, and what is unknown
+    bench plan <api> <endpoint>    the request that would be sent, without sending it
+    bench run <api> <endpoint>     investigate
+    bench evidence <api>           what the investigation produced
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import typer
+
+from lab.bench import evidence as evidence_mod
+from lab.bench.experiments import EXPERIMENTS, describe
+from lab.bench.importer import import_openapi, scaffold_manual
+from lab.bench.model import Declared, is_unknown
+from lab.bench.registry import BenchApi, BenchError, load_all, load_bench_api
+from lab.bench.runner import run_endpoints
+from lab.bench.serialize import dump_endpoint
+
+app = typer.Typer(
+    add_completion=False,
+    help="Investigate real APIs endpoint by endpoint, and keep the evidence.",
+    no_args_is_help=True,
+)
+
+RootOpt = typer.Option(None, "--root", help="Repository root (defaults to cwd).")
+
+
+def _root(root: str | None) -> Path:
+    return Path(root).resolve() if root else Path.cwd()
+
+
+def _load(root: Path, api_id: str) -> BenchApi:
+    try:
+        return load_bench_api(root, api_id)
+    except BenchError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(2) from exc
+
+
+def _parse_params(pairs: list[str] | None) -> dict[str, Any]:
+    """``--param key=value``. Values stay strings unless they are obviously not.
+
+    Deliberately minimal coercion: an API that wants ``"5"`` and one that wants
+    ``5`` are both served by the query encoder, and guessing types here would
+    silently change what was sent.
+    """
+    out: dict[str, Any] = {}
+    for pair in pairs or []:
+        if "=" not in pair:
+            raise typer.BadParameter(f"--param expects key=value, got {pair!r}")
+        key, _, value = pair.partition("=")
+        out[key.strip()] = value
+    return out
+
+
+# ---------------------------------------------------------------------------
+
+
+@app.command("list")
+def list_apis(root: str = RootOpt) -> None:
+    """Every API in the corpus, and how much of it is configured."""
+    base = _root(root)
+    apis = load_all(base)
+    if not apis:
+        typer.echo("No APIs under corpus/.")
+        return
+
+    typer.echo(f"{'API':<18} {'TIER':<10} {'AUTH':<16} {'ENDPOINTS':>9} {'RUN':>6}  SRC  CRED")
+    for api in apis.values():
+        auth_config = api.spec.auth.to_config()
+        credential = (
+            "n/a"
+            if api.spec.auth.mode == "none"
+            else ("set" if auth_config.available() else "ABSENT")
+        )
+        colour = typer.colors.GREEN if api.endpoints else typer.colors.YELLOW
+        typer.secho(
+            f"{api.id:<18} {api.spec.tier:<10} {str(api.spec.auth.mode):<16} "
+            f"{len(api.endpoints):>9} {len(api.runnable()):>6}  {len(api.spec.sources):>3}  "
+            f"{credential}",
+            fg=colour,
+        )
+    missing = [a.id for a in apis.values() if not a.endpoints]
+    if missing:
+        typer.secho(
+            f"\nNo endpoint definitions yet for: {', '.join(missing)}. "
+            f"Run 'bench import <api>'.",
+            fg=typer.colors.YELLOW,
+        )
+
+
+@app.command()
+def inspect(api_id: str, root: str = RootOpt) -> None:
+    """One API: how to reach it, how it authenticates, what it costs."""
+    api = _load(_root(root), api_id)
+    spec = api.spec
+
+    typer.secho(f"{spec.name}  ({spec.id})", bold=True)
+    typer.echo(f"  provider        {spec.provider}")
+    typer.echo(f"  tier / role     {spec.tier} / {spec.role}")
+    typer.echo(f"  environment     {spec.environment}")
+    typer.echo(f"  base_url        {spec.base_url}")
+    typer.echo(f"  documentation   {spec.documentation_url or 'unknown'}")
+    typer.echo(f"  allowed_hosts   {', '.join(spec.allowed_hosts)}")
+    typer.echo(f"  methods         {', '.join(sorted(spec.allowed_methods()))}")
+
+    auth = spec.auth.to_config()
+    state = "present" if auth.available() else "ABSENT"
+    satisfied = auth.available() or spec.auth.mode == "none"
+    colour = typer.colors.GREEN if satisfied else typer.colors.YELLOW
+    typer.secho(
+        f"  auth            {spec.auth.mode}"
+        + (f", ${spec.auth.env_var} {state}" if spec.auth.env_var else ""),
+        fg=colour,
+    )
+    typer.echo(
+        f"  budget          {spec.budget.max_requests} request(s), "
+        f"min {spec.budget.min_interval_seconds}s apart"
+    )
+
+    typer.secho("\nSources", bold=True)
+    for source in spec.sources:
+        typer.echo(f"  {source.kind:<12} {source.uri}")
+    if not spec.sources:
+        typer.echo("  none declared")
+
+    typer.secho(f"\nEndpoints: {len(api.endpoints)}", bold=True)
+    if api.endpoints:
+        methods: dict[str, int] = {}
+        for endpoint in api.endpoints:
+            methods[endpoint.operation.method] = methods.get(endpoint.operation.method, 0) + 1
+        typer.echo("  " + ", ".join(f"{m} × {n}" for m, n in sorted(methods.items())))
+        typer.echo(f"  runnable: {len(api.runnable())}")
+    else:
+        typer.secho("  none. Run 'bench import " + api_id + "'.", fg=typer.colors.YELLOW)
+
+    if spec.notes:
+        typer.secho("\nNotes", bold=True)
+        typer.echo("  " + " ".join(spec.notes.split()))
+
+
+@app.command()
+def endpoints(
+    api_id: str,
+    grep: str = typer.Option(None, "--grep", "-g", help="Filter by id, path, summary or tag."),
+    limit: int = typer.Option(60, "--limit", "-n", help="0 for all."),
+    root: str = RootOpt,
+) -> None:
+    """The documented surface of one API."""
+    api = _load(_root(root), api_id)
+    matches = api.search(grep)
+    if not matches:
+        typer.secho(
+            f"{api_id}: no endpoint matches {grep!r}" if grep else f"{api_id}: no endpoints "
+            f"defined. Run 'bench import {api_id}'.",
+            fg=typer.colors.YELLOW,
+        )
+        return
+
+    shown = matches if limit == 0 else matches[:limit]
+    for endpoint in shown:
+        disabled = api.is_disabled(endpoint)
+        marker = " " if not disabled else "-"
+        summary = (endpoint.operation.summary or "")[:52]
+        typer.secho(
+            f"{marker} {endpoint.id:<44} {endpoint.operation.method:<5} "
+            f"{endpoint.operation.path:<42} {summary}",
+            fg=typer.colors.BRIGHT_BLACK if disabled else None,
+        )
+    typer.echo("")
+    typer.secho(
+        f"{len(shown)} of {len(matches)} shown ({len(api.endpoints)} defined, "
+        f"{len(api.runnable())} runnable). '-' marks disabled.",
+        fg=typer.colors.GREEN,
+    )
+
+
+@app.command()
+def show(
+    api_id: str,
+    endpoint_id: str,
+    raw: bool = typer.Option(False, "--raw", help="Print the definition file verbatim."),
+    root: str = RootOpt,
+) -> None:
+    """One endpoint: what the documentation says, and what nothing says."""
+    api = _load(_root(root), api_id)
+    try:
+        endpoint = api.endpoint(endpoint_id)
+    except BenchError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(2) from exc
+
+    if raw:
+        typer.echo(dump_endpoint(endpoint))
+        return
+
+    typer.secho(f"{endpoint.id}", bold=True)
+    typer.echo(f"  {endpoint.operation.method} {endpoint.operation.path}")
+    typer.echo(f"  server        {endpoint.operation.server}")
+    if endpoint.operation.summary:
+        typer.echo(f"  summary       {endpoint.operation.summary}")
+    typer.echo(
+        f"  source        {endpoint.source.kind}"
+        + (f" @ {endpoint.source.pointer}" if endpoint.source.pointer else "")
+    )
+    if endpoint.source.artifact_id:
+        typer.echo(f"  artifact      {endpoint.source.artifact_id}")
+
+    typer.secho("\nParameters", bold=True)
+    if not endpoint.parameters:
+        typer.echo("  none declared")
+    for param in endpoint.parameters:
+        if param.is_required:
+            required = typer.style("required", fg=typer.colors.RED)
+        elif param.required is False:
+            required = "optional"
+        else:
+            # Not the same as optional, and the colour says so: nothing stated
+            # whether this parameter is needed.
+            required = typer.style("unknown", fg=typer.colors.YELLOW)
+        extra = []
+        if not is_unknown(param.format):
+            extra.append(f"format={param.format}")
+        if not is_unknown(param.enum) and isinstance(param.enum, list):
+            extra.append(f"enum={param.enum[:6]}")
+        if not is_unknown(param.default):
+            extra.append(f"default={param.default}")
+        typer.echo(
+            f"  {param.name:<28} {param.location:<7} {str(param.type):<9} {required}"
+            + (f"  {' '.join(extra)}" if extra else "")
+        )
+
+    typer.secho("\nDeclared behaviour (what a DOCUMENT says — never what was observed)", bold=True)
+    for field_name in Declared.model_fields:
+        value = getattr(endpoint.declared, field_name)
+        if value.known:
+            rendered = json.dumps(value.value, default=str)
+            if len(rendered) > 90:
+                rendered = rendered[:87] + "…"
+            typer.secho(f"  {field_name:<20} {rendered}", fg=typer.colors.CYAN)
+            note = f" — {value.note}" if value.note else ""
+            typer.echo(f"  {'':<20} basis={value.basis}{note}")
+        else:
+            typer.secho(
+                f"  {field_name:<20} unknown" + (f" — {value.note}" if value.note else ""),
+                fg=typer.colors.YELLOW,
+            )
+
+    typer.secho("\nResponses", bold=True)
+    if not endpoint.responses:
+        typer.echo("  none documented")
+    for response in endpoint.responses:
+        typer.echo(
+            f"  {response.status:<6} {', '.join(response.media_types) or 'unknown media type':<40} "
+            f"{len(response.schema_paths)} declared field path(s)"
+        )
+
+    typer.secho("\nRuntime configuration (yours to edit)", bold=True)
+    typer.echo(f"  enabled       {endpoint.runtime.enabled}")
+    typer.echo(f"  accept        {endpoint.runtime.accept}")
+    typer.echo(f"  parameters    {endpoint.runtime.parameters or '{}'}")
+    if endpoint.path_variables:
+        unresolved = [
+            v for v in endpoint.path_variables if v not in endpoint.runtime.parameters
+            and v not in api.config.default_parameters
+        ]
+        colour = typer.colors.YELLOW if unresolved else typer.colors.GREEN
+        typer.secho(
+            f"  path vars     {endpoint.path_variables}"
+            + (f"  UNRESOLVED: {unresolved}" if unresolved else "  all resolved"),
+            fg=colour,
+        )
+
+
+@app.command("import")
+def import_cmd(
+    api_id: str,
+    path: list[str] = typer.Option(None, "--path", help="Restrict to these spec paths."),
+    root: str = RootOpt,
+) -> None:
+    """Generate endpoint definitions from the acquired specification."""
+    base = _root(root)
+    api = _load(base, api_id)
+    try:
+        report = import_openapi(
+            root=base, spec=api.spec, only_paths=list(path) if path else None
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+
+    typer.echo(f"  artifact(s)       {', '.join(report.artifact_ids) or 'none'}")
+    typer.echo(f"  written           {len(report.written)}")
+    typer.echo(f"  unchanged         {len(report.unchanged)}")
+    typer.echo(f"  runtime preserved {len(report.preserved_runtime)}")
+    for skipped in report.skipped[:10]:
+        typer.secho(f"  skipped: {skipped}", fg=typer.colors.YELLOW)
+    typer.secho(
+        f"{report.total} endpoint definition(s) under corpus/{api_id}/endpoints/",
+        fg=typer.colors.GREEN,
+    )
+
+
+@app.command()
+def scaffold(
+    api_id: str,
+    method: str,
+    path: str,
+    server: str = typer.Option(None, "--server", help="Defaults to the API's base_url."),
+    root: str = RootOpt,
+) -> None:
+    """Write a blank definition for an API with no machine-readable spec."""
+    base = _root(root)
+    api = _load(base, api_id)
+    try:
+        written = scaffold_manual(
+            root=base,
+            api_id=api_id,
+            method=method,
+            path=path,
+            server=server or api.spec.base_url,
+            uri=api.spec.documentation_url,
+        )
+    except FileExistsError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+    typer.secho(f"wrote {written.relative_to(base)}", fg=typer.colors.GREEN)
+    typer.echo("Fill in only what a source actually states. Leave the rest as 'unknown'.")
+
+
+@app.command()
+def plan(
+    api_id: str,
+    endpoint_id: str,
+    param: list[str] = typer.Option(None, "--param", "-p", help="key=value."),
+    start: str = typer.Option(None, "--from", help="Window start, ISO date."),
+    end: str = typer.Option(None, "--to", help="Window end, ISO date."),
+    allow_evaluation: bool = typer.Option(False, "--allow-evaluation"),
+    root: str = RootOpt,
+) -> None:
+    """Show the request that would be sent. Sends nothing."""
+    base = _root(root)
+    api = _load(base, api_id)
+    try:
+        endpoint = api.endpoint(endpoint_id)
+    except BenchError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(2) from exc
+    try:
+        outcome = run_endpoints(
+            api=api,
+            endpoints=[endpoint],
+            overrides=_parse_params(param),
+            start=start,
+            end=end,
+            allow_evaluation_corpus=allow_evaluation,
+            dry_run=True,
+        )
+    except RuntimeError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+    for observation in outcome.observations:
+        blocked = observation.status is evidence_mod.ObservationStatus.BLOCKED
+        typer.secho(
+            observation.notes[0] if observation.notes else "(no plan)",
+            fg=typer.colors.YELLOW if blocked else typer.colors.GREEN,
+        )
+        for note in observation.notes[1:]:
+            typer.echo(f"  {note}")
+        if observation.plans:
+            typer.secho("\n  value provenance", bold=True)
+            for key, source in sorted(observation.plans[0]["provenance"].items()):
+                typer.echo(f"    {key:<28} {source}")
+    typer.echo(f"\n{outcome.run_dir.relative_to(base)}")
+
+
+@app.command()
+def run(
+    api_id: str,
+    endpoint_id: str = typer.Argument(None, help="Omit with --all."),
+    experiment: list[str] = typer.Option(None, "--experiment", "-x", help="Experiment id."),
+    param: list[str] = typer.Option(None, "--param", "-p", help="key=value."),
+    start: str = typer.Option(None, "--from", help="Window start, ISO date."),
+    end: str = typer.Option(None, "--to", help="Window end, ISO date."),
+    run_all: bool = typer.Option(False, "--all", help="Every runnable endpoint."),
+    grep: str = typer.Option(None, "--grep", "-g", help="With --all: filter endpoints."),
+    limit: int = typer.Option(0, "--limit", "-n", help="With --all: cap the endpoint count."),
+    allow_evaluation: bool = typer.Option(False, "--allow-evaluation"),
+    root: str = RootOpt,
+) -> None:
+    """Investigate one endpoint, or a batch of them."""
+    base = _root(root)
+    api = _load(base, api_id)
+
+    if run_all:
+        targets = [e for e in api.search(grep) if not api.is_disabled(e)]
+        if limit:
+            targets = targets[:limit]
+    elif endpoint_id:
+        try:
+            targets = [api.endpoint(endpoint_id)]
+        except BenchError as exc:
+            typer.secho(str(exc), fg=typer.colors.RED)
+            raise typer.Exit(2) from exc
+    else:
+        typer.secho("give an endpoint id, or --all", fg=typer.colors.RED)
+        raise typer.Exit(2)
+
+    if not targets:
+        typer.secho(f"{api_id}: nothing to run", fg=typer.colors.YELLOW)
+        raise typer.Exit(1)
+
+    try:
+        outcome = run_endpoints(
+            api=api,
+            endpoints=targets,
+            experiment_ids=list(experiment) if experiment else None,
+            overrides=_parse_params(param),
+            start=start,
+            end=end,
+            allow_evaluation_corpus=allow_evaluation,
+        )
+    except (KeyError, RuntimeError) as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+
+    colours = {
+        "completed": typer.colors.GREEN,
+        "inconclusive": typer.colors.YELLOW,
+        "blocked": typer.colors.MAGENTA,
+        "not_applicable": typer.colors.BRIGHT_BLACK,
+        "error": typer.colors.RED,
+    }
+    current = None
+    for observation in outcome.observations:
+        if observation.endpoint_id != current:
+            current = observation.endpoint_id
+            typer.secho(f"\n{observation.endpoint_id}  ({observation.endpoint_ref})", bold=True)
+        typer.secho(
+            f"  {observation.experiment:<12} {str(observation.status):<15} "
+            f"{len(observation.interaction_ids):>2} request(s)"
+            + (f"  [{observation.blocked_reason}]" if observation.blocked_reason else ""),
+            fg=colours.get(str(observation.status)),
+        )
+        for note in observation.notes[:4]:
+            typer.echo(f"      {note}")
+
+    typer.echo("")
+    counts = {
+        status: len([o for o in outcome.observations if str(o.status) == status])
+        for status in colours
+    }
+    typer.echo("  " + "  ".join(f"{k}={v}" for k, v in counts.items() if v))
+    typer.secho(
+        f"  {outcome.run_dir.relative_to(base)}  "
+        f"({outcome.requests_spent}/{outcome.request_budget} requests spent)"
+        + ("  ABORTED: budget exhausted" if outcome.aborted else ""),
+        fg=typer.colors.RED if outcome.aborted else typer.colors.GREEN,
+    )
+
+
+@app.command()
+def evidence(
+    api_id: str,
+    run_id: str = typer.Argument(None, help="Defaults to the most recent run."),
+    endpoint_id: str = typer.Option(None, "--endpoint", "-e"),
+    experiment: str = typer.Option(None, "--experiment", "-x"),
+    full: bool = typer.Option(False, "--full", help="Print findings as JSON."),
+    root: str = RootOpt,
+) -> None:
+    """What an investigation produced."""
+    base = _root(root)
+    runs = evidence_mod.run_dirs(base, api_id)
+    if not runs:
+        typer.secho(f"no evidence for {api_id} yet", fg=typer.colors.YELLOW)
+        raise typer.Exit(1)
+
+    if run_id:
+        matching = [r for r in runs if r.name == run_id]
+        if not matching:
+            typer.secho(
+                f"no run {run_id!r}; have: {', '.join(r.name for r in runs[-8:])}",
+                fg=typer.colors.RED,
+            )
+            raise typer.Exit(2)
+        run_dir = matching[0]
+    else:
+        run_dir = runs[-1]
+
+    manifest = evidence_mod.read_manifest(run_dir)
+    observations = evidence_mod.read_observations(run_dir)
+    interactions = evidence_mod.read_interactions(run_dir)
+
+    typer.secho(f"{run_dir.relative_to(base)}", bold=True)
+    typer.echo(f"  started       {manifest.get('started_at')}")
+    typer.echo(f"  code          {str(manifest.get('code_revision'))[:12]}"
+               f"{' (dirty)' if manifest.get('code_dirty') else ''}")
+    bench_block = manifest.get("bench") or {}
+    typer.echo(f"  credentials   {bench_block.get('credentials', 'unknown')}")
+    typer.echo(f"  requests      {manifest.get('request_count', len(interactions))}")
+    typer.echo(f"  observations  {len(observations)}")
+    typer.echo(f"  other runs    {', '.join(r.name for r in runs if r != run_dir) or 'none'}")
+
+    filtered = [
+        o
+        for o in observations
+        if (endpoint_id is None or o.get("endpoint_id") == endpoint_id)
+        and (experiment is None or o.get("experiment") == experiment)
+    ]
+    current = None
+    for observation in filtered:
+        if observation.get("endpoint_id") != current:
+            current = observation.get("endpoint_id")
+            typer.secho(f"\n{current}  ({observation.get('endpoint_ref')})", bold=True)
+        typer.echo(
+            f"  {observation.get('experiment'):<12} {observation.get('status'):<15} "
+            f"{len(observation.get('interaction_ids') or [])} request(s)"
+        )
+        for note in observation.get("notes") or []:
+            typer.echo(f"      {note}")
+        if full and observation.get("findings"):
+            for line in json.dumps(observation["findings"], indent=2).splitlines():
+                typer.secho(f"      {line}", fg=typer.colors.BRIGHT_BLACK)
+
+    if not filtered:
+        typer.secho("\nno observation matches that filter", fg=typer.colors.YELLOW)
+
+
+@app.command()
+def serve(
+    host: str = typer.Option("127.0.0.1", "--host"),
+    port: int = typer.Option(8765, "--port"),
+    reload: bool = typer.Option(False, "--reload", help="Reload on code changes."),
+    root: str = RootOpt,
+) -> None:
+    """Start the Experimental API Workbench.
+
+    Binds to localhost by default. The workbench reads the corpus, spends a
+    request budget against third-party providers and holds credentials in its
+    process environment; none of that should become reachable from the network
+    by passing a host flag without meaning to.
+    """
+    try:
+        import uvicorn
+    except ModuleNotFoundError as exc:  # pragma: no cover - depends on install
+        typer.secho(
+            "the workbench needs fastapi and uvicorn: uv sync --extra workbench",
+            fg=typer.colors.RED,
+        )
+        raise typer.Exit(1) from exc
+
+    import socket
+
+    base = _root(root)
+
+    # Fail loudly on a taken port rather than letting uvicorn exit with a
+    # traceback the user scrolls past, then browse a stale page on the port
+    # they expected and conclude the application is broken.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.5)
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            typer.secho(
+                f"port {port} is already in use — something is listening there.",
+                fg=typer.colors.RED,
+            )
+            typer.echo(
+                "  Either stop it, or pick another port with --port. Note that the browser "
+                "will happily\n  show a cached page from a workbench that is no longer "
+                "running, so check the URL bar\n  matches the port printed below."
+            )
+            raise typer.Exit(1)
+
+    apis = load_all(base)
+    configured = [a for a in apis.values() if a.endpoints]
+    typer.secho(f"API Intelligence Workbench  ->  http://{host}:{port}", bold=True)
+    typer.echo(f"  root          {base}")
+    typer.echo(f"  corpus        {len(apis)} API(s), {len(configured)} with endpoint definitions")
+    typer.echo(
+        f"  endpoints     {sum(len(a.endpoints) for a in apis.values())} across the corpus"
+    )
+    typer.echo("  requests      planned, budgeted and recorded by lab/bench — as the CLI does")
+    typer.echo("")
+
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        typer.secho(
+            f"  WARNING: binding to {host} exposes the corpus, the request budget and any "
+            f"credentials in this process's environment beyond this machine.",
+            fg=typer.colors.YELLOW,
+        )
+
+    import os
+
+    os.environ["LAB_WORKBENCH_ROOT"] = str(base)
+    uvicorn.run(
+        "lab.workbench.app:app",
+        host=host,
+        port=port,
+        reload=reload,
+        log_level="info",
+    )
+
+
+@app.command()
+def experiments() -> None:
+    """The registered experiments."""
+    typer.secho(f"{len(EXPERIMENTS)} experiment(s), in execution order", bold=True)
+    for experiment_id, title, needs_runtime in describe():
+        kind = "runtime" if needs_runtime else "analysis"
+        typer.echo(f"  {experiment_id:<12} [{kind:<8}] {title}")
+    typer.echo("")
+    typer.secho("Not implemented, and why", bold=True)
+    typer.echo(
+        "  deletion     Detecting a hard delete requires reading a collection twice with a "
+        "record removed in between.\n"
+        "               Against a third-party production API we can neither remove a record "
+        "nor wait for one to vanish\n"
+        "               within a run, so the experiment would only ever report 'not "
+        "observable'. It is left out\n"
+        "               rather than added as a stub that always returns the same answer."
+    )
+
+
+def main() -> None:  # pragma: no cover - console entry point
+    app()
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

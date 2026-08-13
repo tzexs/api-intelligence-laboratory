@@ -1,0 +1,2 @@
+{"addressed_to":"human","capability":"deletion_detection","collection":"GET /customers","requirement":"DL-1"}
+{"addressed_to":"experiment","capability":"incremental_sync","collection":"GET /customers","requirement":"IN-6"}

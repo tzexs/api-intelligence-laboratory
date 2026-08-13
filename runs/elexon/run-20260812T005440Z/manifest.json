@@ -1,0 +1,31 @@
+{
+  "run_id": "run-20260812T005440Z",
+  "api_id": "elexon",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": null,
+  "code_dirty": true,
+  "started_at": "2026-08-12T00:54:40.850447Z",
+  "finished_at": "2026-08-12T00:54:41.115818Z",
+  "budget": {
+    "max_requests": 25,
+    "spent": 0,
+    "allowed_hosts": [
+      "data.elexon.co.uk",
+      "developer.data.elexon.co.uk"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 2.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "X-03"
+  ],
+  "request_count": 0,
+  "notes": null
+}

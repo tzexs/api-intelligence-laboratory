@@ -1,0 +1,56 @@
+{
+  "run_id": "run-20260812T110838Z",
+  "api_id": "smard",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": null,
+  "code_dirty": true,
+  "started_at": "2026-08-12T11:08:38.176192Z",
+  "finished_at": "2026-08-12T11:08:38.451824Z",
+  "budget": {
+    "max_requests": 20,
+    "spent": 1,
+    "allowed_hosts": [
+      "raw.githubusercontent.com",
+      "smard.api.bund.dev",
+      "www.smard.de"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 2.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "basic",
+    "shape",
+    "incremental"
+  ],
+  "request_count": 1,
+  "notes": null,
+  "bench": {
+    "endpoints": [
+      "get__chart_data_filter_region_filterCopy_regionCopy_resolution_timestamp_json"
+    ],
+    "experiments": [
+      "basic",
+      "shape",
+      "incremental"
+    ],
+    "overrides": {
+      "filterCopy": "1223",
+      "regionCopy": "DE",
+      "timestamp": "1786312800000"
+    },
+    "date_window": {
+      "start": null,
+      "end": null
+    },
+    "credentials": "no credential is required",
+    "dry_run": false,
+    "written_at": "2026-08-12T11:08:38.452680+00:00"
+  }
+}

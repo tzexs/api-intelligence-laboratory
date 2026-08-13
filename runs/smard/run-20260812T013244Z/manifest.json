@@ -1,0 +1,34 @@
+{
+  "run_id": "run-20260812T013244Z",
+  "api_id": "smard",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": null,
+  "code_dirty": true,
+  "started_at": "2026-08-12T01:32:44.558735Z",
+  "finished_at": "2026-08-12T01:32:48.660828Z",
+  "budget": {
+    "max_requests": 20,
+    "spent": 3,
+    "allowed_hosts": [
+      "raw.githubusercontent.com",
+      "smard.api.bund.dev",
+      "www.smard.de"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 2.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "X-01",
+    "X-02",
+    "X-03"
+  ],
+  "request_count": 3,
+  "notes": null
+}

@@ -1,0 +1,130 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__saa_datasets_total_exempt_volume_settlementDate
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1saa~1datasets~1total-exempt-volume~1{settlementDate}/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /saa/datasets/total-exempt-volume/{settlementDate}
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Total Exempt Supply Volume (S0621)
+  description: Returns the total Import and Export Exempt Metered Volume (in MWh) for the requested settlement
+    date and settlement run type. This endpoint will not return any data until S0621 data is first published
+    at the beginning of March 2025. Settlement date parameter must be provided in the exact format YYYY-MM-dd.
+  tags:
+  - SAA Datasets
+parameters:
+- name: settlementDate
+  in: path
+  required: true
+  type: string
+  format: date
+  example: '2025-02-27'
+  description: The settlement date for the filter.
+  pointer: '#/paths/~1saa~1datasets~1total-exempt-volume~1{settlementDate}/get/parameters/0'
+- name: settlementRunType
+  in: query
+  required: unknown
+  type: array
+  example:
+  - II
+  - SF
+  description: The settlement run type for the filter. If one or more run types are specified, only data
+    with those run types is returned. If no run type is specified, for each settlement period only the
+    single data point with the most recent run type is returned.
+  pointer: '#/paths/~1saa~1datasets~1total-exempt-volume~1{settlementDate}/get/parameters/1'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  - csv
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1saa~1datasets~1total-exempt-volume~1{settlementDate}/get/parameters/2'
+body: unknown
+responses:
+- status: '200'
+  description: Data retrieved
+  media_types:
+  - application/json
+  - application/xml
+  - text/csv
+  - text/json
+  - text/plain
+  - text/xml
+  schema_pointer: '#/paths/~1saa~1datasets~1total-exempt-volume~1{settlementDate}/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].creationTime
+  - $.data[].settlementDate
+  - $.data[].settlementPeriod
+  - $.data[].settlementRunType
+  - $.data[].totalExemptSupplyVolume
+  - $.metadata
+  - $.metadata.datasets
+  - $.metadata.datasets[]
+- status: '400'
+  description: Error with query parameters - see response for details
+  media_types: []
+- status: '429'
+  description: Too many requests
+  media_types: []
+- status: '500'
+  description: Server error - please try again later
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - format
+    - settlementRunType
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1saa~1datasets~1total-exempt-volume~1{settlementDate}/get/parameters'
+  date_params:
+    value:
+    - settlementDate
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1saa~1datasets~1total-exempt-volume~1{settlementDate}/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '429'
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1saa~1datasets~1total-exempt-volume~1{settlementDate}/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 10 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1saa~1datasets~1total-exempt-volume~1{settlementDate}/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

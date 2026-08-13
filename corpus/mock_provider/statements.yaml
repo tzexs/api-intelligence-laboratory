@@ -1,0 +1,52 @@
+# Customer statements about the Acme Customers API.
+#
+# This file supplies the third source in Discovery 01 section 50 Experiment 4:
+# documentation says offset, runtime shows cursor, and the customer says cursor.
+# The model must retain all three and produce an explicit resolved state rather
+# than silently overwriting anything.
+#
+# Every statement carries a quote and a source. A statement without provenance is
+# refused by lab/extract/statements.py -- an assertion nobody can trace is not
+# evidence, and Discovery 01 section 31 is explicit that customer confirmation is
+# evidence about a claim, never an override of other evidence.
+
+statements:
+  - subject: { kind: collection, method: GET, path: /customers }
+    predicate: collection.pagination_style
+    value: cursor
+    kind: customer_provided
+    source_url: "internal://acme-integration-notes/2026-07-14"
+    quote: >
+      Ignore the offset parameter in their docs, it does nothing. In production
+      you have to follow meta.next_cursor or you just get page one forever.
+
+  - subject: { kind: collection, method: GET, path: /customers }
+    predicate: collection.max_page_size
+    value: 50
+    kind: customer_provided
+    source_url: "internal://acme-integration-notes/2026-07-14"
+    quote: >
+      We asked for 500 like the docs say and only ever got 50 back. Support told
+      us 50 is the real cap and the documentation is stale.
+
+  - subject:
+      kind: field
+      method: GET
+      path: /customers
+      record_path: "$.data[].archived"
+    predicate: field.semantic_role
+    value: soft_delete_flag
+    kind: customer_provided
+    source_url: "internal://acme-integration-notes/2026-07-14"
+    quote: >
+      Deleting a customer in the Acme UI sets archived to true. The record stays
+      in the API but disappears from the default listing.
+
+  - subject: { kind: collection, method: GET, path: /customers }
+    predicate: deletion.observability
+    value: soft_delete_flag
+    kind: customer_provided
+    source_url: "internal://acme-integration-notes/2026-07-14"
+    quote: >
+      Nothing is ever hard-deleted as far as we can tell. Pass
+      include_archived=true and you see everything.

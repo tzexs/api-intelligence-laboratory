@@ -1,0 +1,84 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__versions
+source:
+  kind: openapi
+  artifact_id: src_53b4dfdaebb4a2615a835c9c5d30b6ee
+  uri: https://raw.githubusercontent.com/ocpi/openapi-specification/master/ocpi/2.3.0/modules/versions/interface.yaml
+  pointer: '#/paths/~1versions/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /versions
+  server: https://ocpi.github.io/openapi-specification
+  operation_id: getVersions
+  summary: Get supported OCPI versions
+  description: This endpoint lists all the available OCPI versions and the corresponding URLs to where
+    version specific details such as the supported endpoints can be found. The exact URL to the implemented
+    version endpoint should be given (offline) to parties that want to communicate with your OCPI implementation.
+    Both, CPOs and eMSPs MUST implement such a version endpoint.
+  tags:
+  - Versions
+parameters: []
+body: unknown
+responses:
+- status: '200'
+  description: Successful response containing a list of supported OCPI versions.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1versions/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+- status: '400'
+  media_types: []
+- status: '401'
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value:
+      ocpiAuthorization:
+        type: unknown
+        in: unknown
+        name: unknown
+        scheme: unknown
+    basis: spec
+    note: operation requires security scheme(s) ['ocpiAuthorization']
+    pointer: '#/security'
+  error_statuses:
+    value:
+    - '400'
+    - '401'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1versions/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 2 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1versions/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

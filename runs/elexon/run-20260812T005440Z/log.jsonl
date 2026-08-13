@@ -1,0 +1,3 @@
+{"at": "2026-08-12T00:54:40.850542+00:00", "event": "run_start", "api_id": "elexon", "environment": "production", "experiments": ["X-03"], "collections": ["nonbm"], "budget": {"max_requests": 25, "spent": 0, "allowed_hosts": ["data.elexon.co.uk", "developer.data.elexon.co.uk"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 2.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "authenticated": false}
+{"at": "2026-08-12T00:54:40.879887+00:00", "event": "experiment_start", "experiment": "X-03", "collection": "nonbm"}
+{"at": "2026-08-12T00:54:41.068068+00:00", "event": "experiment_end", "experiment": "X-03", "collection": "nonbm", "status": "completed", "claims": 0, "requests": 0, "budget_remaining": 25}

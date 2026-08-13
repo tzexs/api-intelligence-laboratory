@@ -1,0 +1,346 @@
+"""The endpoint definition: what a document says an endpoint is.
+
+One file per operation, under ``corpus/<api>/endpoints/``. The file is
+configuration for building a request, not a conclusion about the API.
+
+Two rules give the format its shape.
+
+**Absence is written down.** Every field that a source could have specified and
+did not carries the literal string ``unknown``. Not ``null``, not a default, not
+an omitted key -- ``unknown``, so that "the specification is silent about
+pagination" and "pagination is none" can never be confused by a reader or by
+code. ``UNKNOWN`` is the sentinel; :func:`is_unknown` is the only way to test it.
+
+**Interpretation is labelled.** Transcribing ``required: true`` out of an
+OpenAPI parameter object is copying. Deciding that ``from``/``to`` are a date
+window because they are formatted ``date-time`` is a guess. The first goes in
+plain; the second is wrapped in :class:`Interpreted`, which records *how* the
+value was arrived at. A guess and a provider statement are therefore never
+interchangeable, which is the property section 13 of the brief asks for:
+``documented: cursor`` must never be readable as ``observed: cursor``.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+#: The one sentinel for "no source told us". A string rather than ``None`` so it
+#: survives a YAML round-trip visibly, and so a reader scanning a definition
+#: sees the gaps rather than having to notice missing keys.
+UNKNOWN = "unknown"
+
+Unknown = Literal["unknown"]
+
+
+def is_unknown(value: Any) -> bool:
+    return value is None or value == UNKNOWN
+
+
+#: How an interpreted value was arrived at. A closed set: a free-string basis
+#: would let "we guessed" and "the provider said" become indistinguishable by
+#: accident. It is deliberately *not* the evidence-kind vocabulary from
+#: ``lab.core.evidence`` -- that one grades claims in the knowledge model, and
+#: reusing it here would quietly make bench configuration look like knowledge.
+BASES: frozenset[str] = frozenset(
+    {
+        # Transcribed from a structured specification. Copying, not judgement.
+        "spec",
+        # Asserted by the provider's own prose.
+        "documented",
+        # Asserted by a customer-supplied document, e.g. the DCS brief. Recorded
+        # as a source like any other; explicitly not treated as ground truth.
+        "customer_provided",
+        # Our own guess. ``note`` must name the heuristic. Never load-bearing.
+        "heuristic",
+        # A human put it here on purpose.
+        "operator",
+        # Nothing supports a value at all.
+        "absent",
+    }
+)
+
+
+class Interpreted(BaseModel):
+    """A value plus the basis on which it is asserted.
+
+    The default is the honest one: nothing, on no basis.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    value: Any = UNKNOWN
+    basis: str = "absent"
+    #: Why. For ``heuristic`` this must name the rule that fired, so that a
+    #: later reader can decide whether they believe it.
+    note: str | None = None
+    #: JSON Pointer into the source artifact, when there is one.
+    pointer: str | None = None
+
+    @field_validator("basis")
+    @classmethod
+    def _known_basis(cls, v: str) -> str:
+        if v not in BASES:
+            raise ValueError(f"unknown basis {v!r}; known: {sorted(BASES)}")
+        return v
+
+    @property
+    def known(self) -> bool:
+        return not is_unknown(self.value) and self.basis != "absent"
+
+    @staticmethod
+    def absent(note: str | None = None) -> Interpreted:
+        return Interpreted(value=UNKNOWN, basis="absent", note=note)
+
+    def render(self) -> str:
+        if not self.known:
+            return f"unknown ({self.note})" if self.note else "unknown"
+        return f"{self.value} [{self.basis}]"
+
+
+# ---------------------------------------------------------------------------
+# Request surface
+# ---------------------------------------------------------------------------
+
+
+class Parameter(BaseModel):
+    """One documented parameter, transcribed.
+
+    ``required``, ``type`` and the rest are ``unknown`` when the source did not
+    say. In particular ``required: unknown`` is not ``required: false``: an
+    engineer filling in a request needs to know the difference between "the
+    document says this is optional" and "the document is silent", because only
+    the second is a reason to try it both ways.
+    """
+
+    #: ``in`` is a Python keyword, so the field is ``location`` and the YAML key
+    #: stays ``in`` to match how every specification spells it.
+    model_config = ConfigDict(frozen=True, populate_by_name=True)
+
+    name: str
+    #: ``query``, ``path``, ``header``, ``cookie``, or ``unknown``.
+    location: str = Field(UNKNOWN, alias="in")
+    required: bool | Unknown = UNKNOWN
+    type: str | Unknown = UNKNOWN
+    format: str | Unknown = UNKNOWN
+    enum: list[Any] | Unknown = UNKNOWN
+    default: Any = UNKNOWN
+    example: Any = UNKNOWN
+    #: Array serialisation, which decides whether ``a=1&a=2`` or ``a=1,2`` is
+    #: correct. Getting it wrong produces a 400 that looks like a bad value.
+    style: str | Unknown = UNKNOWN
+    explode: bool | Unknown = UNKNOWN
+    description: str | None = None
+    pointer: str | None = None
+
+    @property
+    def is_required(self) -> bool:
+        """Only ``True`` when the source positively said so."""
+        return self.required is True
+
+
+class RequestBody(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    required: bool | Unknown = UNKNOWN
+    media_types: list[str] = Field(default_factory=list)
+    schema_pointer: str | None = None
+    example: Any = UNKNOWN
+
+
+class ResponseSpec(BaseModel):
+    """One documented response. Never an observation."""
+
+    model_config = ConfigDict(frozen=True)
+
+    status: str
+    description: str | None = None
+    media_types: list[str] = Field(default_factory=list)
+    schema_pointer: str | None = None
+    #: Field paths the schema declares, in the ``$.a[].b`` notation shared with
+    #: ``lab.core.paths`` so a documented field and an observed field can be
+    #: compared without a translation step.
+    schema_paths: list[str] = Field(default_factory=list)
+    example: Any = UNKNOWN
+
+
+class Operation(BaseModel):
+    """The addressable identity of an endpoint."""
+
+    model_config = ConfigDict(frozen=True)
+
+    method: str
+    path: str
+    #: Base URL for *this* operation. Taken from the specification's own
+    #: ``servers``, which is frequently not the API's ``base_url``: Elexon's
+    #: api.yaml says ``https://data.elexon.co.uk`` while every operation in its
+    #: spec lives under ``/bmrs/api/v1``. Deriving one from the other would
+    #: silently produce 404s for a whole API.
+    server: str | Unknown = UNKNOWN
+    operation_id: str | Unknown = UNKNOWN
+    summary: str | None = None
+    description: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    deprecated: bool | Unknown = UNKNOWN
+
+    @field_validator("method")
+    @classmethod
+    def _upper(cls, v: str) -> str:
+        return v.upper()
+
+
+class SourceRef(BaseModel):
+    """Where this definition came from, so its origin stays identifiable."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: ``openapi``, ``manual``, ``documentation``, ``customer_provided`` …
+    kind: str = "manual"
+    #: Id of the already-acquired artifact in ``knowledge/<api>/artifacts.jsonl``.
+    #: The bench never re-downloads a source that acquisition already hashed.
+    artifact_id: str | None = None
+    uri: str | None = None
+    pointer: str | None = None
+    importer: str | None = None
+
+
+class Declared(BaseModel):
+    """Behaviour a *document* attributes to the endpoint.
+
+    Every member is an :class:`Interpreted`, so reading this block always tells
+    you both what was claimed and who claimed it. Nothing observed at runtime is
+    ever written back here -- observations live in ``evidence/``, and keeping
+    the two apart is the whole point of the split.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    pagination: Interpreted = Field(default_factory=Interpreted)
+    #: Parameter names that page: ``{"page": "page", "size": "pageSize"}``.
+    pagination_params: Interpreted = Field(default_factory=Interpreted)
+    ordering: Interpreted = Field(default_factory=Interpreted)
+    filters: Interpreted = Field(default_factory=Interpreted)
+    date_params: Interpreted = Field(default_factory=Interpreted)
+    authentication: Interpreted = Field(default_factory=Interpreted)
+    error_statuses: Interpreted = Field(default_factory=Interpreted)
+    response_shape: Interpreted = Field(default_factory=Interpreted)
+
+
+class EndpointRuntime(BaseModel):
+    """The engineer's half of the file: how to actually call this thing.
+
+    Everything here is an operator input. It is the only part of the definition
+    a re-import preserves, so filling in a path parameter is not undone by
+    re-reading the specification.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = True
+    #: Values to send. Path parameters that have no value here make the endpoint
+    #: unresolvable, which is reported rather than guessed around.
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    headers: dict[str, str] = Field(default_factory=dict)
+    body: Any = None
+    #: Accept header. Elexon serves JSON, XML and CSV from one operation, so
+    #: this is a real experimental variable rather than a constant.
+    accept: str = "application/json"
+    #: Overrides for experiments, e.g. ``{"pagination": {"page_param": "page"}}``.
+    experiments: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    notes: str | None = None
+
+
+class EndpointDefinition(BaseModel):
+    """One endpoint, as documented plus as configured."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    api_id: str
+    source: SourceRef = Field(default_factory=SourceRef)
+    operation: Operation
+    parameters: tuple[Parameter, ...] = ()
+    body: RequestBody | Unknown = UNKNOWN
+    responses: tuple[ResponseSpec, ...] = ()
+    declared: Declared = Field(default_factory=Declared)
+    runtime: EndpointRuntime = Field(default_factory=EndpointRuntime)
+
+    # -- convenience -------------------------------------------------------
+
+    @property
+    def ref(self) -> str:
+        return f"{self.operation.method} {self.operation.path}"
+
+    def parameter(self, name: str) -> Parameter | None:
+        for p in self.parameters:
+            if p.name == name:
+                return p
+        return None
+
+    def params_in(self, location: str) -> list[Parameter]:
+        return [p for p in self.parameters if p.location == location]
+
+    @property
+    def path_variables(self) -> list[str]:
+        """Template variables in the path, from the path itself.
+
+        Read off the path rather than from the parameter list on purpose: a
+        specification that declares a templated path but forgets to declare the
+        parameter is common, and the request still cannot be built without a
+        value.
+        """
+        return re.findall(r"\{([^}/]+)\}", self.operation.path)
+
+    def success_response(self) -> ResponseSpec | None:
+        for r in self.responses:
+            if r.status.startswith("2"):
+                return r
+        return None
+
+    def documented_field_paths(self) -> list[str]:
+        r = self.success_response()
+        return list(r.schema_paths) if r else []
+
+
+# ---------------------------------------------------------------------------
+# Per-API bench configuration
+# ---------------------------------------------------------------------------
+
+
+class BenchConfig(BaseModel):
+    """``corpus/<api>/bench.yaml`` -- defaults shared by every endpoint.
+
+    Optional. An API with no bench.yaml still imports and still runs; it just
+    has no defaults to fall back on, which for a parameterless endpoint is
+    perfectly sufficient.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    #: Applied to every endpoint that declares a parameter of the same name.
+    #: Endpoint-level ``runtime.parameters`` win; the CLI's ``--param`` wins
+    #: over both.
+    default_parameters: dict[str, Any] = Field(default_factory=dict)
+    default_headers: dict[str, str] = Field(default_factory=dict)
+    #: ISO dates used when an experiment needs a window and none was given.
+    date_window: dict[str, str] = Field(default_factory=dict)
+    #: Endpoint ids, or ``fnmatch`` globs, to leave disabled by default. Large
+    #: specifications contain plenty of operations nobody intends to call.
+    disabled: tuple[str, ...] = ()
+    #: Per-experiment defaults, same shape as ``EndpointRuntime.experiments``.
+    experiments: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    notes: str | None = None
+
+
+def slugify(method: str, path: str) -> str:
+    """Filesystem-safe endpoint id derived from method and path.
+
+    Collisions are possible in principle (``/a/b`` and ``/a_b`` slugify alike)
+    and are resolved by the importer, which knows the whole set, rather than
+    here, which sees one path at a time.
+    """
+    body = re.sub(r"[{}]", "", path.strip("/"))
+    body = re.sub(r"[^A-Za-z0-9]+", "_", body).strip("_")
+    return f"{method.lower()}__{body or 'root'}"

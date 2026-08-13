@@ -1,0 +1,19 @@
+{"at": "2026-08-12T11:06:36.473644+00:00", "event": "run_start", "api_id": "elexon", "environment": "production", "endpoints": ["get__datasets_NONBM"], "experiments": ["basic", "auth", "shape", "schema", "errors", "pagination", "filter", "window", "ordering", "incremental"], "budget": {"max_requests": 25, "spent": 0, "allowed_hosts": ["data.elexon.co.uk", "developer.data.elexon.co.uk"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 2.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "credentials": "no credential is required", "dry_run": false}
+{"at": "2026-08-12T11:06:36.525325+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__datasets_NONBM"}
+{"at": "2026-08-12T11:06:36.913883+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__datasets_NONBM", "status": "completed", "requests": 1, "budget_remaining": 24}
+{"at": "2026-08-12T11:06:36.914298+00:00", "event": "experiment_start", "experiment": "auth", "endpoint": "get__datasets_NONBM"}
+{"at": "2026-08-12T11:06:42.588965+00:00", "event": "experiment_end", "experiment": "auth", "endpoint": "get__datasets_NONBM", "status": "completed", "requests": 3, "budget_remaining": 21}
+{"at": "2026-08-12T11:06:42.589242+00:00", "event": "experiment_start", "experiment": "shape", "endpoint": "get__datasets_NONBM"}
+{"at": "2026-08-12T11:06:42.589983+00:00", "event": "experiment_end", "experiment": "shape", "endpoint": "get__datasets_NONBM", "status": "completed", "requests": 1, "budget_remaining": 21}
+{"at": "2026-08-12T11:06:42.590176+00:00", "event": "experiment_start", "experiment": "schema", "endpoint": "get__datasets_NONBM"}
+{"at": "2026-08-12T11:06:42.590749+00:00", "event": "experiment_end", "experiment": "schema", "endpoint": "get__datasets_NONBM", "status": "completed", "requests": 1, "budget_remaining": 21}
+{"at": "2026-08-12T11:06:42.591032+00:00", "event": "experiment_start", "experiment": "errors", "endpoint": "get__datasets_NONBM"}
+{"at": "2026-08-12T11:06:44.603329+00:00", "event": "experiment_end", "experiment": "errors", "endpoint": "get__datasets_NONBM", "status": "completed", "requests": 1, "budget_remaining": 20}
+{"at": "2026-08-12T11:06:44.603878+00:00", "event": "experiment_start", "experiment": "filter", "endpoint": "get__datasets_NONBM"}
+{"at": "2026-08-12T11:06:46.600359+00:00", "event": "experiment_end", "experiment": "filter", "endpoint": "get__datasets_NONBM", "status": "completed", "requests": 2, "budget_remaining": 19}
+{"at": "2026-08-12T11:06:46.600765+00:00", "event": "experiment_start", "experiment": "window", "endpoint": "get__datasets_NONBM"}
+{"at": "2026-08-12T11:06:50.637061+00:00", "event": "experiment_end", "experiment": "window", "endpoint": "get__datasets_NONBM", "status": "completed", "requests": 2, "budget_remaining": 17}
+{"at": "2026-08-12T11:06:50.637473+00:00", "event": "experiment_start", "experiment": "ordering", "endpoint": "get__datasets_NONBM"}
+{"at": "2026-08-12T11:06:52.746227+00:00", "event": "experiment_end", "experiment": "ordering", "endpoint": "get__datasets_NONBM", "status": "completed", "requests": 2, "budget_remaining": 16}
+{"at": "2026-08-12T11:06:52.746746+00:00", "event": "experiment_start", "experiment": "incremental", "endpoint": "get__datasets_NONBM"}
+{"at": "2026-08-12T11:06:52.747260+00:00", "event": "experiment_end", "experiment": "incremental", "endpoint": "get__datasets_NONBM", "status": "completed", "requests": 1, "budget_remaining": 16}

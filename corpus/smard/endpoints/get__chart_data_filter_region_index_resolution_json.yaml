@@ -1,0 +1,162 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__chart_data_filter_region_index_resolution_json
+source:
+  kind: openapi
+  artifact_id: src_f052476c2b6e269e2d6774838b6190b2
+  uri: https://raw.githubusercontent.com/bundesAPI/smard-api/main/openapi.yaml
+  pointer: '#/paths/~1chart_data~1{filter}~1{region}~1index_{resolution}.json/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /chart_data/{filter}/{region}/index_{resolution}.json
+  server: https://www.smard.de/app
+  operation_id: unknown
+  summary: Indizes
+  description: Verfügbare Timestamps für Filter, Region und Auflösung
+parameters:
+- name: filter
+  in: path
+  required: true
+  type: integer
+  enum:
+  - 1223
+  - 1224
+  - 1225
+  - 1226
+  - 1227
+  - 1228
+  - 4066
+  - 4067
+  - 4068
+  - 4069
+  - 4070
+  - 4071
+  - 410
+  - 4359
+  - 4387
+  - 4169
+  - 5078
+  - 4996
+  - 4997
+  - 4170
+  - 252
+  - 253
+  - 254
+  - 255
+  - 256
+  - 257
+  - 258
+  - 259
+  - 260
+  - 261
+  - 262
+  - 3791
+  - 123
+  - 126
+  - 715
+  - 5097
+  - 122
+  description: 'Mögliche Filter: * `1223` - Stromerzeugung: Braunkohle * `1224` - Stromerzeugung: Kernenergie
+    * `1225` - Stromerzeugung: Wind Offshore * `1226` - Stromerzeugung: Wasserkraft * `1227` - Stromerzeugung:
+    Sonstige Konventionelle * `1228` - Stromerzeugung: Sonstige Erneuerbare * `4066` - Stromerzeugung:
+    Biomasse * `4067` - Stromerzeugung: Wind Onshore * `4068` - Stromerzeugung: Photovoltaik * `4069`
+    -…'
+  pointer: '#/paths/~1chart_data~1{filter}~1{region}~1index_{resolution}.json/get/parameters/0'
+- name: region
+  in: path
+  required: true
+  type: string
+  enum:
+  - DE
+  - AT
+  - LU
+  - DE-LU
+  - DE-AT-LU
+  - 50Hertz
+  - Amprion
+  - TenneT
+  - TransnetBW
+  - APG
+  - Creos
+  default: DE
+  description: 'Land / Regelzone / Marktgebiet: * `DE` - Land: Deutschland * `AT` - Land: Österreich *
+    `LU` - Land: Luxemburg * `DE-LU` - Marktgebiet: DE/LU (ab 01.10.2018) * `DE-AT-LU` - Marktgebiet:
+    DE/AT/LU (bis 30.09.2018) * `50Hertz` - Regelzone (DE): 50Hertz * `Amprion`- Regelzone (DE): Amprion
+    * `TenneT` - Regelzone (DE): TenneT * `TransnetBW` - Regelzone (DE): TransnetBW * `APG` - Regelzone
+    (AT): APG * `…'
+  pointer: '#/paths/~1chart_data~1{filter}~1{region}~1index_{resolution}.json/get/parameters/1'
+- name: resolution
+  in: path
+  required: true
+  type: string
+  enum:
+  - hour
+  - quarterhour
+  - day
+  - week
+  - month
+  - year
+  default: hour
+  description: 'Auflösung der Daten: * `hour` - Stündlich * `quarterhour` - Viertelstündlich * `day` -
+    Täglich * `week` - Wöchentlich * `month` - Monatlich * `year` - Jährlich'
+  pointer: '#/paths/~1chart_data~1{filter}~1{region}~1index_{resolution}.json/get/parameters/2'
+body: unknown
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1chart_data~1{filter}~1{region}~1index_{resolution}.json/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.timestamps
+  - $.timestamps[]
+  example:
+    timestamps:
+    - 1627855200000
+    - 1628460000000
+    - 1629064800000
+- status: '404'
+  description: No data for combination of filter region and resolution
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '404'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1chart_data~1{filter}~1{region}~1index_{resolution}.json/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 2 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1chart_data~1{filter}~1{region}~1index_{resolution}.json/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

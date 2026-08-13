@@ -1,0 +1,27 @@
+id: overpass
+provider: OpenStreetMap community
+name: Overpass API
+tier: A
+role: evaluation
+environment: production
+base_url: https://overpass-api.de/api
+documentation_url: https://wiki.openstreetmap.org/wiki/Overpass_API
+allowed_hosts: [overpass-api.de, wiki.openstreetmap.org]
+auth: { mode: none, required: false }
+budget: { max_requests: 6, min_interval_seconds: 5.0 }
+sources:
+  - kind: documentation
+    uri: https://wiki.openstreetmap.org/wiki/Overpass_API
+    media_type: text/html
+collections: []
+coverage:
+  auth: none
+  pagination: none
+  incremental: none_available
+  deletion: not_observable
+  rate_limit: none_signalled
+  spec: no_openapi
+  errors: unstructured
+notes: >
+  Query API: the request body is a program in Overpass QL, not a set of
+  parameters. There is no endpoint-per-resource surface to enumerate.

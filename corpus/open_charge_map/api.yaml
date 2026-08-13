@@ -1,0 +1,50 @@
+# Open Charge Map — DOCUMENTARY ONLY (no collections, so no runtime is possible).
+# role: development means this API has informed no hypothesis. Promoting it to
+# runtime is a recorded decision, not a drift.
+id: open_charge_map
+provider: Open Charge Map
+name: Open Charge Map API v3
+tier: B                      # an API key is required
+role: development
+environment: production
+api_version: "3.1"
+base_url: https://api.openchargemap.io/v3
+documentation_url: https://openchargemap.org/site/develop/api
+allowed_hosts: [api.openchargemap.io, raw.githubusercontent.com]
+auth:
+  mode: api_key_query
+  env_var: OCM_API_KEY
+  query_param: key
+  # No key is held. required:false lets the laboratory characterise the
+  # unauthenticated response instead of refusing to start. The blocker is real
+  # and is recorded in the report; this is not a workaround for it.
+  required: false
+budget: { max_requests: 20, min_interval_seconds: 3.0 }
+sources:
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/openchargemap/ocm-docs/refs/heads/master/Model/schema/ocm-openapi-spec.yaml
+    media_type: application/yaml
+collections:
+  - id: poi
+    method: GET
+    path: /poi
+    url: https://api.openchargemap.io/v3/poi
+    baseline_params:
+      countrycode: DE
+    page_size_param: maxresults
+    page_size: 5
+    oversized_page_size: 100000
+    time_filter_param: modifiedsince
+    watermark_sample_size: 25
+    max_pages: 3
+coverage:
+  auth: api_key
+  pagination: offset
+  incremental: timestamp_filter
+  deletion: soft_delete_flag
+  rate_limit: none_signalled
+  spec: strong_openapi
+  errors: unstructured
+notes: >
+  Coverage cells above are CLAIMED BY DOCUMENTATION, not verified. Nothing in
+  this entry has been observed at runtime.

@@ -1,0 +1,142 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__data_status_REMIT
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1data-status~1REMIT/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /data-status/REMIT
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Status of ingested REMIT Data
+  description: 'This endpoint provides information about the number of data points ingested for the REMIT
+    dataset. The settlementDateFrom and settlementDateTo query parameters are optional. If they''re not
+    provided, the endpoint will return data for up to the last 25 Settlement Periods, including the current
+    one. The source parameter is optional and allows filtering by data source: - ''Elexon'' for Elexon
+    Portal da…'
+  tags:
+  - Data Status
+parameters:
+- name: source
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - Elexon
+  - MFT
+  example: Elexon
+  description: Optional filter for data source. Use 'Elexon' for Elexon Portal data (ELXP-RMT prefix)
+    or 'MFT' for MFT data (NGET-RMT prefix). If not provided, returns all data points.
+  pointer: '#/paths/~1data-status~1REMIT/get/parameters/0'
+- name: settlementDateFrom
+  in: query
+  required: unknown
+  type: string
+  format: date
+  example: '2026-06-20'
+  description: The settlement date from filter. This must be in the format yyyy-MM-dd.
+  pointer: '#/paths/~1data-status~1REMIT/get/parameters/1'
+- name: settlementDateTo
+  in: query
+  required: unknown
+  type: string
+  format: date
+  example: '2026-06-21'
+  description: The settlement date to filter. This must be in the format yyyy-MM-dd.
+  pointer: '#/paths/~1data-status~1REMIT/get/parameters/2'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  - csv
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1data-status~1REMIT/get/parameters/3'
+body: unknown
+responses:
+- status: '200'
+  description: Data retrieved
+  media_types:
+  - application/json
+  - application/xml
+  - text/csv
+  - text/json
+  - text/plain
+  - text/xml
+  schema_pointer: '#/paths/~1data-status~1REMIT/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].settlementDate
+  - $.data[].settlementPeriod
+  - $.data[].dataPointCount
+  - $.metadata
+  - $.metadata.datasets
+  - $.metadata.datasets[]
+  - $.metadata.source
+- status: '400'
+  description: Error with query parameters - see response for details
+  media_types: []
+- status: '429'
+  description: Too many requests
+  media_types: []
+- status: '500'
+  description: Server error - please try again later
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - format
+    - settlementDateFrom
+    - settlementDateTo
+    - source
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1data-status~1REMIT/get/parameters'
+  date_params:
+    value:
+    - settlementDateFrom
+    - settlementDateTo
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1data-status~1REMIT/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '429'
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1data-status~1REMIT/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 9 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1data-status~1REMIT/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

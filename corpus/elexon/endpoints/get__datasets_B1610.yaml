@@ -1,0 +1,136 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__datasets_B1610
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1datasets~1B1610/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /datasets/B1610
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Actual Generation Output Per Generation Unit (B1610)
+  description: This endpoint provides the actual metered volume output (MWh) per Settlement Period for
+    all BM units (Positive, Negative or zero MWh values). The settlement period to query must be specified
+    as a date and settlement period. The date must be given in the format yyyy-MM-dd. The information
+    is published five days after the end of the operational period based on the Interim Information (II)
+    Settlemen…
+  tags:
+  - BMRS Datasets
+parameters:
+- name: settlementDate
+  in: query
+  required: true
+  type: string
+  format: date
+  example: '2022-08-12'
+  pointer: '#/paths/~1datasets~1B1610/get/parameters/0'
+- name: settlementPeriod
+  in: query
+  required: true
+  type: integer
+  format: int32
+  example: 10
+  pointer: '#/paths/~1datasets~1B1610/get/parameters/1'
+- name: bmUnit
+  in: query
+  required: unknown
+  type: array
+  example:
+  - T_CNQPS-1
+  pointer: '#/paths/~1datasets~1B1610/get/parameters/2'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  - csv
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1datasets~1B1610/get/parameters/3'
+body: unknown
+responses:
+- status: '200'
+  description: Data retrieved
+  media_types:
+  - application/json
+  - application/xml
+  - text/csv
+  - text/json
+  - text/plain
+  - text/xml
+  schema_pointer: '#/paths/~1datasets~1B1610/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].dataset
+  - $.data[].psrType
+  - $.data[].bmUnit
+  - $.data[].nationalGridBmUnitId
+  - $.data[].settlementDate
+  - $.data[].settlementPeriod
+  - $.data[].halfHourEndTime
+  - $.data[].quantity
+- status: '400'
+  description: Error with query parameters - see response for details
+  media_types: []
+- status: '429'
+  description: Too many requests
+  media_types: []
+- status: '500'
+  description: Server error - please try again later
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - bmUnit
+    - format
+    - settlementDate
+    - settlementPeriod
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1datasets~1B1610/get/parameters'
+  date_params:
+    value:
+    - settlementDate
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1datasets~1B1610/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '429'
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1datasets~1B1610/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 10 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1datasets~1B1610/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

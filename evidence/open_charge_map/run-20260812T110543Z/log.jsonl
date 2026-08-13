@@ -1,0 +1,21 @@
+{"at": "2026-08-12T11:05:43.999448+00:00", "event": "run_start", "api_id": "open_charge_map", "environment": "production", "endpoints": ["get__poi"], "experiments": ["basic", "auth", "shape", "schema", "errors", "pagination", "filter", "window", "ordering", "incremental"], "budget": {"max_requests": 20, "spent": 0, "allowed_hosts": ["api.openchargemap.io", "raw.githubusercontent.com"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 3.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "credentials": "no credential in $OCM_API_KEY; auth is optional for this API", "dry_run": false}
+{"at": "2026-08-12T11:05:44.049645+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__poi"}
+{"at": "2026-08-12T11:05:44.350975+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__poi", "status": "completed", "requests": 1, "budget_remaining": 19}
+{"at": "2026-08-12T11:05:44.351488+00:00", "event": "experiment_start", "experiment": "auth", "endpoint": "get__poi"}
+{"at": "2026-08-12T11:05:50.096187+00:00", "event": "experiment_end", "experiment": "auth", "endpoint": "get__poi", "status": "completed", "requests": 2, "budget_remaining": 17}
+{"at": "2026-08-12T11:05:50.096497+00:00", "event": "experiment_start", "experiment": "shape", "endpoint": "get__poi"}
+{"at": "2026-08-12T11:05:53.101687+00:00", "event": "experiment_end", "experiment": "shape", "endpoint": "get__poi", "status": "inconclusive", "requests": 1, "budget_remaining": 16}
+{"at": "2026-08-12T11:05:53.102151+00:00", "event": "experiment_start", "experiment": "schema", "endpoint": "get__poi"}
+{"at": "2026-08-12T11:05:56.105056+00:00", "event": "experiment_end", "experiment": "schema", "endpoint": "get__poi", "status": "inconclusive", "requests": 1, "budget_remaining": 15}
+{"at": "2026-08-12T11:05:56.105412+00:00", "event": "experiment_start", "experiment": "errors", "endpoint": "get__poi"}
+{"at": "2026-08-12T11:05:56.105911+00:00", "event": "experiment_end", "experiment": "errors", "endpoint": "get__poi", "status": "inconclusive", "requests": 0, "budget_remaining": 15}
+{"at": "2026-08-12T11:05:56.106187+00:00", "event": "experiment_start", "experiment": "pagination", "endpoint": "get__poi"}
+{"at": "2026-08-12T11:05:56.106616+00:00", "event": "experiment_end", "experiment": "pagination", "endpoint": "get__poi", "status": "inconclusive", "requests": 0, "budget_remaining": 15}
+{"at": "2026-08-12T11:05:56.106856+00:00", "event": "experiment_start", "experiment": "filter", "endpoint": "get__poi"}
+{"at": "2026-08-12T11:05:59.110346+00:00", "event": "experiment_end", "experiment": "filter", "endpoint": "get__poi", "status": "inconclusive", "requests": 1, "budget_remaining": 14}
+{"at": "2026-08-12T11:05:59.111306+00:00", "event": "experiment_start", "experiment": "window", "endpoint": "get__poi"}
+{"at": "2026-08-12T11:05:59.111747+00:00", "event": "experiment_end", "experiment": "window", "endpoint": "get__poi", "status": "inconclusive", "requests": 0, "budget_remaining": 14}
+{"at": "2026-08-12T11:05:59.111925+00:00", "event": "experiment_start", "experiment": "ordering", "endpoint": "get__poi"}
+{"at": "2026-08-12T11:06:02.181212+00:00", "event": "experiment_end", "experiment": "ordering", "endpoint": "get__poi", "status": "inconclusive", "requests": 1, "budget_remaining": 13}
+{"at": "2026-08-12T11:06:02.181614+00:00", "event": "experiment_start", "experiment": "incremental", "endpoint": "get__poi"}
+{"at": "2026-08-12T11:06:05.118460+00:00", "event": "experiment_end", "experiment": "incremental", "endpoint": "get__poi", "status": "inconclusive", "requests": 1, "budget_remaining": 12}

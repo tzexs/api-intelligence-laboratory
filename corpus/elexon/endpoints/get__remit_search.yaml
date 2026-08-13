@@ -1,0 +1,148 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__remit_search
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1remit~1search/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /remit/search
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Fetch message details by mRID
+  description: This endpoint provides one or more REMIT messages based on the given mRID and revision
+    number. If none is given it returns the REMIT message revision with the latest revision number.
+  tags:
+  - REMIT
+parameters:
+- name: mrid
+  in: query
+  required: true
+  type: string
+  example: 48X000000000080X-NGET-RMT-00014669
+  pointer: '#/paths/~1remit~1search/get/parameters/0'
+- name: revisionNumber
+  in: query
+  required: unknown
+  type: integer
+  format: int32
+  pointer: '#/paths/~1remit~1search/get/parameters/1'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1remit~1search/get/parameters/2'
+body: unknown
+responses:
+- status: '200'
+  description: Data retrieved
+  media_types:
+  - application/json
+  - application/xml
+  schema_pointer: '#/paths/~1remit~1search/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].dataset
+  - $.data[].mrid
+  - $.data[].revisionNumber
+  - $.data[].publishTime
+  - $.data[].createdTime
+  - $.data[].messageType
+  - $.data[].messageHeading
+  - $.data[].eventType
+  - $.data[].unavailabilityType
+  - $.data[].participantId
+  - $.data[].registrationCode
+  - $.data[].assetId
+  - $.data[].assetType
+  - $.data[].affectedUnit
+  - $.data[].affectedUnitEIC
+  - $.data[].affectedArea
+  - $.data[].biddingZone
+  - $.data[].fuelType
+  - $.data[].normalCapacity
+  - $.data[].availableCapacity
+  - $.data[].unavailableCapacity
+  - $.data[].eventStatus
+  - $.data[].eventStartTime
+  - $.data[].eventEndTime
+  - $.data[].durationUncertainty
+  - $.data[].cause
+  - $.data[].relatedInformation
+  - $.data[].outageProfile
+  - $.data[].outageProfile[]
+  - $.data[].outageProfile[].startTime
+  - $.data[].outageProfile[].endTime
+  - $.data[].outageProfile[].capacity
+  - $.data[].id
+  - $.metadata
+  - $.metadata.datasets
+  - $.metadata.datasets[]
+- status: '400'
+  description: Error with query parameters - see response for details
+  media_types: []
+- status: '404'
+  description: No data found for given query parameters
+  media_types: []
+- status: '429'
+  description: Too many requests
+  media_types: []
+- status: '500'
+  description: Server error - please try again later
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - format
+    - mrid
+    - revisionNumber
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1remit~1search/get/parameters'
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '404'
+    - '429'
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1remit~1search/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 38 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1remit~1search/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

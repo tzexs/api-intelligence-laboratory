@@ -1,0 +1,34 @@
+# Statements transcribed from PokeAPI's published documentation.
+#
+# There is no OpenAPI document, so this file is the entire static-evidence
+# surface for this API -- which is precisely why it is in the corpus. Compare the
+# volume here with corpus/github: the difference is a direct measurement of how
+# much a machine-readable specification is worth.
+
+statements:
+  - subject: { kind: collection, method: GET, path: /pokemon }
+    predicate: collection.pagination_style
+    value: next_url
+    kind: documented
+    source_url: https://pokeapi.co/docs/v2#resource-listspagination-section
+    quote: >
+      Calls to resource lists return paginated responses; use the next and
+      previous URLs to move between pages.
+
+  - subject: { kind: parameter, method: GET, path: /pokemon, name: limit }
+    predicate: filter.supported
+    value: true
+    kind: documented
+    source_url: https://pokeapi.co/docs/v2#resource-listspagination-section
+    quote: >
+      You can use the limit and offset query parameters to control the size and
+      position of the page returned.
+
+  - subject: { kind: api }
+    predicate: auth.scheme_required
+    value: none
+    kind: documented
+    source_url: https://pokeapi.co/docs/v2
+    quote: >
+      This is a consumption-only API - only the HTTP GET method is available on
+      resources. No authentication is required.

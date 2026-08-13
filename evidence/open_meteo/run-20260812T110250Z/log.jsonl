@@ -1,0 +1,20 @@
+{"at": "2026-08-12T11:02:50.995072+00:00", "event": "run_start", "api_id": "open_meteo", "environment": "production", "endpoints": ["get__v1_forecast"], "experiments": ["basic", "auth", "shape", "schema", "errors", "pagination", "filter", "window", "ordering", "incremental"], "budget": {"max_requests": 20, "spent": 0, "allowed_hosts": ["api.open-meteo.com", "open-meteo.com", "raw.githubusercontent.com"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 1.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "credentials": "no credential is required", "dry_run": false}
+{"at": "2026-08-12T11:02:51.038266+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__v1_forecast"}
+{"at": "2026-08-12T11:02:51.463829+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__v1_forecast", "status": "completed", "requests": 1, "budget_remaining": 19}
+{"at": "2026-08-12T11:02:51.464267+00:00", "event": "experiment_start", "experiment": "auth", "endpoint": "get__v1_forecast"}
+{"at": "2026-08-12T11:02:54.096849+00:00", "event": "experiment_end", "experiment": "auth", "endpoint": "get__v1_forecast", "status": "completed", "requests": 3, "budget_remaining": 16}
+{"at": "2026-08-12T11:02:54.097177+00:00", "event": "experiment_start", "experiment": "shape", "endpoint": "get__v1_forecast"}
+{"at": "2026-08-12T11:02:55.106532+00:00", "event": "experiment_end", "experiment": "shape", "endpoint": "get__v1_forecast", "status": "completed", "requests": 1, "budget_remaining": 15}
+{"at": "2026-08-12T11:02:55.106807+00:00", "event": "experiment_start", "experiment": "schema", "endpoint": "get__v1_forecast"}
+{"at": "2026-08-12T11:02:56.111427+00:00", "event": "experiment_end", "experiment": "schema", "endpoint": "get__v1_forecast", "status": "completed", "requests": 1, "budget_remaining": 14}
+{"at": "2026-08-12T11:02:56.111777+00:00", "event": "experiment_start", "experiment": "errors", "endpoint": "get__v1_forecast"}
+{"at": "2026-08-12T11:02:57.113018+00:00", "event": "experiment_end", "experiment": "errors", "endpoint": "get__v1_forecast", "status": "completed", "requests": 1, "budget_remaining": 13}
+{"at": "2026-08-12T11:02:57.113706+00:00", "event": "experiment_start", "experiment": "filter", "endpoint": "get__v1_forecast"}
+{"at": "2026-08-12T11:02:58.120339+00:00", "event": "experiment_end", "experiment": "filter", "endpoint": "get__v1_forecast", "status": "inconclusive", "requests": 1, "budget_remaining": 12}
+{"at": "2026-08-12T11:02:58.120797+00:00", "event": "experiment_start", "experiment": "window", "endpoint": "get__v1_forecast"}
+{"at": "2026-08-12T11:02:58.121186+00:00", "event": "experiment_error", "experiment": "window", "endpoint": "get__v1_forecast", "error": "TypeError: lab.bench.plan.plan() got multiple values for keyword argument 'start'"}
+{"at": "2026-08-12T11:02:58.121587+00:00", "event": "experiment_end", "experiment": "window", "endpoint": "get__v1_forecast", "status": "error", "requests": 0, "budget_remaining": 12}
+{"at": "2026-08-12T11:02:58.121773+00:00", "event": "experiment_start", "experiment": "ordering", "endpoint": "get__v1_forecast"}
+{"at": "2026-08-12T11:02:59.121787+00:00", "event": "experiment_end", "experiment": "ordering", "endpoint": "get__v1_forecast", "status": "inconclusive", "requests": 1, "budget_remaining": 11}
+{"at": "2026-08-12T11:02:59.122095+00:00", "event": "experiment_start", "experiment": "incremental", "endpoint": "get__v1_forecast"}
+{"at": "2026-08-12T11:03:00.124210+00:00", "event": "experiment_end", "experiment": "incremental", "endpoint": "get__v1_forecast", "status": "inconclusive", "requests": 1, "budget_remaining": 10}

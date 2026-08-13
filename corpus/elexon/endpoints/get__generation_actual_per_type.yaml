@@ -1,0 +1,129 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__generation_actual_per_type
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1generation~1actual~1per-type/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /generation/actual/per-type
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Historic actual generation automatically down-sampled (AGPT/B1620)
+  description: ⚠ This endpoint provides a down-sampled data summary intended for visualisation purposes.
+    Depending on the quantity of data requested, data returned may be averaged hourly, daily, weekly or
+    monthly. Quantities are rounded to the nearest MWh. Use /datasets/AGPT for full access. This endpoint
+    provides actual aggregated generation data per Power System Resource type (Fuel Type categories as
+    defined …
+  tags:
+  - Generation
+parameters:
+- name: from
+  in: query
+  required: true
+  type: string
+  format: date-time
+  example: '2023-07-20'
+  pointer: '#/paths/~1generation~1actual~1per-type/get/parameters/0'
+- name: to
+  in: query
+  required: true
+  type: string
+  format: date-time
+  example: '2023-07-22'
+  pointer: '#/paths/~1generation~1actual~1per-type/get/parameters/1'
+- name: settlementPeriodFrom
+  in: query
+  required: unknown
+  type: integer
+  format: int32
+  example: 13
+  pointer: '#/paths/~1generation~1actual~1per-type/get/parameters/2'
+- name: settlementPeriodTo
+  in: query
+  required: unknown
+  type: integer
+  format: int32
+  example: 19
+  pointer: '#/paths/~1generation~1actual~1per-type/get/parameters/3'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1generation~1actual~1per-type/get/parameters/4'
+body: unknown
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/json
+  - application/xml
+  schema_pointer: '#/paths/~1generation~1actual~1per-type/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].startTime
+  - $.data[].settlementPeriod
+  - $.data[].data
+  - $.data[].data[]
+  - $.data[].data[].businessType
+  - $.data[].data[].psrType
+  - $.data[].data[].quantity
+  - $.metadata
+  - $.metadata.datasets
+  - $.metadata.datasets[]
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - format
+    - from
+    - settlementPeriodFrom
+    - settlementPeriodTo
+    - to
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1generation~1actual~1per-type/get/parameters'
+  date_params:
+    value:
+    - from
+    - to
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1generation~1actual~1per-type/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value: unknown
+    basis: absent
+    note: no error responses are documented
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 12 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1generation~1actual~1per-type/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

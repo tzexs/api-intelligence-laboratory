@@ -1,0 +1,3 @@
+{"at": "2026-08-12T00:54:40.228453+00:00", "event": "run_start", "api_id": "open_charge_map", "environment": "production", "experiments": ["X-03"], "collections": ["poi"], "budget": {"max_requests": 20, "spent": 0, "allowed_hosts": ["api.openchargemap.io", "raw.githubusercontent.com"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 3.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "authenticated": false}
+{"at": "2026-08-12T00:54:40.260296+00:00", "event": "experiment_start", "experiment": "X-03", "collection": "poi"}
+{"at": "2026-08-12T00:54:40.270583+00:00", "event": "experiment_end", "experiment": "X-03", "collection": "poi", "status": "completed", "claims": 0, "requests": 0, "budget_remaining": 20}

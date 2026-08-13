@@ -1,0 +1,146 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__generation_actual_per_type_wind_and_solar
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1generation~1actual~1per-type~1wind-and-solar/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /generation/actual/per-type/wind-and-solar
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Historic actual or estimated wind and solar power generation (AGWS/B1630)
+  description: This endpoint provides actual or estimated wind and solar power generation per settlement
+    period. It returns generation with Power System Resource type Solar, Wind Onshore or Wind Offshore
+    (Fuel Type categories as defined by Commission Regulation (EU) No 543/2013). This endpoint filters
+    by startTime and provides a maximum data output range of 7 days.
+  tags:
+  - Generation
+parameters:
+- name: from
+  in: query
+  required: true
+  type: string
+  format: date-time
+  example: '2023-07-18'
+  pointer: '#/paths/~1generation~1actual~1per-type~1wind-and-solar/get/parameters/0'
+- name: to
+  in: query
+  required: true
+  type: string
+  format: date-time
+  example: '2023-07-21'
+  pointer: '#/paths/~1generation~1actual~1per-type~1wind-and-solar/get/parameters/1'
+- name: settlementPeriodFrom
+  in: query
+  required: unknown
+  type: integer
+  format: int32
+  example: 36
+  pointer: '#/paths/~1generation~1actual~1per-type~1wind-and-solar/get/parameters/2'
+- name: settlementPeriodTo
+  in: query
+  required: unknown
+  type: integer
+  format: int32
+  example: 12
+  pointer: '#/paths/~1generation~1actual~1per-type~1wind-and-solar/get/parameters/3'
+- name: format
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - json
+  - xml
+  - csv
+  description: Response data format. Use json/xml to include metadata.
+  pointer: '#/paths/~1generation~1actual~1per-type~1wind-and-solar/get/parameters/4'
+body: unknown
+responses:
+- status: '200'
+  description: Data retrieved
+  media_types:
+  - application/json
+  - application/xml
+  - text/csv
+  - text/json
+  - text/plain
+  - text/xml
+  schema_pointer: '#/paths/~1generation~1actual~1per-type~1wind-and-solar/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].publishTime
+  - $.data[].businessType
+  - $.data[].psrType
+  - $.data[].quantity
+  - $.data[].startTime
+  - $.data[].settlementDate
+  - $.data[].settlementPeriod
+  - $.metadata
+  - $.metadata.datasets
+  - $.metadata.datasets[]
+- status: '400'
+  description: Error with query parameters - see response for details
+  media_types: []
+- status: '429'
+  description: Too many requests
+  media_types: []
+- status: '500'
+  description: Server error - please try again later
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - format
+    - from
+    - settlementPeriodFrom
+    - settlementPeriodTo
+    - to
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1generation~1actual~1per-type~1wind-and-solar/get/parameters'
+  date_params:
+    value:
+    - from
+    - to
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1generation~1actual~1per-type~1wind-and-solar/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '429'
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1generation~1actual~1per-type~1wind-and-solar/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 12 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1generation~1actual~1per-type~1wind-and-solar/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

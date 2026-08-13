@@ -1,0 +1,135 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__datasets_UOU2T14D_stream
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1datasets~1UOU2T14D~1stream/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /datasets/UOU2T14D/stream
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: 2 to 14 days ahead generation availability aggregated by Balancing Mechanism Units (UOU2T14D)
+    stream
+  description: This endpoint provides a forward view of availability (also referred to as Output Usable
+    data under the Grid Code) for generation and interconnector capacity, accounting for planned outages
+    covering availability data from 2 days ahead to 14 days ahead; it is aggregated by National Grid Balancing
+    Mechanism Units (NGC BMUs). In the context of this report, BMUs can be considered as generating units.…
+  tags:
+  - BMRS Datasets
+parameters:
+- name: fuelType
+  in: query
+  required: unknown
+  type: array
+  example:
+  - WIND
+  description: The fuel type to query. Add each fuel type separately. If no fuel types are supplied, all
+    fuel types will be returned.
+  pointer: '#/paths/~1datasets~1UOU2T14D~1stream/get/parameters/0'
+- name: publishDateTimeFrom
+  in: query
+  required: unknown
+  type: string
+  format: date-time
+  description: Start of the Publish Time range to query. If specified, PublishDateTimeTo must also be
+    specified. If both are omitted, latest published data is returned.
+  pointer: '#/paths/~1datasets~1UOU2T14D~1stream/get/parameters/1'
+- name: publishDateTimeTo
+  in: query
+  required: unknown
+  type: string
+  format: date-time
+  description: End of the Publish Time range to query. If specified, PublishDateTimeFrom must also be
+    specified. If both are omitted, latest published data is returned.
+  pointer: '#/paths/~1datasets~1UOU2T14D~1stream/get/parameters/2'
+- name: bmUnit
+  in: query
+  required: unknown
+  type: array
+  example:
+  - WTMSO-1
+  description: The BM units to query. Add each unit separately. Either the Elexon ID or the National Grid
+    ID can be used. If no BM unit is supplied all BM units will be returned.
+  pointer: '#/paths/~1datasets~1UOU2T14D~1stream/get/parameters/3'
+body: unknown
+responses:
+- status: '200'
+  description: Data retrieved
+  media_types:
+  - application/json
+  - text/json
+  - text/plain
+  schema_pointer: '#/paths/~1datasets~1UOU2T14D~1stream/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $[]
+  - $[].dataset
+  - $[].fuelType
+  - $[].nationalGridBmUnit
+  - $[].bmUnit
+  - $[].publishTime
+  - $[].forecastDate
+  - $[].outputUsable
+- status: '400'
+  description: Error with query parameters - see response for details
+  media_types: []
+- status: '429'
+  description: Too many requests
+  media_types: []
+- status: '500'
+  description: Server error - please try again later
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - bmUnit
+    - fuelType
+    - publishDateTimeFrom
+    - publishDateTimeTo
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1datasets~1UOU2T14D~1stream/get/parameters'
+  date_params:
+    value:
+    - publishDateTimeFrom
+    - publishDateTimeTo
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1datasets~1UOU2T14D~1stream/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '429'
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1datasets~1UOU2T14D~1stream/get/responses'
+  response_shape:
+    value: array_at_root
+    basis: spec
+    note: 8 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1datasets~1UOU2T14D~1stream/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

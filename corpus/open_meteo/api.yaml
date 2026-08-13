@@ -1,0 +1,40 @@
+id: open_meteo
+provider: Open-Meteo
+name: Open-Meteo Forecast API
+tier: A
+role: development
+environment: production
+base_url: https://api.open-meteo.com
+documentation_url: https://open-meteo.com/en/docs
+allowed_hosts: [api.open-meteo.com, open-meteo.com, raw.githubusercontent.com]
+auth: { mode: none, required: false }
+budget: { max_requests: 20, min_interval_seconds: 1.0 }
+sources:
+  # One of NINE separate specifications; the others cover air quality, climate,
+  # marine, flood, ensemble, elevation, seasonal and historical weather.
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/forecast.yml
+    media_type: application/yaml
+collections:
+  - id: forecast
+    method: GET
+    path: /v1/forecast
+    url: https://api.open-meteo.com/v1/forecast
+    baseline_params:
+      latitude: 52.52
+      longitude: 13.41
+      hourly: temperature_2m
+    page_size_param: null
+    time_filter_param: start_date
+    max_pages: 2
+coverage:
+  auth: none
+  pagination: none
+  incremental: none_available
+  deletion: not_observable
+  rate_limit: none_signalled
+  spec: strong_openapi
+  errors: structured
+notes: >
+  Columnar response shape (parallel arrays keyed by variable), not a record
+  list. No corpus member has that, and it may not fit the record-path model.

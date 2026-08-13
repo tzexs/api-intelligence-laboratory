@@ -1,0 +1,105 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__reference_bmunits
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1reference~1bmunits/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /reference/bmunits
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: BM Units (filtered)
+  description: This endpoint provides a list of BM units filtered by lead party IDs. The PartyIds query
+    parameter is required. Provide one or more lead party IDs to filter the results.
+  tags:
+  - Reference
+parameters:
+- name: partyIds
+  in: query
+  required: unknown
+  type: array
+  example:
+  - ADELA
+  - LENCO
+  pointer: '#/paths/~1reference~1bmunits/get/parameters/0'
+body: unknown
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/json
+  - application/xml
+  - text/csv
+  - text/json
+  - text/plain
+  - text/xml
+  schema_pointer: '#/paths/~1reference~1bmunits/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $[]
+  - $[].nationalGridBmUnit
+  - $[].elexonBmUnit
+  - $[].eic
+  - $[].fuelType
+  - $[].leadPartyName
+  - $[].bmUnitType
+  - $[].fpnFlag
+  - $[].bmUnitName
+  - $[].leadPartyId
+  - $[].demandCapacity
+  - $[].generationCapacity
+  - $[].productionOrConsumptionFlag
+  - $[].transmissionLossFactor
+  - $[].workingDayCreditAssessmentImportCapability
+  - $[].nonWorkingDayCreditAssessmentImportCapability
+  - $[].workingDayCreditAssessmentExportCapability
+  - $[].nonWorkingDayCreditAssessmentExportCapability
+  - $[].creditQualifyingStatus
+  - $[].demandInProductionFlag
+  - $[].gspGroupId
+  - $[].gspGroupName
+  - $[].interconnectorId
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - partyIds
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1reference~1bmunits/get/parameters'
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value: unknown
+    basis: absent
+    note: no error responses are documented
+  response_shape:
+    value: array_at_root
+    basis: spec
+    note: 23 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1reference~1bmunits/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

@@ -1,0 +1,7 @@
+{"at": "2026-08-12T01:32:57.100306+00:00", "event": "run_start", "api_id": "open_meteo", "environment": "production", "experiments": ["X-01", "X-02", "X-03"], "collections": ["forecast"], "budget": {"max_requests": 20, "spent": 0, "allowed_hosts": ["api.open-meteo.com", "open-meteo.com", "raw.githubusercontent.com"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 1.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "authenticated": false}
+{"at": "2026-08-12T01:32:57.130610+00:00", "event": "experiment_start", "experiment": "X-01", "collection": "forecast"}
+{"at": "2026-08-12T01:32:58.173353+00:00", "event": "experiment_end", "experiment": "X-01", "collection": "forecast", "status": "completed", "claims": 36, "requests": 2, "budget_remaining": 18}
+{"at": "2026-08-12T01:32:58.173784+00:00", "event": "experiment_start", "experiment": "X-02", "collection": "forecast"}
+{"at": "2026-08-12T01:32:59.170115+00:00", "event": "experiment_end", "experiment": "X-02", "collection": "forecast", "status": "inconclusive", "claims": 0, "requests": 1, "budget_remaining": 17}
+{"at": "2026-08-12T01:32:59.170407+00:00", "event": "experiment_start", "experiment": "X-03", "collection": "forecast"}
+{"at": "2026-08-12T01:32:59.229512+00:00", "event": "experiment_end", "experiment": "X-03", "collection": "forecast", "status": "completed", "claims": 0, "requests": 0, "budget_remaining": 17}

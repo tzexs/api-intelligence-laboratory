@@ -1,0 +1,113 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__datasets_LOLPDRM_stream
+source:
+  kind: openapi
+  artifact_id: src_31ef7c1d212e66124f465a054614d7ef
+  uri: https://data.elexon.co.uk/swagger/v1/swagger.json
+  pointer: '#/paths/~1datasets~1LOLPDRM~1stream/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /datasets/LOLPDRM/stream
+  server: https://data.elexon.co.uk/bmrs/api/v1
+  operation_id: unknown
+  summary: Loss of load probability and de-rated margin (LOLPDRM)
+  description: The loss of load probability and de-rated margin data is received half-hourly from NGESO.
+    Loss of load probability (LoLP) is a measure of system reliability, calculated by NGESO for each settlement
+    period, using the methodology set out in the Loss of Load Probability Calculation Statement. De-rated
+    margin is a forecast of the excess supply on the system, which has been adjusted to take account of…
+  tags:
+  - BMRS Datasets
+parameters:
+- name: publishDateTimeFrom
+  in: query
+  required: true
+  type: string
+  format: date-time
+  example: 2023-03-06T07:00Z
+  pointer: '#/paths/~1datasets~1LOLPDRM~1stream/get/parameters/0'
+- name: publishDateTimeTo
+  in: query
+  required: true
+  type: string
+  format: date-time
+  example: 2023-03-06T12:00Z
+  pointer: '#/paths/~1datasets~1LOLPDRM~1stream/get/parameters/1'
+body: unknown
+responses:
+- status: '200'
+  description: Data retrieved
+  media_types:
+  - application/json
+  - text/json
+  - text/plain
+  schema_pointer: '#/paths/~1datasets~1LOLPDRM~1stream/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $[]
+  - $[].dataset
+  - $[].publishTime
+  - $[].publishingPeriodCommencingTime
+  - $[].startTime
+  - $[].settlementDate
+  - $[].settlementPeriod
+  - $[].lossOfLoadProbability
+  - $[].deratedMargin
+- status: '400'
+  description: Error with query parameters - see response for details
+  media_types: []
+- status: '429'
+  description: Too many requests
+  media_types: []
+- status: '500'
+  description: Server error - please try again later
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - publishDateTimeFrom
+    - publishDateTimeTo
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1datasets~1LOLPDRM~1stream/get/parameters'
+  date_params:
+    value:
+    - publishDateTimeFrom
+    - publishDateTimeTo
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1datasets~1LOLPDRM~1stream/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    - '429'
+    - '500'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1datasets~1LOLPDRM~1stream/get/responses'
+  response_shape:
+    value: array_at_root
+    basis: spec
+    note: 9 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1datasets~1LOLPDRM~1stream/get/responses/200/content/application~1json/schema'
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json
