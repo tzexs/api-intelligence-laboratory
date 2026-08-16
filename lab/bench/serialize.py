@@ -126,6 +126,76 @@ def _runtime_to_dict(runtime: EndpointRuntime) -> dict[str, Any]:
     return out
 
 
+def _scheme_to_dict(s: Any) -> dict[str, Any]:
+    """One scheme. Fields that do not apply to the type are omitted.
+
+    ``location`` on an ``oauth2`` scheme is not unknown, it is not a question,
+    and emitting ``unknown`` for it would invent a gap in the specification. A
+    field that *does* apply and that the document left out is emitted as
+    ``unknown``, which is the file's convention everywhere else.
+    """
+    out: dict[str, Any] = {"id": s.id, "type": s.type}
+    for key in ("location", "parameter", "http_scheme", "bearer_format"):
+        value = getattr(s, key)
+        if value is not None:
+            out[key] = value
+    if s.scopes:
+        out["scopes"] = list(s.scopes)
+    if s.flows:
+        out["flows"] = list(s.flows)
+    if s.openid_connect_url:
+        out["openid_connect_url"] = s.openid_connect_url
+    out["support"] = s.support
+    if s.detail:
+        out["detail"] = " ".join(s.detail.split())
+    return out
+
+
+def _security_to_dict(r: Any) -> dict[str, Any]:
+    """One requirement. ``alternatives: []`` is explicitly-none, not absence.
+
+    Absence is the *list* being empty on the endpoint: nobody said anything. A
+    record with no alternatives is a source saying, on the record, that no
+    credential is needed.
+    """
+    out: dict[str, Any] = {
+        "alternatives": [
+            {"schemes": [_scheme_to_dict(s) for s in alt.schemes]} for alt in r.alternatives
+        ],
+        "basis": r.basis,
+    }
+    if r.note:
+        out["note"] = " ".join(r.note.split())
+    if r.pointer:
+        out["pointer"] = r.pointer
+    if r.evidence:
+        out["evidence"] = r.evidence
+    return out
+
+
+def _constraint_to_dict(c: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {"kind": c.kind, "parameters": list(c.parameters)}
+    if not is_unknown(c.value):
+        out["value"] = c.value
+    out["basis"] = c.basis
+    if c.note:
+        out["note"] = " ".join(c.note.split())
+    if c.evidence:
+        out["evidence"] = c.evidence
+    return out
+
+
+def _dependency_to_dict(d: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {"parameter": d.parameter}
+    for key in ("source_endpoint", "source_path"):
+        if getattr(d, key):
+            out[key] = getattr(d, key)
+    out["basis"] = d.basis
+    if d.note:
+        out["note"] = " ".join(d.note.split())
+    return out
+
+
 def endpoint_to_dict(defn: EndpointDefinition) -> dict[str, Any]:
     operation: dict[str, Any] = {
         "method": defn.operation.method,
@@ -159,6 +229,12 @@ def endpoint_to_dict(defn: EndpointDefinition) -> dict[str, Any]:
             field: _interpreted_to_dict(getattr(defn.declared, field))
             for field in Declared.model_fields
         },
+        # Between `declared` and `constraints` because the key order is for a
+        # reader: what the document says, then what it takes to be allowed to
+        # call it, then the rules between parameters, then what you configured.
+        "security": [_security_to_dict(s) for s in defn.security],
+        "constraints": [_constraint_to_dict(c) for c in defn.constraints],
+        "dependencies": [_dependency_to_dict(d) for d in defn.dependencies],
         "runtime": _runtime_to_dict(defn.runtime),
     }
 
@@ -169,6 +245,11 @@ HEADER = """\
 #
 #   `unknown`        no source specified this. Not a default, not `false`.
 #   declared.*       what a DOCUMENT claims. Never what was observed.
+#   security         what it takes to be allowed to call this. An EMPTY LIST
+#                    means no source said anything; a record whose
+#                    `alternatives` is empty means a source said, explicitly,
+#                    that nothing is required. `support: unsupported` means this
+#                    build cannot attach the credential — never that there is none.
 #   runtime.*        yours to edit. Re-importing the spec preserves this block.
 """
 

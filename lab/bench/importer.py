@@ -44,6 +44,8 @@ from lab.bench.model import (
     slugify,
 )
 from lab.bench.registry import ENDPOINTS_DIRNAME, load_endpoint
+from lab.bench.security import DiscoveryContext, OpenApiInput
+from lab.bench.security import discover as discover_security
 from lab.bench.serialize import dump_endpoint
 from lab.core.artifacts import ArtifactKind, SourceArtifact
 from lab.core.paths import ROOT, child, element
@@ -493,14 +495,22 @@ def build_definitions(
     artifact: SourceArtifact | None,
     only_paths: list[str] | None = None,
     used_ids: dict[str, str] | None = None,
+    server: str | None = None,
 ) -> list[EndpointDefinition]:
     """Every operation in the document, as endpoint definitions.
 
     ``used_ids`` is shared across documents when an API has several
     specifications, so an id claimed by one document cannot be reclaimed by
     another and silently overwrite its file.
+
+    ``server`` overrides which root the operations are given. It exists because
+    a document may declare several, and choosing among them has to actually
+    take effect: ``operation.server`` outranks ``api.yaml``'s ``base_url`` in
+    the planner, so an operator who picked the second server and got the first
+    written into all 24 endpoint files would have their choice silently
+    reversed -- base URL saying sandbox while every request went to production.
     """
-    server = _server(doc, spec)
+    server = server or _server(doc, spec)
     paths = doc.raw.get("paths")
     if not isinstance(paths, dict):
         return []
@@ -533,6 +543,22 @@ def build_definitions(
                 digest = hashlib.sha256(f"{method} {raw_path}".encode()).hexdigest()[:6]
                 endpoint_id = f"{endpoint_id}__{digest}"
             used_ids[endpoint_id] = f"{method.upper()} {raw_path}"
+
+            # Asked through the source-agnostic seam rather than read here, so
+            # a second source of requirements is a module rather than an edit to
+            # the importer.
+            security = discover_security(
+                DiscoveryContext(
+                    api_id=spec.id,
+                    method=method.upper(),
+                    path=str(raw_path),
+                    inputs={
+                        "openapi": OpenApiInput(
+                            document=doc, operation=operation, base_pointer=base_pointer
+                        )
+                    },
+                )
+            )
 
             filters = [p.name for p in params if p.location == "query"]
             out.append(
@@ -589,6 +615,7 @@ def build_definitions(
                         ),
                         response_shape=_declared_shape(responses),
                     ),
+                    security=security,
                 )
             )
     return out
@@ -600,8 +627,13 @@ def import_openapi(
     spec: ApiSpec,
     only_paths: list[str] | None = None,
     artifact_id: str | None = None,
+    server: str | None = None,
 ) -> ImportReport:
-    """Write ``corpus/<api>/endpoints/*.yaml`` from an acquired specification."""
+    """Write ``corpus/<api>/endpoints/*.yaml`` from an acquired specification.
+
+    ``server`` overrides the root every operation is given; see
+    :func:`build_definitions`.
+    """
     report = ImportReport(api_id=spec.id)
     store = KnowledgeStore(root, spec.id)
 
@@ -636,6 +668,7 @@ def import_openapi(
             artifact=artifact,
             only_paths=only_paths,
             used_ids=used_ids,
+            server=server,
         )
         if not found:
             report.skipped.append(
@@ -657,8 +690,33 @@ def import_openapi(
             except Exception:  # a hand-broken file should not lose its edits
                 report.skipped.append(f"{definition.id}: existing file did not parse; left alone")
                 continue
+            # Operator input survives a re-import. `runtime` is what to send;
+            # `constraints` and `dependencies` are what an engineer or an
+            # observed rejection taught us, and no specification can regenerate
+            # either -- losing them on re-read would discard exactly the
+            # knowledge that cost a request to obtain.
+            carried: dict[str, object] = {}
             if existing.runtime != EndpointRuntime():
-                definition = definition.model_copy(update={"runtime": existing.runtime})
+                carried["runtime"] = existing.runtime
+            if existing.constraints:
+                carried["constraints"] = existing.constraints
+            if existing.dependencies:
+                carried["dependencies"] = existing.dependencies
+
+            # `security` merges per record, which nothing else here does.
+            # Constraints are preserved wholesale because no specification can
+            # regenerate any of them; security is the other way round for the
+            # documentary ones and the same for the rest. Keeping everything
+            # would mean a fix to this importer never reaching existing files;
+            # keeping nothing would discard an operator's assertion and an
+            # observation that cost a request to obtain.
+            kept = tuple(
+                s for s in existing.security if s.basis not in ("spec", "documented")
+            )
+            if kept:
+                carried["security"] = (*definition.security, *kept)
+            if carried:
+                definition = definition.model_copy(update=carried)
                 report.preserved_runtime.append(definition.id)
 
         text = dump_endpoint(definition)

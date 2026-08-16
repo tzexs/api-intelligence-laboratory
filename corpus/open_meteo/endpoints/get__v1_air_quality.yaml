@@ -1,0 +1,369 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   security         what it takes to be allowed to call this. An EMPTY LIST
+#                    means no source said anything; a record whose
+#                    `alternatives` is empty means a source said, explicitly,
+#                    that nothing is required. `support: unsupported` means this
+#                    build cannot attach the credential — never that there is none.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__v1_air_quality
+source:
+  kind: openapi
+  artifact_id: src_2fd958cd34122ada4824b63e4c2831e6
+  uri: https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/air-quality.yml
+  pointer: '#/paths/~1v1~1air-quality/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /v1/air-quality
+  server: https://api.open-meteo.com
+  operation_id: unknown
+  summary: Hourly air quality forecast
+  description: Provides hourly air quality forecasts including PM2.5, PM10, ozone, nitrogen dioxide, pollen
+    concentrations, and AQI indices from CAMS.
+  tags:
+  - Air Quality APIs
+parameters:
+- name: latitude
+  in: query
+  required: true
+  type: string
+  pointer: '#/paths/~1v1~1air-quality/get/parameters/0'
+- name: longitude
+  in: query
+  required: true
+  type: string
+  pointer: '#/paths/~1v1~1air-quality/get/parameters/1'
+- name: hourly
+  in: query
+  required: unknown
+  type: array
+  explode: false
+  description: A list of air quality variables which should be returned.
+  pointer: '#/paths/~1v1~1air-quality/get/parameters/2'
+- name: current
+  in: query
+  required: unknown
+  type: array
+  explode: false
+  description: A list of variables to return for the current conditions.
+  pointer: '#/paths/~1v1~1air-quality/get/parameters/3'
+- name: timeformat
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - iso8601
+  - unixtime
+  default: iso8601
+  pointer: '#/paths/~1v1~1air-quality/get/parameters/4'
+- name: timezone
+  in: query
+  required: unknown
+  type: string
+  pointer: '#/paths/~1v1~1air-quality/get/parameters/5'
+- name: past_days
+  in: query
+  required: unknown
+  type: integer
+  default: 0
+  pointer: '#/paths/~1v1~1air-quality/get/parameters/6'
+- name: forecast_days
+  in: query
+  required: unknown
+  type: integer
+  default: 5
+  pointer: '#/paths/~1v1~1air-quality/get/parameters/7'
+- name: start_date
+  in: query
+  required: unknown
+  type: string
+  format: date
+  description: Start date in ISO 8601 format.
+  pointer: '#/paths/~1v1~1air-quality/get/parameters/8'
+- name: end_date
+  in: query
+  required: unknown
+  type: string
+  format: date
+  description: End date in ISO 8601 format.
+  pointer: '#/paths/~1v1~1air-quality/get/parameters/9'
+- name: domains
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - auto
+  - cams_europe
+  - cams_global
+  description: 'CAMS domain: auto, cams_europe, or cams_global.'
+  pointer: '#/paths/~1v1~1air-quality/get/parameters/10'
+- name: apikey
+  in: query
+  required: unknown
+  type: string
+  description: Only required for commercial subscriptions.
+  pointer: '#/paths/~1v1~1air-quality/get/parameters/11'
+body: unknown
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1v1~1air-quality/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.latitude
+  - $.longitude
+  - $.elevation
+  - $.generationtime_ms
+  - $.utc_offset_seconds
+  - $.timezone
+  - $.timezone_abbreviation
+  - $.hourly
+  - $.hourly.time
+  - $.hourly.time[]
+  - $.hourly.pm10
+  - $.hourly.pm10[]
+  - $.hourly.pm2_5
+  - $.hourly.pm2_5[]
+  - $.hourly.carbon_monoxide
+  - $.hourly.carbon_monoxide[]
+  - $.hourly.carbon_dioxide
+  - $.hourly.carbon_dioxide[]
+  - $.hourly.nitrogen_dioxide
+  - $.hourly.nitrogen_dioxide[]
+  - $.hourly.sulphur_dioxide
+  - $.hourly.sulphur_dioxide[]
+  - $.hourly.ozone
+  - $.hourly.ozone[]
+  - $.hourly.aerosol_optical_depth
+  - $.hourly.aerosol_optical_depth[]
+  - $.hourly.dust
+  - $.hourly.dust[]
+  - $.hourly.uv_index
+  - $.hourly.uv_index[]
+  - $.hourly.uv_index_clear_sky
+  - $.hourly.uv_index_clear_sky[]
+  - $.hourly.ammonia
+  - $.hourly.ammonia[]
+  - $.hourly.methane
+  - $.hourly.methane[]
+  - $.hourly.alder_pollen
+  - $.hourly.alder_pollen[]
+  - $.hourly.birch_pollen
+  - $.hourly.birch_pollen[]
+  - $.hourly.grass_pollen
+  - $.hourly.grass_pollen[]
+  - $.hourly.mugwort_pollen
+  - $.hourly.mugwort_pollen[]
+  - $.hourly.olive_pollen
+  - $.hourly.olive_pollen[]
+  - $.hourly.ragweed_pollen
+  - $.hourly.ragweed_pollen[]
+  - $.hourly.formaldehyde
+  - $.hourly.formaldehyde[]
+  - $.hourly.glyoxal
+  - $.hourly.glyoxal[]
+  - $.hourly.non_methane_volatile_organic_compounds
+  - $.hourly.non_methane_volatile_organic_compounds[]
+  - $.hourly.pm10_wildfires
+  - $.hourly.pm10_wildfires[]
+  - $.hourly.peroxyacyl_nitrates
+  - $.hourly.peroxyacyl_nitrates[]
+  - $.hourly.secondary_inorganic_aerosol
+  - $.hourly.secondary_inorganic_aerosol[]
+  - $.hourly.residential_elementary_carbon
+  - $.hourly.residential_elementary_carbon[]
+  - $.hourly.total_elementary_carbon
+  - $.hourly.total_elementary_carbon[]
+  - $.hourly.pm2_5_total_organic_matter
+  - $.hourly.pm2_5_total_organic_matter[]
+  - $.hourly.sea_salt_aerosol
+  - $.hourly.sea_salt_aerosol[]
+  - $.hourly.nitrogen_monoxide
+  - $.hourly.nitrogen_monoxide[]
+  - $.hourly.european_aqi
+  - $.hourly.european_aqi[]
+  - $.hourly.european_aqi_pm2_5
+  - $.hourly.european_aqi_pm2_5[]
+  - $.hourly.european_aqi_pm10
+  - $.hourly.european_aqi_pm10[]
+  - $.hourly.european_aqi_nitrogen_dioxide
+  - $.hourly.european_aqi_nitrogen_dioxide[]
+  - $.hourly.european_aqi_ozone
+  - $.hourly.european_aqi_ozone[]
+  - $.hourly.european_aqi_sulphur_dioxide
+  - $.hourly.european_aqi_sulphur_dioxide[]
+  - $.hourly.us_aqi
+  - $.hourly.us_aqi[]
+  - $.hourly.us_aqi_pm2_5
+  - $.hourly.us_aqi_pm2_5[]
+  - $.hourly.us_aqi_pm10
+  - $.hourly.us_aqi_pm10[]
+  - $.hourly.us_aqi_nitrogen_dioxide
+  - $.hourly.us_aqi_nitrogen_dioxide[]
+  - $.hourly.us_aqi_carbon_monoxide
+  - $.hourly.us_aqi_carbon_monoxide[]
+  - $.hourly.us_aqi_ozone
+  - $.hourly.us_aqi_ozone[]
+  - $.hourly.us_aqi_sulphur_dioxide
+  - $.hourly.us_aqi_sulphur_dioxide[]
+  - $.hourly.is_day
+  - $.hourly.is_day[]
+  - $.hourly_units
+  - $.hourly_units.time
+  - $.hourly_units.pm10
+  - $.hourly_units.pm2_5
+  - $.hourly_units.carbon_monoxide
+  - $.hourly_units.carbon_dioxide
+  - $.hourly_units.nitrogen_dioxide
+  - $.hourly_units.sulphur_dioxide
+  - $.hourly_units.ozone
+  - $.hourly_units.aerosol_optical_depth
+  - $.hourly_units.dust
+  - $.hourly_units.uv_index
+  - $.hourly_units.uv_index_clear_sky
+  - $.hourly_units.ammonia
+  - $.hourly_units.methane
+  - $.hourly_units.alder_pollen
+  - $.hourly_units.birch_pollen
+  - $.hourly_units.grass_pollen
+  - $.hourly_units.mugwort_pollen
+  - $.hourly_units.olive_pollen
+  - $.hourly_units.ragweed_pollen
+  - $.hourly_units.formaldehyde
+  - $.hourly_units.glyoxal
+  - $.hourly_units.non_methane_volatile_organic_compounds
+  - $.hourly_units.pm10_wildfires
+  - $.hourly_units.peroxyacyl_nitrates
+  - $.hourly_units.secondary_inorganic_aerosol
+  - $.hourly_units.residential_elementary_carbon
+  - $.hourly_units.total_elementary_carbon
+  - $.hourly_units.pm2_5_total_organic_matter
+  - $.hourly_units.sea_salt_aerosol
+  - $.hourly_units.nitrogen_monoxide
+  - $.hourly_units.european_aqi
+  - $.hourly_units.european_aqi_pm2_5
+  - $.hourly_units.european_aqi_pm10
+  - $.hourly_units.european_aqi_nitrogen_dioxide
+  - $.hourly_units.european_aqi_ozone
+  - $.hourly_units.european_aqi_sulphur_dioxide
+  - $.hourly_units.us_aqi
+  - $.hourly_units.us_aqi_pm2_5
+  - $.hourly_units.us_aqi_pm10
+  - $.hourly_units.us_aqi_nitrogen_dioxide
+  - $.hourly_units.us_aqi_carbon_monoxide
+  - $.hourly_units.us_aqi_ozone
+  - $.hourly_units.us_aqi_sulphur_dioxide
+  - $.hourly_units.is_day
+  - $.current
+  - $.current.time
+  - $.current.interval
+  - $.current.european_aqi
+  - $.current.us_aqi
+  - $.current.pm10
+  - $.current.pm2_5
+  - $.current.carbon_monoxide
+  - $.current.nitrogen_dioxide
+  - $.current.sulphur_dioxide
+  - $.current.ozone
+  - $.current.aerosol_optical_depth
+  - $.current.dust
+  - $.current.uv_index
+  - $.current.uv_index_clear_sky
+  - $.current.ammonia
+  - $.current.alder_pollen
+  - $.current.birch_pollen
+  - $.current.grass_pollen
+  - $.current.mugwort_pollen
+  - $.current.olive_pollen
+  - $.current.ragweed_pollen
+  - $.current_units
+  - $.current_units.time
+  - $.current_units.european_aqi
+  - $.current_units.us_aqi
+  - $.current_units.pm10
+  - $.current_units.pm2_5
+  - $.current_units.carbon_monoxide
+  - $.current_units.nitrogen_dioxide
+  - $.current_units.sulphur_dioxide
+  - $.current_units.ozone
+  - $.current_units.aerosol_optical_depth
+  - $.current_units.dust
+  - $.current_units.uv_index
+  - $.current_units.uv_index_clear_sky
+  - $.current_units.ammonia
+  - $.current_units.alder_pollen
+  - $.current_units.birch_pollen
+  - $.current_units.grass_pollen
+  - $.current_units.mugwort_pollen
+  - $.current_units.olive_pollen
+  - $.current_units.ragweed_pollen
+- status: '400'
+  description: Bad Request
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1v1~1air-quality/get/responses/400/content/application~1json/schema'
+  schema_paths:
+  - $.error
+  - $.reason
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - apikey
+    - current
+    - domains
+    - end_date
+    - forecast_days
+    - hourly
+    - latitude
+    - longitude
+    - past_days
+    - start_date
+    - timeformat
+    - timezone
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1v1~1air-quality/get/parameters'
+  date_params:
+    value:
+    - end_date
+    - start_date
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1v1~1air-quality/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1v1~1air-quality/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 187 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1v1~1air-quality/get/responses/200/content/application~1json/schema'
+security: []
+constraints: []
+dependencies: []
+runtime:
+  enabled: true
+  parameters:
+    hourly: pm10
+  accept: application/json

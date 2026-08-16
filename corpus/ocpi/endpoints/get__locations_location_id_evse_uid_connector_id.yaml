@@ -3,6 +3,11 @@
 #
 #   `unknown`        no source specified this. Not a default, not `false`.
 #   declared.*       what a DOCUMENT claims. Never what was observed.
+#   security         what it takes to be allowed to call this. An EMPTY LIST
+#                    means no source said anything; a record whose
+#                    `alternatives` is empty means a source said, explicitly,
+#                    that nothing is required. `support: unsupported` means this
+#                    build cannot attach the credential — never that there is none.
 #   runtime.*        yours to edit. Re-importing the spec preserves this block.
 id: get__locations_location_id_evse_uid_connector_id
 source:
@@ -77,6 +82,18 @@ declared:
     basis: spec
     note: 1 field path(s) declared; top level only — where the records are is not decided here
     pointer: '#/paths/~1locations~1{location_id}~1{evse_uid}~1{connector_id}/get/responses/200/content/application~1json/schema'
+security:
+- alternatives:
+  - schemes:
+    - id: ocpiAuthorization
+      type: unknown
+      support: ambiguous
+      detail: a security scheme of type 'unknown', which this build does not recognise
+  basis: spec
+  note: 1 alternative(s) over 1 scheme(s), inherited from the document
+  pointer: '#/security'
+constraints: []
+dependencies: []
 runtime:
   enabled: true
   parameters: {}

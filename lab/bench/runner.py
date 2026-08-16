@@ -20,13 +20,14 @@ from pathlib import Path
 from typing import Any
 
 from lab.acquire.registry import CorpusRole
-from lab.bench.evidence import EVIDENCE_DIRNAME, Observation, ObservationStatus
+from lab.bench.evidence import EVIDENCE_DIRNAME, Observation, ObservationStatus, RunOrigin
 from lab.bench.experiments import EXPERIMENTS
 from lab.bench.experiments.base import Bench
-from lab.bench.model import EndpointDefinition
+from lab.bench.model import EndpointDefinition, TargetSpec
 from lab.bench.plan import credential_note
 from lab.bench.registry import BenchApi
 from lab.core.redaction import Redactor
+from lab.runtime.auth import AuthConfig
 from lab.runtime.budget import BudgetExhausted
 from lab.runtime.client import LabClient
 from lab.runtime.recorder import Recorder
@@ -73,8 +74,25 @@ def run_endpoints(
     run_id: str | None = None,
     allow_evaluation_corpus: bool = False,
     dry_run: bool = False,
+    target: TargetSpec | None = None,
+    origin: RunOrigin | None = None,
+    auth: AuthConfig | None = None,
+    auth_required: bool | None = None,
+    auth_label: str | None = None,
 ) -> RunOutcome:
-    """Run the selected experiments over the selected endpoints."""
+    """Run the selected experiments over the selected endpoints.
+
+    ``target`` selects one of the API's declared connections. It reaches the
+    credential, the root of the URL and the per-connection defaults, and it is
+    written into the manifest -- two runs of the same endpoint against two peers
+    are only tellable apart if each says which peer it addressed.
+
+    ``origin`` records *who asked*. Optional, because a run is a complete record
+    without it and because every run made before it existed has none. Omitting
+    it writes no key at all rather than a null one, so "nobody recorded the
+    origin" stays readable as unknown instead of as a claim about there being no
+    project.
+    """
     spec = api.spec
     if spec.role is CorpusRole.EVALUATION and not allow_evaluation_corpus:
         raise EvaluationCorpusGuard(
@@ -84,7 +102,16 @@ def run_endpoints(
 
     experiments = _selected_experiments(experiment_ids)
     redactor = Redactor()
-    auth = spec.auth.to_config()
+    # The connection's credential, not necessarily the API's. Registered with
+    # the redactor here, which is before the client exists and therefore before
+    # anything can be sent or written.
+    # The caller may supply the configuration instead of the API's own. That is
+    # how an authentication profile reaches the transport: the product layer
+    # resolves a profile to an `AuthConfig`, and the runner never learns that
+    # profiles exist. Registration with the redactor happens here either way,
+    # which is before the client exists and therefore before anything can be
+    # sent or written.
+    auth = auth or api.auth_for(target)
     auth.register_with(redactor)
 
     recorder = Recorder(
@@ -111,6 +138,7 @@ def run_endpoints(
         experiments=[e.id for e in experiments],
         budget=budget.snapshot(),
         credentials=credential_note(spec, auth),
+        target=target.id if target else None,
         dry_run=dry_run,
     )
 
@@ -136,6 +164,8 @@ def run_endpoints(
                 accept=accept,
                 extra_headers=dict(extra_headers or {}),
                 experiment_config=dict(experiment_config or {}),
+                target=target,
+                auth_required=auth_required,
             )
 
             if dry_run:
@@ -223,14 +253,28 @@ def run_endpoints(
         "overrides": {k: str(v) for k, v in (overrides or {}).items()},
         "date_window": {"start": start, "end": end},
         "accept": accept,
+        # Which connection this run addressed, and where it pointed. Names and
+        # a URL: a target holds a secret REFERENCE, never a secret.
+        "target": target.id if target else None,
+        "target_base_url": target.base_url if target else None,
         # Names only. Values are operator input that never went through the
         # transport's redaction, so they do not go into a stored manifest.
         "extra_header_names": sorted(extra_headers or {}),
         "experiment_config": {k: dict(v) for k, v in (experiment_config or {}).items()},
         "credentials": credential_note(spec, auth),
+        # Which authentication configuration was used, by name. A label, chosen
+        # by the caller -- the runner does not know what a profile is. Names and
+        # a reference; the value is not here and has nowhere here to be.
+        "auth_profile": auth_label,
         "dry_run": dry_run,
         "written_at": datetime.now(UTC).isoformat(),
     }
+    # Beside `target` and `credentials`, because it is the same category of
+    # fact: provenance of the operator's intent, not an observation about the
+    # API. Written only when there is one -- an absent key reads as "nobody
+    # recorded who asked", which is what every run predating this says.
+    if origin is not None:
+        manifest["bench"]["origin"] = origin.to_json()
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     outcome.requests_spent = budget.spent

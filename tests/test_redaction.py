@@ -49,6 +49,85 @@ def test_short_strings_are_never_registered_as_secrets():
     assert redactor.text("a valid id here") == "a valid id here"
 
 
+def test_the_authentication_challenge_is_captured_and_still_scrubbed(root: Path):
+    """``WWW-Authenticate`` is evidence, not a credential — but it is not trusted.
+
+    It travels outward from the provider and carries a scheme, a realm and
+    sometimes the scopes that were missing: the only runtime statement there is
+    about what an endpoint actually wants. So it is captured.
+
+    It is captured *through the redactor* like everything else, which is the
+    half that matters: a provider that echoes a key back inside its own
+    challenge must not thereby write one into evidence.
+    """
+    redactor = Redactor([SECRET])
+    recorder = Recorder(
+        root=root, api_id="demo", environment=Environment.PRODUCTION, redactor=redactor
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            401,
+            json={"error": "unauthorized"},
+            headers={
+                "WWW-Authenticate": 'Bearer realm="api", scope="users:read"',
+                "Proxy-Authenticate": "Basic realm=proxy",
+                # A provider that hands the key back inside the challenge.
+                "X-Echo-Authenticate": f'Bearer error="invalid_token={SECRET}"',
+            },
+        )
+
+    client = LabClient(
+        api_id="demo",
+        environment=Environment.PRODUCTION,
+        budget=RequestBudget(
+            max_requests=2,
+            allowed_hosts=frozenset({"x.example"}),
+            min_interval_seconds=0.0,
+        ),
+        recorder=recorder,
+        redactor=redactor,
+        transport=httpx.MockTransport(handler),
+    )
+    interaction = client.get("https://x.example/protected")
+    headers = interaction.response.headers
+
+    assert headers["www-authenticate"] == 'Bearer realm="api", scope="users:read"'
+    assert headers["proxy-authenticate"] == "Basic realm=proxy"
+    # Still an allowlist: a header nobody thought about is dropped, secret or not.
+    assert "x-echo-authenticate" not in headers
+    assert SECRET not in str(headers)
+
+
+def test_a_secret_echoed_inside_the_challenge_is_scrubbed(root: Path):
+    """The captured header goes through the redactor, not around it."""
+    redactor = Redactor([SECRET])
+    recorder = Recorder(
+        root=root, api_id="demo", environment=Environment.PRODUCTION, redactor=redactor
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            401, headers={"WWW-Authenticate": f'Bearer error="token {SECRET} rejected"'}
+        )
+
+    client = LabClient(
+        api_id="demo",
+        environment=Environment.PRODUCTION,
+        budget=RequestBudget(
+            max_requests=2,
+            allowed_hosts=frozenset({"x.example"}),
+            min_interval_seconds=0.0,
+        ),
+        recorder=recorder,
+        redactor=redactor,
+        transport=httpx.MockTransport(handler),
+    )
+    challenge = client.get("https://x.example/protected").response.headers["www-authenticate"]
+    assert SECRET not in challenge
+    assert REDACTED in challenge
+
+
 def test_header_capture_is_an_allowlist(root: Path):
     """A header we have not thought about must not be recorded by default."""
     redactor = Redactor([SECRET])
@@ -89,9 +168,14 @@ def test_header_capture_is_an_allowlist(root: Path):
     assert "topsecretvalue" not in serialised
     assert "set-cookie" not in interaction.response.headers
     assert "x-invented-tomorrow" not in interaction.response.headers
-    # The one fact about the credential we do keep.
+    # The one fact about the credential we do keep. The header was attached by
+    # this caller rather than by the laboratory's auth configuration, and it is
+    # still recorded as a credential -- the field answers "did this request
+    # carry one". The scheme names the header instead of the first token of its
+    # value: deriving it from the value is how a bare API key became the
+    # recorded "scheme", in a field that never passed the redactor.
     assert interaction.request.auth_present is True
-    assert interaction.request.auth_scheme == "Bearer"
+    assert interaction.request.auth_scheme == "header:Authorization"
     assert interaction.response.json_body["note"] == f"leaked {REDACTED}"
 
 

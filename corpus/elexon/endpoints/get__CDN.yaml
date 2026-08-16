@@ -3,6 +3,11 @@
 #
 #   `unknown`        no source specified this. Not a default, not `false`.
 #   declared.*       what a DOCUMENT claims. Never what was observed.
+#   security         what it takes to be allowed to call this. An EMPTY LIST
+#                    means no source said anything; a record whose
+#                    `alternatives` is empty means a source said, explicitly,
+#                    that nothing is required. `support: unsupported` means this
+#                    build cannot attach the credential — never that there is none.
 #   runtime.*        yours to edit. Re-importing the spec preserves this block.
 id: get__CDN
 source:
@@ -69,6 +74,9 @@ declared:
     value: unknown
     basis: absent
     note: no success response schema in the specification
+security: []
+constraints: []
+dependencies: []
 runtime:
   enabled: true
   parameters: {}

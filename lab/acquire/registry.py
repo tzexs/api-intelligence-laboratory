@@ -22,12 +22,13 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from lab.core.artifacts import ArtifactKind
 from lab.core.context import Environment, ValidityContext
 from lab.runtime.auth import AuthConfig, AuthMode
 from lab.runtime.budget import READ_ONLY_METHODS, RequestBudget
+from lab.runtime.secrets import SecretConfigurationError, default_resolver
 
 
 class Tier(StrEnum):
@@ -51,6 +52,37 @@ class CorpusRole(StrEnum):
     EVALUATION = "evaluation"
     REGRESSION = "regression"
     CUSTOMER = "customer"
+
+
+class Curation(StrEnum):
+    """Whether this entry is part of the research corpus, or a user's own API.
+
+    A separate axis from :class:`CorpusRole`, deliberately. ``role`` says which
+    experimental set an API belongs to and is what
+    ``EvaluationCorpusGuard`` reads; this says whether the API was *selected*
+    for the research at all. A user's working API is ``development`` in role --
+    it is not an evaluation subject -- and still not part of the curated corpus.
+    Folding the two together would make adding an API through the product a
+    change to the guard's semantics.
+
+    What turns on it is one thing: ``coverage``. A curated API earns its place
+    by filling a behavioural cell (mission section 2), so declaring which cell
+    is mandatory and is asserted by a test. A user's API was added because
+    somebody wants to call it, and *nobody has investigated its behaviour yet* --
+    so it has no coverage to declare, and inventing one would be exactly the
+    fabricated conclusion the laboratory exists to avoid.
+
+    Note what the absence of coverage on a ``user`` API means, and does not
+    mean: it means this API is not in the curated corpus. It does not mean a
+    behavioural cell was investigated and came back indeterminate. Those are
+    different states, which is why nothing writes ``coverage: unknown``.
+    """
+
+    #: Selected for the research corpus. Must declare ``coverage``.
+    CURATED = "curated"
+    #: Added by a person to use or test. Declares no coverage, and is not
+    #: counted by ``lab coverage``.
+    USER = "user"
 
 
 class SourceSpec(BaseModel):
@@ -138,7 +170,14 @@ class AuthSpec(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     mode: AuthMode = AuthMode.NONE
+    #: Name of an environment variable. The original form, still supported and
+    #: still what most of the corpus uses; equivalent to ``secret_ref: env:NAME``.
     env_var: str | None = None
+    #: Provider-addressed reference to the credential, e.g. ``ocm/api-key`` or
+    #: ``env:OCM_API_KEY``. A reference is not a secret: it is committed, shown
+    #: and logged. The value is resolved by ``lab.runtime.secrets`` at request
+    #: time and never enters the repository, the UI or the evidence tree.
+    secret_ref: str | None = None
     header_name: str = "Authorization"
     query_param: str = "api_key"
     scheme: str = "Bearer"
@@ -147,10 +186,23 @@ class AuthSpec(BaseModel):
     #: the motivating case: 60 requests/hour, but entirely workable.
     required: bool = True
 
+    @model_validator(mode="after")
+    def _one_source_of_credential(self) -> AuthSpec:
+        # Two references would mean two answers to "where does this credential
+        # come from", and the interesting case -- they disagree -- is precisely
+        # the one a laboratory must not resolve by precedence in silence.
+        if self.env_var and self.secret_ref:
+            raise ValueError(
+                "declare either env_var or secret_ref, not both. env_var: NAME is "
+                "equivalent to secret_ref: env:NAME"
+            )
+        return self
+
     def to_config(self) -> AuthConfig:
         return AuthConfig(
             mode=self.mode,
             env_var=self.env_var,
+            secret_ref=self.secret_ref,
             header_name=self.header_name,
             query_param=self.query_param,
             scheme=self.scheme,
@@ -167,6 +219,11 @@ class ApiSpec(BaseModel):
     name: str
     tier: Tier
     role: CorpusRole = CorpusRole.DEVELOPMENT
+    #: Defaults to ``curated`` so the coverage invariant holds for anything
+    #: written by hand: a corpus entry is part of the research unless it says
+    #: otherwise, and leaving the research corpus is the deliberate act. Only
+    #: the workbench's "Add API" flow writes ``user``.
+    curation: Curation = Curation.CURATED
     environment: Environment = Environment.PRODUCTION
     api_version: str | None = None
     base_url: str
@@ -264,6 +321,25 @@ def _check_hosts(spec: ApiSpec) -> None:
             )
 
 
+def _check_secret_ref(spec: ApiSpec) -> None:
+    """A credential reference must name a provider this build can actually use.
+
+    Checked at load, beside the host and write-method checks, for the same
+    reason: the alternative is discovering it when a request is finally
+    attempted, by which time the state reads as "no credential" and the operator
+    goes looking for a key that was never the problem. A provider that is
+    planned but not implemented fails here, loudly, and never degrades to
+    ``absent``.
+    """
+    ref = spec.auth.secret_ref
+    if not ref:
+        return
+    try:
+        default_resolver().check(ref)
+    except SecretConfigurationError as exc:
+        raise CorpusError(f"{spec.id}: auth.secret_ref {ref!r}: {exc}") from exc
+
+
 def load_api(path: Path) -> ApiSpec:
     raw = yaml.safe_load(path.read_text("utf-8"))
     if not isinstance(raw, dict):
@@ -274,6 +350,7 @@ def load_api(path: Path) -> ApiSpec:
         raise CorpusError(f"{path}: {exc}") from exc
     _check_write_permission(spec)
     _check_hosts(spec)
+    _check_secret_ref(spec)
     return spec
 
 
@@ -328,11 +405,18 @@ COVERAGE_AXES: dict[str, tuple[str, ...]] = {
 
 
 def coverage_report(corpus: dict[str, ApiSpec]) -> dict[str, dict[str, list[str]]]:
-    """Which APIs fill which behavioural cell, and which cells are empty."""
+    """Which APIs fill which behavioural cell, and which cells are empty.
+
+    Only curated entries. A user's own API was not selected to fill a cell and
+    has not been investigated, so counting it would overstate what the research
+    corpus spans -- and an empty cell that looks filled is the one error this
+    report exists to prevent.
+    """
     report: dict[str, dict[str, list[str]]] = {}
+    curated = {k: v for k, v in corpus.items() if v.curation is Curation.CURATED}
     for axis, cells in COVERAGE_AXES.items():
         report[axis] = {cell: [] for cell in cells}
-        for spec in corpus.values():
+        for spec in curated.values():
             declared = spec.coverage.get(axis)
             if declared is None:
                 continue

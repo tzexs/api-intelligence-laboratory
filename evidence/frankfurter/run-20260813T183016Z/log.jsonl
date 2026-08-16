@@ -1,0 +1,5 @@
+{"at": "2026-08-13T18:30:16.176204+00:00", "event": "run_start", "api_id": "frankfurter", "environment": "production", "endpoints": ["get__currencies"], "experiments": ["basic", "shape"], "budget": {"max_requests": 15, "spent": 0, "allowed_hosts": ["api.frankfurter.app", "api.frankfurter.dev", "frankfurter.dev"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 1.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "credentials": "no credential is required", "dry_run": false}
+{"at": "2026-08-13T18:30:16.180413+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__currencies"}
+{"at": "2026-08-13T18:30:46.240378+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__currencies", "status": "completed", "requests": 1, "budget_remaining": 14}
+{"at": "2026-08-13T18:30:46.246966+00:00", "event": "experiment_start", "experiment": "shape", "endpoint": "get__currencies"}
+{"at": "2026-08-13T18:31:06.100940+00:00", "event": "experiment_end", "experiment": "shape", "endpoint": "get__currencies", "status": "completed", "requests": 1, "budget_remaining": 13}

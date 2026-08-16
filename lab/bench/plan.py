@@ -9,7 +9,11 @@ documentary side as it was before.
 
 Value precedence, lowest to highest:
 
-    specification default  <  bench.yaml defaults  <  endpoint runtime  <  caller
+    specification default  <  bench.yaml  <  target  <  endpoint runtime  <  caller
+
+and for the root of the URL, most specific operator statement first:
+
+    runtime.server  >  target.base_url  >  operation.server  >  spec.base_url
 
 The caller is the engineer at the CLI, so the engineer always wins. A
 specification ``default`` is applied only when it exists; nothing is invented to
@@ -26,8 +30,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from lab.acquire.registry import ApiSpec
-from lab.bench.model import UNKNOWN, BenchConfig, EndpointDefinition, is_unknown
-from lab.runtime.auth import AuthConfig, CredentialState
+from lab.bench.model import UNKNOWN, BenchConfig, EndpointDefinition, TargetSpec, is_unknown
+from lab.bench.propose import ValueSource, propose
+from lab.runtime.auth import AuthConfig, AuthMode, CredentialState
+from lab.runtime.secrets import SecretStatus
 
 #: Parameter names conventionally used for the lower and upper bound of a time
 #: window. Conventions, not contracts -- which is why the experiment that uses
@@ -46,8 +52,18 @@ class BlockReason(StrEnum):
     """Why a request could not be built or sent. Each is a research result."""
 
     MISSING_CREDENTIALS = "missing_credentials"
+    #: The credential's *state* could not be determined -- the secret provider
+    #: failed, is unreachable, or is not implemented in this build. Distinct from
+    #: ``MISSING_CREDENTIALS`` because the two have different next actions and
+    #: because saying "no credential in $X" about a vault we never reached is a
+    #: statement the laboratory has no grounds for.
+    CREDENTIAL_UNRESOLVED = "credential_unresolved"
     MISSING_REQUIRED_PARAMETER = "missing_required_parameter"
     UNRESOLVED_PATH_VARIABLE = "unresolved_path_variable"
+    #: A value that only exists in another endpoint's response. Distinct from a
+    #: merely unconfigured parameter, because the fix is different: no amount of
+    #: reading the specification produces one, and the engineer has to fetch it.
+    UNRESOLVED_DEPENDENCY = "unresolved_dependency"
     NO_SERVER = "no_server"
     HOST_NOT_ALLOWED = "host_not_allowed"
     METHOD_NOT_ALLOWED = "method_not_allowed"
@@ -70,6 +86,14 @@ class RequestPlan:
     provenance: dict[str, str] = field(default_factory=dict)
     blocked: BlockReason | None = None
     detail: str | None = None
+    #: Which connection this request was built for, or ``None`` when the API's
+    #: own configuration was used. Carried on the plan rather than left implicit
+    #: because two runs of the same endpoint against two peers are only
+    #: distinguishable if each says which peer it addressed.
+    target: str | None = None
+    #: Which layer supplied the root of the URL. Four layers can, and reading a
+    #: surprising host off the plan is otherwise a guessing game.
+    server_source: str = "spec.base_url"
 
     @property
     def executable(self) -> bool:
@@ -93,6 +117,8 @@ class RequestPlan:
             },
             blocked=self.blocked,
             detail=self.detail,
+            target=self.target,
+            server_source=self.server_source,
         )
 
     def with_credential(self, state: CredentialState) -> RequestPlan:
@@ -103,9 +129,17 @@ class RequestPlan:
         unauthenticated response is precisely what we do when we have no key,
         and refusing to send it would throw away the one observation an
         unauthenticated API still permits. Every other blocker survives.
+
+        The same holds when the credential's state is merely *unknown*: probing
+        without a key needs no key, so a vault being down must not also cost us
+        the unauthenticated observation.
         """
+        credential_blockers = {
+            BlockReason.MISSING_CREDENTIALS,
+            BlockReason.CREDENTIAL_UNRESOLVED,
+        }
         blocked, detail = self.blocked, self.detail
-        if blocked is BlockReason.MISSING_CREDENTIALS and state is not CredentialState.VALID:
+        if blocked in credential_blockers and state is not CredentialState.VALID:
             blocked, detail = None, None
         return RequestPlan(
             endpoint_id=self.endpoint_id,
@@ -118,6 +152,8 @@ class RequestPlan:
             provenance=dict(self.provenance),
             blocked=blocked,
             detail=detail,
+            target=self.target,
+            server_source=self.server_source,
         )
 
     def describe(self) -> str:
@@ -212,13 +248,83 @@ def resolve_window(
     start_name = assign(START_NAMES, iso_start, dt_start)
     end_name = assign(END_NAMES, iso_end, dt_end)
 
+    if len(names) > 1 and not (start_name and end_name):
+        # More than one date parameter, and this vocabulary could not name both
+        # bounds. Whatever it *did* match would go out as a lower bound with no
+        # upper bound, which Elexon rejects outright:
+        #
+        #   "The MeasurementDateTimeTo field must be set if the
+        #    MeasurementDateTimeFrom field is set"
+        #
+        # Findings 0006 §6.1 counted 14 endpoints in this state. Sending nothing
+        # leaves the endpoint unfiltered and working; sending half a window
+        # turns a good request into a 400 that reads like the endpoint's fault.
+        return {}, []
+
     if start_name is None and end_name is None:
-        # A single temporal parameter that is neither bound: a settlement date,
-        # for instance. One value is the honest reading.
+        # Exactly one temporal parameter, and it is neither bound: a settlement
+        # date, for instance. One value is the honest reading.
         only = names[0]
         values[only] = _format_for(endpoint, only, iso_end, dt_end)
 
     return values, [n for n in (start_name, end_name) if n] or list(values)
+
+
+def _blocked_for_missing(
+    endpoint: EndpointDefinition,
+    missing: list[str],
+    url: str,
+    provenance: dict[str, str],
+    *,
+    fallback: BlockReason,
+    fallback_detail: str,
+    target: str | None = None,
+    server_source: str = "spec.base_url",
+) -> RequestPlan:
+    """Blocked, saying which *kind* of missing this is.
+
+    A parameter with a declared dependency is a different research state from
+    one nobody has configured: the second is fixed by editing a file, the first
+    cannot be fixed by reading anything and needs a request to another endpoint
+    first. Collapsing them loses the only part an engineer can act on.
+    """
+    dependent = [(n, endpoint.dependency_for(n)) for n in missing]
+    dependent = [(n, d) for n, d in dependent if d is not None]
+
+    if dependent:
+        parts = []
+        for name, dep in dependent:
+            where = dep.source_endpoint or "another endpoint"
+            path = f" at {dep.source_path}" if dep.source_path else ""
+            parts.append(f"{name} comes from {where}{path}")
+        detail = "; ".join(parts)
+        notes = [d.note for _, d in dependent if d.note]
+        if notes:
+            detail += ". " + " ".join(notes)
+        return RequestPlan(
+            endpoint_id=endpoint.id,
+            method=endpoint.operation.method,
+            url=url,
+            provenance=provenance,
+            blocked=BlockReason.UNRESOLVED_DEPENDENCY,
+            detail=(
+                f"{detail} No specification supplies these values. Fetch one and supply it "
+                f"by hand; the bench does not resolve dependencies automatically."
+            ),
+            target=target,
+            server_source=server_source,
+        )
+
+    return RequestPlan(
+        endpoint_id=endpoint.id,
+        method=endpoint.operation.method,
+        url=url,
+        provenance=provenance,
+        blocked=fallback,
+        detail=fallback_detail,
+        target=target,
+        server_source=server_source,
+    )
 
 
 def plan(
@@ -234,8 +340,16 @@ def plan(
     include_dates: bool = True,
     accept: str | None = None,
     extra_headers: dict[str, str] | None = None,
+    target: TargetSpec | None = None,
+    auth_required: bool | None = None,
 ) -> RequestPlan:
     """Build the request for one endpoint, or state why it cannot be built.
+
+    ``target`` selects one of the API's declared connections. It supplies the
+    root of the URL, headers and parameters to send on every call through it,
+    and -- through ``auth``, which the caller resolves -- the credential. It is
+    optional everywhere: ``None`` reproduces the behaviour that existed before
+    connections were representable at all.
 
     ``accept`` overrides the endpoint's configured Accept header. Content
     negotiation is a real experimental variable rather than a constant: Elexon
@@ -248,6 +362,11 @@ def plan(
     untrusted source is responsible for refusing credential-bearing names
     *before* calling this, because a secret typed in by hand is a secret the
     redactor was never told about and therefore cannot scrub from evidence.
+
+    ``auth_required`` lets the caller state that this request must be
+    authenticated, overriding what the API or the target declares. ``None`` --
+    the default -- is exactly the behaviour that existed before, so nothing that
+    does not pass it can change.
     """
     overrides = dict(overrides or {})
     provenance: dict[str, str] = {}
@@ -267,6 +386,17 @@ def plan(
     for name, value in config.default_parameters.items():
         if name in declared_names:
             put(name, value, "bench.yaml")
+
+    # 2b. the selected connection. Above bench.yaml because "a default for this
+    #     API" is less specific than "a default for this connection to it", and
+    #     below the endpoint file because that is per-operation. Restricted to
+    #     declared parameters for the same reason bench.yaml is: a name is not a
+    #     contract, and Findings 0007 §5.1 records an API-wide default producing
+    #     HTTP 400 on the operations that happened to share a parameter name.
+    if target is not None:
+        for name, value in target.default_parameters.items():
+            if name in declared_names:
+                put(name, value, f"target:{target.id}")
 
     # 3. the endpoint file
     for name, value in endpoint.runtime.parameters.items():
@@ -293,14 +423,62 @@ def plan(
             if explicit_window or (name not in overrides and not already_configured):
                 put(name, value, "date_window")
 
+    # 4b. what the specification itself offers, for REQUIRED parameters and
+    #     path variables that still have no value.
+    #
+    #     Required only, deliberately. An optional parameter's example is not
+    #     needed to build the request, and sending it would silently narrow
+    #     every baseline call on a value nobody asked for -- the same mistake as
+    #     applying a guessed date filter. The workbench shows the proposal for
+    #     optional parameters too; accepting one is the engineer's act.
+    #
+    #     Findings 0006 §5: 55 Elexon operations were blocked purely because the
+    #     planner never read an `example` the provider had published.
+    needed = {p.name for p in endpoint.parameters if p.is_required}
+    needed |= set(endpoint.path_variables)
+    for name in sorted(needed):
+        if name in values or name in overrides:
+            continue
+        param = endpoint.parameter(name)
+        proposal = propose(param, name=name)
+        if proposal.source is ValueSource.GENERATED:
+            # A date the window would have supplied. If the window declined to
+            # fire (an unpaired pair, or a non-spec basis) there is nothing
+            # deterministic left, and inventing one is not an option.
+            continue
+        if proposal.resolved:
+            put(name, proposal.value, str(proposal.source))
+
     # 5. the caller
     for name, value in overrides.items():
         put(name, value, "caller")
 
     # -- path ---------------------------------------------------------------
-    server = endpoint.operation.server
-    if is_unknown(server) or not server:
-        server = spec.base_url
+    # Operator statements outrank documentary ones, most specific first:
+    #
+    #   runtime.server     an operator, about THIS operation
+    #   target.base_url    an operator, about THIS connection
+    #   operation.server   the specification, about this operation
+    #   spec.base_url      the corpus default
+    #
+    # The specification is the better authority right up until it is
+    # demonstrably wrong, and only a person can establish that -- which is why
+    # both operator layers sit above it. `operation.server` still decides
+    # whenever no target is selected, so an API with no targets behaves exactly
+    # as it did before they existed. A target that does replace it is doing so
+    # in the open: the plan carries `server_source` and the preview shows it.
+    server, server_source = None, "spec.base_url"
+    for candidate, source in (
+        (endpoint.runtime.server, "runtime.server"),
+        (target.base_url if target else None, f"target:{target.id}" if target else None),
+        (endpoint.operation.server, "operation.server"),
+        (spec.base_url, "spec.base_url"),
+    ):
+        if candidate and not is_unknown(candidate):
+            server, server_source = candidate, source or "target"
+            break
+
+    target_id = target.id if target else None
     if not server:
         return RequestPlan(
             endpoint_id=endpoint.id,
@@ -308,6 +486,7 @@ def plan(
             url="",
             blocked=BlockReason.NO_SERVER,
             detail="neither the specification nor api.yaml provides a base URL",
+            target=target_id,
         )
 
     path = endpoint.operation.path
@@ -322,16 +501,15 @@ def plan(
     url = server.rstrip("/") + "/" + path.lstrip("/")
 
     if missing_path_vars:
-        return RequestPlan(
-            endpoint_id=endpoint.id,
-            method=endpoint.operation.method,
-            url=url,
-            provenance=provenance,
-            blocked=BlockReason.UNRESOLVED_PATH_VARIABLE,
-            detail=(
+        return _blocked_for_missing(
+            endpoint, missing_path_vars, url, provenance,
+            fallback=BlockReason.UNRESOLVED_PATH_VARIABLE,
+            fallback_detail=(
                 f"no value for path variable(s) {missing_path_vars}. Set them under "
                 f"runtime.parameters in the endpoint file, or pass --param."
             ),
+            target=target_id,
+            server_source=server_source,
         )
 
     # -- required query parameters -----------------------------------------
@@ -341,16 +519,16 @@ def plan(
         if p.is_required and p.location in ("query", "header") and p.name not in values
     ]
     if missing_required:
-        return RequestPlan(
-            endpoint_id=endpoint.id,
-            method=endpoint.operation.method,
-            url=url,
-            provenance=provenance,
-            blocked=BlockReason.MISSING_REQUIRED_PARAMETER,
-            detail=(
+        return _blocked_for_missing(
+            endpoint, missing_required, url, provenance,
+            fallback=BlockReason.MISSING_REQUIRED_PARAMETER,
+            fallback_detail=(
                 f"the specification marks {missing_required} required and no value is "
-                f"configured for them"
+                f"configured for them, and it publishes no example, default or enum to "
+                f"draw one from"
             ),
+            target=target_id,
+            server_source=server_source,
         )
 
     # -- split query from headers ------------------------------------------
@@ -363,6 +541,10 @@ def plan(
     headers = {
         "Accept": accept or endpoint.runtime.accept,
         **config.default_headers,
+        # Same precedence story as the parameters: this connection's defaults
+        # are more specific than the API's and less specific than this
+        # operation's.
+        **(target.default_headers if target else {}),
         **{name: str(values[name]) for name in header_names if name in values},
         **endpoint.runtime.headers,
         **{k: str(v) for k, v in (extra_headers or {}).items()},
@@ -383,6 +565,8 @@ def plan(
                 f"host {host!r} is not in allowed_hosts {sorted(spec.allowed_hosts)}. Add it to "
                 f"corpus/{spec.id}/api.yaml deliberately."
             ),
+            target=target_id,
+            server_source=server_source,
         )
     if endpoint.operation.method not in spec.allowed_methods():
         return RequestPlan(
@@ -398,6 +582,8 @@ def plan(
                 f"({sorted(spec.allowed_methods())}). Write methods require a sandbox or "
                 f"simulated environment."
             ),
+            target=target_id,
+            server_source=server_source,
         )
 
     # -- credentials --------------------------------------------------------
@@ -405,20 +591,53 @@ def plan(
     # endpoint still reports the request it *would* have sent -- which is the
     # difference between "we are locked out of this known call" and "we know
     # nothing about this endpoint".
-    if spec.auth.required and credential is CredentialState.VALID and not auth.available():
-        return RequestPlan(
-            endpoint_id=endpoint.id,
-            method=endpoint.operation.method,
-            url=url,
-            query=query,
-            headers=headers,
-            provenance=provenance,
-            blocked=BlockReason.MISSING_CREDENTIALS,
-            detail=(
-                f"{spec.id} requires a credential in ${spec.auth.env_var}, which is not set. "
-                f"The endpoint remains in the corpus and its documentation remains investigable."
-            ),
+    # Whether authentication is required is a property of the connection when a
+    # target declares its own: a partner that needs a token does not stop
+    # needing one because the API's default block says otherwise.
+    # The caller may state it instead. Selecting an authentication profile is a
+    # person saying "authenticate this request", and a profile whose credential
+    # turns out to be absent must block on `missing_credentials` even when the
+    # API's own block says authentication is optional. It is a value the caller
+    # supplies, not a fifth layer of precedence: `None` is the behaviour that
+    # existed before profiles did.
+    if auth_required is None:
+        auth_required = (
+            target.auth.required if (target and target.auth) else spec.auth.required
         )
+    if auth_required and credential is CredentialState.VALID:
+        state = auth.credential()
+        if state.status is not SecretStatus.PRESENT:
+            # Two blockers, not one. "The credential is absent" is fixed by
+            # supplying it; "the credential's state is unknown" is fixed by
+            # repairing the provider, and reporting the second as the first
+            # sends an operator to add a key that may already be there.
+            unresolved = state.status is SecretStatus.UNRESOLVED
+            return RequestPlan(
+                endpoint_id=endpoint.id,
+                method=endpoint.operation.method,
+                url=url,
+                query=query,
+                headers=headers,
+                provenance=provenance,
+                blocked=(
+                    BlockReason.CREDENTIAL_UNRESOLVED
+                    if unresolved
+                    else BlockReason.MISSING_CREDENTIALS
+                ),
+                detail=(
+                    f"{spec.id} requires a credential at {auth.ref or 'an undeclared reference'}"
+                    + (
+                        f", and its state could not be determined: {state.detail} "
+                        f"Whether a credential exists is UNKNOWN, not absent."
+                        if unresolved
+                        else f", which is absent: {state.detail}"
+                    )
+                    + " The endpoint remains in the corpus and its documentation remains "
+                    "investigable."
+                ),
+                target=target_id,
+                server_source=server_source,
+            )
 
     return RequestPlan(
         endpoint_id=endpoint.id,
@@ -429,17 +648,70 @@ def plan(
         body=endpoint.runtime.body,
         credential=credential,
         provenance=provenance,
+        target=target_id,
+        server_source=server_source,
     )
 
 
 def credential_note(spec: ApiSpec, auth: AuthConfig) -> str:
-    """One line describing the credential situation, for evidence and reports."""
+    """One line describing the credential situation, for evidence and reports.
+
+    Carries both facts, because they move independently: what the API *declares*
+    about authentication, and what this machine could establish about the
+    credential just now. A provider outage changes the second and never the
+    first, and the manifest of a run made during one has to say so -- otherwise
+    a 403 recorded that day is indistinguishable from a 403 caused by a key that
+    was never valid.
+    """
     if spec.auth.mode == "none":
-        return "no credential is required"
-    if auth.available():
-        return f"credential present in ${spec.auth.env_var} (value never recorded)"
+        return "authentication is not configured for this API; no credential is required"
+
     required = "required" if spec.auth.required else "optional"
-    return f"no credential in ${spec.auth.env_var}; auth is {required} for this API"
+    state = auth.credential()
+    ref = auth.ref or "no declared reference"
+    match state.status:
+        case SecretStatus.PRESENT:
+            note = f"credential present at {ref} (value never recorded)"
+        case SecretStatus.UNRESOLVED:
+            note = (
+                f"credential state at {ref} is UNRESOLVED, not absent: {state.detail} "
+                f"Nothing was established about whether a credential exists"
+            )
+        case _:
+            note = f"no credential at {ref}"
+    return f"authentication is {required} for this API; {note}"
+
+
+def credential_view(spec: ApiSpec, auth: AuthConfig) -> dict[str, Any]:
+    """The credential situation as structured data. One definition, four screens.
+
+    Two blocks, never merged:
+
+    ``authentication``  what the API declares. A property of the corpus entry.
+    ``credential``      what this machine could establish just now, tri-state.
+
+    A vault outage moves the second to ``unresolved`` and leaves the first
+    exactly as it was, so the interface can say "this API requires a key and we
+    do not know whether we have one" -- a sentence a boolean cannot express.
+
+    Nothing here can carry a value: :class:`SecretState` has nowhere to put one.
+    """
+    state = auth.credential()
+    return {
+        "authentication": {
+            "configured": spec.auth.mode != AuthMode.NONE,
+            "mode": str(spec.auth.mode),
+            "required": spec.auth.required,
+        },
+        "credential": {
+            **state.to_json(),
+            # Kept beside the reference because it is what an operator types
+            # into a shell, and because every corpus entry today uses it.
+            "env_var": spec.auth.env_var,
+        },
+        "status": str(state.status),
+        "note": credential_note(spec, auth),
+    }
 
 
 __all__ = [
@@ -448,6 +720,7 @@ __all__ = [
     "DateWindow",
     "RequestPlan",
     "credential_note",
+    "credential_view",
     "plan",
     "resolve_window",
 ]

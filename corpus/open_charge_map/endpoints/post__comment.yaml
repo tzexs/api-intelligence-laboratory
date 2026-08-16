@@ -3,6 +3,11 @@
 #
 #   `unknown`        no source specified this. Not a default, not `false`.
 #   declared.*       what a DOCUMENT claims. Never what was observed.
+#   security         what it takes to be allowed to call this. An EMPTY LIST
+#                    means no source said anything; a record whose
+#                    `alternatives` is empty means a source said, explicitly,
+#                    that nothing is required. `support: unsupported` means this
+#                    build cannot attach the credential — never that there is none.
 #   runtime.*        yours to edit. Re-importing the spec preserves this block.
 id: post__comment
 source:
@@ -75,6 +80,18 @@ declared:
     basis: spec
     note: 2 field path(s) declared; top level only — where the records are is not decided here
     pointer: '#/paths/~1comment/post/responses/200/content/application~1json/schema'
+security:
+- alternatives:
+  - schemes:
+    - id: UserAuthentication
+      type: http
+      http_scheme: bearer
+      support: supported
+  basis: spec
+  note: 1 alternative(s) over 1 scheme(s), declared by the operation
+  pointer: '#/paths/~1comment/post/security'
+constraints: []
+dependencies: []
 runtime:
   enabled: true
   parameters: {}

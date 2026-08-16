@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from lab.discover import MAX_SPEC_BYTES
 from lab.workbench import __version__
 from lab.workbench.service import (
     EXPERIMENT_SETTINGS,
@@ -42,6 +43,14 @@ class RunPayload(BaseModel):
     experiments: list[str] = Field(default_factory=list)
     experiment_config: dict[str, dict[str, Any]] = Field(default_factory=dict)
     allow_evaluation: bool = False
+    #: Which authentication profile to use. Explicit; never defaulted.
+    auth_profile: str | None = None
+    #: Which declared connection to use. ``None`` is the API's own configuration.
+    target: str | None = None
+    #: Attribution, for the run's manifest. Not part of the request: neither
+    #: field reaches the planner or changes a value that is sent.
+    project: str | None = None
+    saved_request: str | None = None
 
     def to_request(self) -> RunRequest:
         return RunRequest(
@@ -53,7 +62,71 @@ class RunPayload(BaseModel):
             experiments=list(self.experiments),
             experiment_config=dict(self.experiment_config),
             allow_evaluation=self.allow_evaluation,
+            target=self.target,
+            project=self.project,
+            saved_request=self.saved_request,
+            auth_profile=self.auth_profile,
         )
+
+
+class ProjectPayload(BaseModel):
+    """A new project. Nothing about an API can be declared here."""
+
+    name: str
+    notes: str | None = None
+
+
+class MemberPayload(BaseModel):
+    """Adding an API to a project: a reference by corpus id, and nothing else."""
+
+    api_id: str
+
+
+class AnalyzePayload(BaseModel):
+    """A specification to read. Reading it grants nothing at runtime."""
+
+    url: str
+    name: str | None = None
+
+
+class CreateApiPayload(BaseModel):
+    """A reviewed proposal. There is no field a secret value could occupy."""
+
+    draft_id: str
+    config: dict[str, Any] = Field(default_factory=dict)
+    #: Which project to add the new API to, when the flow started inside one.
+    project: str | None = None
+
+
+class ProfilePayload(BaseModel):
+    """An authentication profile as the browser posts it.
+
+    There is no field a credential value could occupy — the same property the
+    stored model has, asserted at the boundary as well as at the model.
+    """
+
+    name: str
+    type: str = "none"
+    description: str | None = None
+    parameter: str | None = None
+    scheme: str | None = None
+    scopes: list[str] = Field(default_factory=list)
+    secret_ref: str | None = None
+    notes: str | None = None
+
+
+class SavedRequestPayload(BaseModel):
+    """A saved request as the browser posts it.
+
+    ``allow_evaluation`` is deliberately absent, as it is from the stored model:
+    a per-act safety decision must not become a persisted standing bypass.
+    """
+
+    name: str
+    description: str | None = None
+    api_id: str | None = None
+    endpoint_id: str | None = None
+    request: RunPayload = Field(default_factory=RunPayload)
 
 
 def create_app(root: Path | None = None) -> FastAPI:
@@ -92,9 +165,62 @@ def create_app(root: Path | None = None) -> FastAPI:
     def get_api(api_id: str) -> dict[str, Any]:
         return workbench.api_detail(api_id)
 
+    # -- adding an API the laboratory does not hold yet ---------------------
+    #
+    # Declared before /api/apis/{api_id} so "analyze" cannot be read as an id.
+
+    @app.post("/api/apis/analyze")
+    def analyze_spec(payload: AnalyzePayload) -> dict[str, Any]:
+        """Read a specification and propose a configuration. Writes nothing."""
+        return workbench.analyse_spec(payload.url, name=payload.name)
+
+    @app.post("/api/apis/analyze/upload")
+    async def analyze_upload(request: Request, name: str | None = None) -> dict[str, Any]:
+        """Read an uploaded specification. The body is the document's bytes.
+
+        Raw bytes rather than multipart: a ``File`` is a ``Blob``, so the browser
+        can post it as the body directly, and the laboratory does not acquire a
+        dependency on a form parser to accept one file. The filename is not sent
+        and is not wanted — the media type comes from the content, so nothing
+        about the uploader's machine reaches the process.
+
+        From the bytes onward this is the same code path as the URL flow.
+        """
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > MAX_SPEC_BYTES:
+            raise HTTPException(
+                413, f"a specification may not exceed {MAX_SPEC_BYTES:,} bytes"
+            )
+        return workbench.analyse_upload(await request.body(), name=name)
+
+    @app.post("/api/apis/analyze/{draft_id}/discard")
+    def discard_draft(draft_id: str) -> dict[str, Any]:
+        return workbench.discard_draft(draft_id)
+
+    @app.post("/api/apis")
+    def create_api_route(payload: CreateApiPayload) -> dict[str, Any]:
+        """Create the API from a reviewed draft, import it, and add it to a project."""
+        return workbench.create_api_from_draft(
+            payload.draft_id, config=payload.config, project=payload.project
+        )
+
+    @app.get("/api/apis/{api_id}/targets")
+    def get_targets(api_id: str) -> dict[str, Any]:
+        """The connections this API declares. References and states, never values."""
+        return {"targets": workbench.targets(api_id)}
+
     @app.get("/api/apis/{api_id}/overview")
     def get_overview(api_id: str) -> dict[str, Any]:
         return workbench.overview(api_id)
+
+    @app.get("/api/apis/{api_id}/surface")
+    def get_surface(api_id: str) -> dict[str, Any]:
+        """The documented → … → unresolved funnel, per endpoint and in total."""
+        return workbench.surface(api_id)
+
+    @app.get("/api/apis/{api_id}/compare")
+    def compare_runs(api_id: str, left: str, right: str) -> dict[str, Any]:
+        return workbench.compare(api_id, left, right)
 
     # -- endpoints ---------------------------------------------------------
 
@@ -111,8 +237,13 @@ def create_app(root: Path | None = None) -> FastAPI:
         )
 
     @app.get("/api/apis/{api_id}/endpoints/{endpoint_id}")
-    def get_endpoint(api_id: str, endpoint_id: str) -> dict[str, Any]:
-        return workbench.endpoint_detail(api_id, endpoint_id)
+    def get_endpoint(
+        api_id: str, endpoint_id: str, target: str | None = None,
+        project: str | None = None,
+    ) -> dict[str, Any]:
+        return workbench.endpoint_detail(
+            api_id, endpoint_id, target_id=target, project_id=project
+        )
 
     @app.get("/api/apis/{api_id}/endpoints/{endpoint_id}/source")
     def get_endpoint_source(api_id: str, endpoint_id: str) -> dict[str, Any]:
@@ -136,6 +267,107 @@ def create_app(root: Path | None = None) -> FastAPI:
     def execute(api_id: str, endpoint_id: str, payload: RunPayload) -> dict[str, Any]:
         """Send. The only route that spends request budget, via ``lab.bench``."""
         return workbench.execute(api_id, endpoint_id, payload.to_request())
+
+    # -- projects ----------------------------------------------------------
+    #
+    # A project is navigation context, not a second identity for an API. So
+    # there is deliberately no /api/projects/{p}/apis/{a}/endpoints/... family:
+    # an endpoint has one URL, whichever project you reached it through, and a
+    # link to it stays a link to it.
+
+    # -- authentication profiles -------------------------------------------
+    #
+    # Workspace-level, deliberately not under /api/projects/{id}. A profile is
+    # not owned by a project: the same one answers requests in any number of
+    # them, and a project-scoped URL would say otherwise.
+
+    @app.get("/api/profiles")
+    def list_profiles() -> dict[str, Any]:
+        return workbench.profiles()
+
+    @app.post("/api/profiles")
+    def create_profile(payload: ProfilePayload) -> dict[str, Any]:
+        return workbench.create_profile(payload.model_dump())
+
+    @app.get("/api/profiles/{profile_id}")
+    def get_profile(profile_id: str) -> dict[str, Any]:
+        return workbench.profile_detail(profile_id)
+
+    @app.put("/api/profiles/{profile_id}")
+    def update_profile(profile_id: str, payload: ProfilePayload) -> dict[str, Any]:
+        return workbench.update_profile(profile_id, payload.model_dump())
+
+    @app.delete("/api/profiles/{profile_id}")
+    def delete_profile(profile_id: str) -> dict[str, Any]:
+        """Remove a profile. Saved requests naming it keep the selection.
+
+        They report it as missing rather than silently going unauthenticated --
+        and with profiles shared across projects, that matters more than it did:
+        a deletion reaches work the person deleting it may never have seen.
+        """
+        return workbench.delete_profile(profile_id)
+
+    @app.get("/api/projects")
+    def list_projects() -> dict[str, Any]:
+        return {"projects": workbench.projects()}
+
+    @app.post("/api/projects")
+    def create_project(payload: ProjectPayload) -> dict[str, Any]:
+        return workbench.create_project(payload.name, payload.notes)
+
+    @app.get("/api/projects/{project_id}")
+    def get_project(project_id: str) -> dict[str, Any]:
+        return workbench.project_detail(project_id)
+
+    @app.post("/api/projects/{project_id}/apis")
+    def add_api(project_id: str, payload: MemberPayload) -> dict[str, Any]:
+        """Add an API by reference. No part of its definition is copied."""
+        return workbench.add_member(project_id, payload.api_id)
+
+    @app.delete("/api/projects/{project_id}/apis/{api_id}")
+    def remove_api(project_id: str, api_id: str) -> dict[str, Any]:
+        return workbench.remove_member(project_id, api_id)
+
+    @app.get("/api/projects/{project_id}/requests/{request_id}")
+    def get_saved_request(project_id: str, request_id: str) -> dict[str, Any]:
+        return workbench.saved_request(project_id, request_id)
+
+    @app.post("/api/projects/{project_id}/requests")
+    def create_saved_request(
+        project_id: str, payload: SavedRequestPayload
+    ) -> dict[str, Any]:
+        if not payload.api_id or not payload.endpoint_id:
+            raise HTTPException(400, "a saved request needs api_id and endpoint_id")
+        return workbench.create_saved_request(
+            project_id,
+            name=payload.name,
+            description=payload.description,
+            api_id=payload.api_id,
+            endpoint_id=payload.endpoint_id,
+            request=payload.request.to_request(),
+        )
+
+    @app.put("/api/projects/{project_id}/requests/{request_id}")
+    def update_saved_request(
+        project_id: str, request_id: str, payload: SavedRequestPayload
+    ) -> dict[str, Any]:
+        """Overwrite a saved request. No recorded run is affected."""
+        return workbench.update_saved_request(
+            project_id,
+            request_id,
+            name=payload.name,
+            description=payload.description,
+            request=payload.request.to_request(),
+        )
+
+    @app.delete("/api/projects/{project_id}/requests/{request_id}")
+    def delete_saved_request(project_id: str, request_id: str) -> dict[str, Any]:
+        return workbench.delete_saved_request(project_id, request_id)
+
+    @app.get("/api/projects/{project_id}/runs")
+    def project_runs(project_id: str, limit: int = 50) -> dict[str, Any]:
+        """Runs attributed to this project, read out of the evidence tree."""
+        return {"runs": workbench.project_runs(project_id, limit=limit)}
 
     # -- evidence ----------------------------------------------------------
 

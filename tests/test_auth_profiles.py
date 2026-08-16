@@ -1,0 +1,616 @@
+"""Authentication profiles: the user's side of authentication.
+
+Three claims carry the phase.
+
+:func:`test_a_profile_has_nowhere_to_put_a_credential` is the safety one. A
+profile is a committed, shareable file; the only credential-shaped field on it
+is a reference.
+
+:func:`test_a_target_that_authenticates_refuses_a_profile_as_well` is the
+architectural one. Both are real answers to "which credential does this
+connection carry", so the combination is refused rather than ranked — that
+refusal is what keeps a fifth precedence chain from existing.
+
+:func:`test_the_preview_never_resolves_the_credential_it_shows` is the one that
+would matter most if it broke: the preview renders where a credential goes on a
+machine where that credential exists.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+import yaml
+from fastapi.testclient import TestClient
+
+from lab.bench import evidence as evidence_mod
+from lab.profiles import AuthProfile
+from lab.profiles import registry as reg
+from lab.workbench.app import create_app
+
+BASE = "https://api.demo.invalid"
+
+API_YAML = {
+    "id": "demo",
+    "provider": "Demo",
+    "name": "Demo API",
+    "tier": "B",
+    "base_url": BASE,
+    "allowed_hosts": ["api.demo.invalid"],
+    "auth": {"mode": "api_key_query", "query_param": "key",
+             "env_var": "DEMO_KEY", "required": False},
+    "budget": {"max_requests": 30, "min_interval_seconds": 0.0},
+}
+
+#: Requires an API key in a header — deliberately NOT what the API is configured
+#: with, so a profile is the only thing that can satisfy it.
+HEADER_KEY = {
+    "id": "get__things",
+    "operation": {"method": "GET", "path": "/things", "server": BASE},
+    "parameters": [], "responses": [], "declared": {}, "runtime": {},
+    "security": [{
+        "alternatives": [{"schemes": [
+            {"id": "k", "type": "apiKey", "location": "header",
+             "parameter": "X-API-Key", "support": "supported"}]}],
+        "basis": "spec", "pointer": "#/paths/~1things/get/security",
+    }],
+}
+
+OAUTH_OR_KEY = {
+    "id": "get__either",
+    "operation": {"method": "GET", "path": "/either", "server": BASE},
+    "parameters": [], "responses": [], "declared": {}, "runtime": {},
+    "security": [{
+        "alternatives": [
+            {"schemes": [{"id": "o", "type": "oauth2", "scopes": ["read"],
+                          "support": "unsupported", "detail": "no token flow"}]},
+            {"schemes": [{"id": "k", "type": "apiKey", "location": "header",
+                          "parameter": "X-API-Key", "support": "supported"}]},
+        ],
+        "basis": "spec", "pointer": "#/paths/~1either/get/security",
+    }],
+}
+
+BOTH_KEYS = {
+    "id": "get__both",
+    "operation": {"method": "GET", "path": "/both", "server": BASE},
+    "parameters": [], "responses": [], "declared": {}, "runtime": {},
+    "security": [{
+        "alternatives": [{"schemes": [
+            {"id": "a", "type": "apiKey", "location": "header",
+             "parameter": "X-Client-Id", "support": "supported"},
+            {"id": "b", "type": "apiKey", "location": "header",
+             "parameter": "X-Api-Key", "support": "supported"},
+        ]}],
+        "basis": "spec", "pointer": "#/paths/~1both/get/security",
+    }],
+}
+
+
+@pytest.fixture
+def corpus(root: Path) -> Path:
+    target = root / "corpus" / "demo"
+    (target / "endpoints").mkdir(parents=True)
+    (target / "api.yaml").write_text(yaml.safe_dump(API_YAML), encoding="utf-8")
+    for definition in (HEADER_KEY, OAUTH_OR_KEY, BOTH_KEYS):
+        (target / "endpoints" / f"{definition['id']}.yaml").write_text(
+            yaml.safe_dump(definition), encoding="utf-8")
+    return root
+
+
+@pytest.fixture
+def client(corpus: Path) -> TestClient:
+    return TestClient(create_app(corpus))
+
+
+@pytest.fixture
+def project(client: TestClient) -> str:
+    client.post("/api/projects", json={"name": "My API Tests"})
+    client.post("/api/projects/my-api-tests/apis", json={"api_id": "demo"})
+    return "my-api-tests"
+
+
+def _profile(client: TestClient, project_id: str, **fields):
+    body = {"name": "Header Key", "type": "api_key_header",
+            "parameter": "X-API-Key", "secret_ref": "env:DEMO_KEY", **fields}
+    return client.post("/api/profiles", json=body)
+
+
+@pytest.fixture
+def upstream():
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{BASE}/things").mock(return_value=httpx.Response(200, json={"ok": 1}))
+        yield router
+
+
+# ---------------------------------------------------------------------------
+# The profile itself
+# ---------------------------------------------------------------------------
+
+
+def test_create_load_update_and_delete_a_profile(client: TestClient, project: str):
+    created = _profile(client, project).json()
+    assert created["id"] == "header-key"
+    assert created["type"] == "api_key_header"
+    assert created["parameter"] == "X-API-Key"
+
+    assert client.get("/api/profiles/header-key").json()["name"] \
+        == "Header Key"
+
+    updated = client.put(
+        "/api/profiles/header-key",
+        json={"name": "Header Key", "type": "api_key_header", "parameter": "X-Other"},
+    ).json()
+    assert updated["parameter"] == "X-Other"
+
+    after = client.delete("/api/profiles/header-key").json()
+    assert after["profiles"] == []
+
+
+def test_a_profile_lives_at_the_workspace_level(
+    client: TestClient, corpus: Path, project: str
+):
+    _profile(client, project)
+    path = corpus / "profiles" / "header-key.yaml"
+    assert path.exists()
+    raw = yaml.safe_load(path.read_text("utf-8"))
+    assert raw["secret_ref"] == "env:DEMO_KEY"
+
+
+def test_a_profile_has_nowhere_to_put_a_credential():
+    """Structural, not a rule someone has to remember."""
+    for field in ("secret", "token", "password", "api_key_value", "credential_value"):
+        with pytest.raises(ValueError, match=field):
+            AuthProfile(**{"id": "x", "name": "x", "type": "none", field: "hunter2"})
+
+
+def test_no_credential_value_can_reach_the_stored_file(
+    client: TestClient, corpus: Path, project: str
+):
+    _profile(client, project, secret_ref="env:DEMO_KEY")
+    written = (corpus / "profiles" / "header-key.yaml").read_text(
+        "utf-8")
+    assert "env:DEMO_KEY" in written  # the reference is fine
+    for leaked in ("hunter2", "secret:", "password", "token:"):
+        assert leaked not in written
+
+
+def test_an_unknown_profile_type_is_refused(client: TestClient, project: str):
+    response = _profile(client, project, type="magic")
+    assert response.status_code == 400
+    assert "unknown profile type" in response.json()["error"]
+
+
+def test_a_secret_ref_naming_no_provider_is_refused_at_save(
+    client: TestClient, root: Path, project: str
+):
+    """Checked when the file is written, like api.yaml and targets.yaml are."""
+    response = _profile(client, project, secret_ref="vault://nope/key")
+    assert response.status_code == 400
+    assert "secret_ref" in response.json()["error"]
+    # Refused before anything was written.
+    assert not list((root / "profiles").glob("*.yaml"))
+
+
+def test_a_profile_needs_a_name(client: TestClient, project: str):
+    assert _profile(client, project, name="   ").status_code == 400
+
+
+def test_the_credential_is_reported_as_a_state_never_a_value(
+    client: TestClient, project: str, monkeypatch
+):
+    created = _profile(client, project).json()
+    assert created["credential"]["status"] == "absent"
+    assert created["credential"]["ref"] == "env:DEMO_KEY"
+
+    monkeypatch.setenv("DEMO_KEY", "a-real-looking-secret-value")
+    present = client.get("/api/profiles/header-key").json()
+    assert present["credential"]["status"] == "present"
+    assert "a-real-looking-secret-value" not in json.dumps(present)
+
+
+def test_a_profile_is_not_tied_to_an_api(client: TestClient, corpus: Path, project: str):
+    """One profile, several APIs. Nothing about it names one."""
+    other = corpus / "corpus" / "other"
+    (other / "endpoints").mkdir(parents=True)
+    (other / "api.yaml").write_text(
+        yaml.safe_dump({**API_YAML, "id": "other", "name": "Other"}), encoding="utf-8")
+    (other / "endpoints" / "get__things.yaml").write_text(
+        yaml.safe_dump(HEADER_KEY), encoding="utf-8")
+    client.post(f"/api/projects/{project}/apis", json={"api_id": "other"})
+
+    _profile(client, project)
+    stored = yaml.safe_load(
+        (corpus / "profiles" / "header-key.yaml").read_text("utf-8"))
+    assert "api_id" not in stored
+
+    for api_id in ("demo", "other"):
+        detail = client.get(
+            f"/api/apis/{api_id}/endpoints/get__things?project={project}").json()
+        assert detail["auth_profiles"]["profiles"][0]["match"]["verdict"] == "compatible"
+
+    # Derived, not stored. Three endpoints: `get__things` in both APIs, plus
+    # `get__either`, whose OR is satisfied by the key alternative.
+    usage = client.get("/api/profiles/header-key").json()["used_by"]
+    assert usage == {"endpoints": 3, "apis": 2}
+
+
+# ---------------------------------------------------------------------------
+# Matching, through the profile
+# ---------------------------------------------------------------------------
+
+
+def test_a_matching_profile_is_compatible(client: TestClient, project: str):
+    _profile(client, project)
+    detail = client.get(
+        f"/api/apis/demo/endpoints/get__things?project={project}").json()
+    offered = detail["auth_profiles"]["profiles"][0]
+    assert offered["match"]["verdict"] == "compatible"
+    assert offered["selectable"] is True
+
+
+def test_a_profile_in_the_wrong_place_is_incompatible_with_a_reason(
+    client: TestClient, project: str
+):
+    _profile(client, project, name="Query Key", type="api_key_query", parameter="key")
+    detail = client.get(
+        f"/api/apis/demo/endpoints/get__things?project={project}").json()
+    match = detail["auth_profiles"]["profiles"][0]["match"]
+    assert match["verdict"] == "incompatible"
+    assert "header" in match["detail"]
+
+
+def test_an_or_requirement_is_satisfied_by_the_alternative_that_works(
+    client: TestClient, project: str
+):
+    """OAuth2 OR API key, with a key profile: satisfied, not unsupported."""
+    _profile(client, project)
+    detail = client.get(
+        f"/api/apis/demo/endpoints/get__either?project={project}").json()
+    assert detail["auth_profiles"]["profiles"][0]["match"]["verdict"] == "compatible"
+
+
+def test_an_and_requirement_is_not_satisfiable_by_one_profile(
+    client: TestClient, project: str
+):
+    """Two headers, both required. One profile presents one credential."""
+    _profile(client, project, name="Client Id", parameter="X-Client-Id")
+    detail = client.get(
+        f"/api/apis/demo/endpoints/get__both?project={project}").json()
+    match = detail["auth_profiles"]["profiles"][0]["match"]
+    assert match["verdict"] == "incompatible"
+    assert "2 schemes together" in match["detail"]
+
+
+def test_an_unsupported_profile_is_offered_but_not_selectable(
+    client: TestClient, project: str
+):
+    """Configured and preserved. Not converted to `none`, not called invalid."""
+    created = _profile(client, project, name="Petstore OAuth", type="oauth2",
+                       parameter=None, scopes=["read"]).json()
+    assert created["executable"] is False
+    assert "cannot present it" in created["unsupported_detail"]
+    assert "valid" in created["unsupported_detail"]   # not "invalid"
+    assert created["type"] == "oauth2"               # never degraded to "none"
+
+    detail = client.get(
+        f"/api/apis/demo/endpoints/get__things?project={project}").json()
+    offered = detail["auth_profiles"]["profiles"][0]
+    assert offered["selectable"] is False
+
+
+# ---------------------------------------------------------------------------
+# Selection
+# ---------------------------------------------------------------------------
+
+
+def _save(client: TestClient, project_id: str, **request):
+    return client.post(f"/api/projects/{project_id}/requests", json={
+        "name": request.pop("name", "Things"),
+        "api_id": "demo", "endpoint_id": "get__things", "request": request,
+    })
+
+
+def test_the_selection_is_persisted_on_the_saved_request(
+    client: TestClient, corpus: Path, project: str
+):
+    _profile(client, project)
+    saved = _save(client, project, auth_profile="header-key").json()
+    assert saved["auth_profile_id"] == "header-key"
+
+    stored = yaml.safe_load(
+        (corpus / "projects" / project / "requests" / "things.yaml").read_text("utf-8"))
+    assert stored["auth_profile_id"] == "header-key"
+    # The selection is a reference. The profile's configuration is not copied.
+    assert "parameter" not in stored
+    assert "secret_ref" not in stored
+
+
+def test_no_selection_is_an_explicit_null(client: TestClient, project: str):
+    saved = _save(client, project).json()
+    assert saved["auth_profile_id"] is None
+
+
+def test_a_saved_request_naming_a_deleted_profile_says_so(
+    client: TestClient, project: str
+):
+    """The intent survives the configuration it pointed at."""
+    _profile(client, project)
+    saved = _save(client, project, auth_profile="header-key").json()
+    client.delete("/api/profiles/header-key")
+
+    reopened = client.get(f"/api/projects/{project}/requests/{saved['id']}").json()
+    assert reopened["state"] == "profile_missing"
+    assert reopened["auth_profile_id"] == "header-key"
+    assert "no longer exists" in reopened["detail"]
+
+
+def test_the_selection_never_reaches_the_corpus(
+    client: TestClient, corpus: Path, project: str
+):
+    _profile(client, project)
+    _save(client, project, auth_profile="header-key")
+    endpoint = (corpus / "corpus" / "demo" / "endpoints" / "get__things.yaml").read_text(
+        "utf-8")
+    assert "header-key" not in endpoint
+    assert "auth_profile" not in endpoint
+
+
+# ---------------------------------------------------------------------------
+# Target × profile
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def targets(corpus: Path) -> Path:
+    (corpus / "corpus" / "demo" / "targets.yaml").write_text(
+        yaml.safe_dump({"targets": [
+            {"id": "plain", "base_url": BASE},
+            {"id": "authed", "base_url": BASE,
+             "auth": {"mode": "bearer", "env_var": "PEER_TOKEN"}},
+        ]}),
+        encoding="utf-8",
+    )
+    return corpus
+
+
+def test_a_target_without_authentication_accepts_a_profile(
+    client: TestClient, targets: Path, project: str
+):
+    _profile(client, project)
+    response = client.post(
+        "/api/apis/demo/endpoints/get__things/preview",
+        json={"project": project, "auth_profile": "header-key", "target": "plain"},
+    )
+    assert response.status_code == 200
+    assert response.json()["credential_placement"]["name"] == "X-API-Key"
+
+
+def test_a_target_that_authenticates_refuses_a_profile_as_well(
+    client: TestClient, targets: Path, project: str
+):
+    """Refused, not ranked. Both are real answers to the same question."""
+    _profile(client, project)
+    response = client.post(
+        "/api/apis/demo/endpoints/get__things/preview",
+        json={"project": project, "auth_profile": "header-key", "target": "authed"},
+    )
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert "provides its own authentication" in error
+    assert "will not choose" in error
+
+
+def test_a_target_with_authentication_works_as_before_without_a_profile(
+    client: TestClient, targets: Path, project: str
+):
+    response = client.post(
+        "/api/apis/demo/endpoints/get__things/preview", json={"target": "authed"})
+    assert response.status_code == 200
+    assert response.json()["credential"]["authentication"]["from_target"] == "authed"
+
+
+def test_the_conflict_is_contextual_and_the_profile_stays_valid(
+    client: TestClient, targets: Path, project: str
+):
+    _profile(client, project)
+    client.post(
+        "/api/apis/demo/endpoints/get__things/preview",
+        json={"project": project, "auth_profile": "header-key", "target": "authed"})
+    # Still listed, still usable elsewhere.
+    assert client.get("/api/profiles").json()["profiles"][0]["id"] \
+        == "header-key"
+    detail = client.get(
+        f"/api/apis/demo/endpoints/get__things?project={project}&target=authed").json()
+    assert detail["auth_profiles"]["blocked_by_target"] is not None
+    assert detail["auth_profiles"]["profiles"][0]["selectable"] is False
+
+
+# ---------------------------------------------------------------------------
+# Preview
+# ---------------------------------------------------------------------------
+
+
+def test_the_preview_never_resolves_the_credential_it_shows(
+    client: TestClient, project: str, monkeypatch
+):
+    """The machine where the credential exists is the one where this matters."""
+    monkeypatch.setenv("DEMO_KEY", "a-real-looking-secret-value")
+    _profile(client, project)
+    out = client.post(
+        "/api/apis/demo/endpoints/get__things/preview",
+        json={"project": project, "auth_profile": "header-key"},
+    ).json()
+
+    assert out["credential_placement"]["rendered"] == "X-API-Key: [REDACTED]"
+    assert "a-real-looking-secret-value" not in json.dumps(out)
+
+
+@pytest.mark.parametrize(
+    ("kind", "fields", "rendered"),
+    [
+        ("header", {"type": "api_key_header", "parameter": "X-API-Key"},
+         "X-API-Key: [REDACTED]"),
+        ("query", {"type": "api_key_query", "parameter": "key"}, "key=[REDACTED]"),
+        ("header", {"type": "bearer", "parameter": None},
+         "Authorization: Bearer [REDACTED]"),
+    ],
+)
+def test_the_preview_shows_where_the_credential_goes(
+    client: TestClient, project: str, kind: str, fields: dict, rendered: str
+):
+    _profile(client, project, **fields)
+    out = client.post(
+        "/api/apis/demo/endpoints/get__things/preview",
+        json={"project": project, "auth_profile": "header-key"},
+    ).json()
+    assert out["credential_placement"]["kind"] == kind
+    assert out["credential_placement"]["rendered"] == rendered
+
+
+def test_the_preview_reports_the_profile_and_its_verdict(
+    client: TestClient, project: str
+):
+    _profile(client, project)
+    auth = client.post(
+        "/api/apis/demo/endpoints/get__things/preview",
+        json={"project": project, "auth_profile": "header-key"},
+    ).json()["authentication"]
+    assert auth["acting"]["kind"] == "profile"
+    assert auth["selected_profile"] == "header-key"
+    assert auth["verdicts"][0]["verdict"] == "compatible"
+
+
+def test_a_missing_credential_blocks_even_where_the_api_calls_auth_optional(
+    client: TestClient, project: str
+):
+    """Selecting a profile is saying "authenticate this". `required: false` on
+    the API does not quietly turn that into an unauthenticated request."""
+    _profile(client, project)
+    out = client.post(
+        "/api/apis/demo/endpoints/get__things/preview",
+        json={"project": project, "auth_profile": "header-key"},
+    ).json()
+    assert out["executable"] is False
+    assert out["blocked"] == "missing_credentials"
+
+
+def test_without_a_profile_the_api_configuration_acts_exactly_as_before(
+    client: TestClient, project: str
+):
+    out = client.post("/api/apis/demo/endpoints/get__things/preview", json={}).json()
+    assert out["executable"] is True  # the API declares auth optional
+    assert out["credential_placement"]["rendered"] == "key=[REDACTED]"
+    assert out["authentication"]["acting"]["kind"] == "api"
+
+
+def test_selecting_an_unsupported_profile_is_refused_honestly(
+    client: TestClient, project: str
+):
+    _profile(client, project, name="Petstore OAuth", type="oauth2", parameter=None)
+    response = client.post(
+        "/api/apis/demo/endpoints/get__things/preview",
+        json={"project": project, "auth_profile": "petstore-oauth"},
+    )
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert "oauth2" in error
+    assert "cannot present" in error
+    assert "valid" in error  # not "invalid"
+
+
+def test_selecting_a_profile_that_does_not_exist_is_refused(
+    client: TestClient, project: str
+):
+    response = client.post(
+        "/api/apis/demo/endpoints/get__things/preview",
+        json={"project": project, "auth_profile": "nope"},
+    )
+    assert response.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# Execute
+# ---------------------------------------------------------------------------
+
+
+def test_the_profiles_credential_reaches_the_transport(
+    client: TestClient, corpus: Path, project: str, upstream, monkeypatch
+):
+    monkeypatch.setenv("DEMO_KEY", "a-real-looking-secret-value")
+    _profile(client, project)
+    run = client.post(
+        "/api/apis/demo/endpoints/get__things/execute",
+        json={"project": project, "auth_profile": "header-key",
+              "experiments": ["basic"]},
+    ).json()
+
+    assert run["interactions"][0]["response"]["status"] == 200
+    assert run["interactions"][0]["request"]["auth_present"] is True
+
+    run_dir = evidence_mod.run_dirs(corpus, "demo")[0]
+    written = "".join(p.read_text("utf-8") for p in run_dir.iterdir() if p.is_file())
+    assert "a-real-looking-secret-value" not in written
+
+
+def test_the_manifest_records_the_profile_by_name_only(
+    client: TestClient, corpus: Path, project: str, upstream, monkeypatch
+):
+    monkeypatch.setenv("DEMO_KEY", "a-real-looking-secret-value")
+    _profile(client, project)
+    client.post(
+        "/api/apis/demo/endpoints/get__things/execute",
+        json={"project": project, "auth_profile": "header-key",
+              "experiments": ["basic"]},
+    )
+    manifest = evidence_mod.read_manifest(evidence_mod.run_dirs(corpus, "demo")[0])
+    assert manifest["bench"]["auth_profile"] == "header-key"
+    assert "a-real-looking-secret-value" not in json.dumps(manifest)
+
+
+def test_a_run_without_a_profile_records_none(
+    client: TestClient, corpus: Path, upstream
+):
+    client.post("/api/apis/demo/endpoints/get__things/execute",
+                json={"experiments": ["basic"]})
+    manifest = evidence_mod.read_manifest(evidence_mod.run_dirs(corpus, "demo")[0])
+    assert manifest["bench"]["auth_profile"] is None
+
+
+# ---------------------------------------------------------------------------
+# The model layer, directly
+# ---------------------------------------------------------------------------
+
+
+def test_an_unsupported_type_resolves_to_no_auth_config_rather_than_none_auth():
+    """`None` so the caller blocks. Never `AuthMode.NONE`, which would send
+    the request unauthenticated as though nothing were required."""
+    for kind in ("basic", "oauth2", "openid_connect", "mtls"):
+        profile = AuthProfile(id="x", name="x", type=kind)
+        assert profile.to_auth_config() is None
+        assert profile.executable is False
+        assert profile.to_candidate() is not None  # still matchable
+
+
+def test_a_none_profile_offers_no_candidate_and_an_empty_config():
+    profile = AuthProfile(id="x", name="x", type="none")
+    assert profile.to_candidate() is None
+    assert str(profile.to_auth_config().mode) == "none"
+
+
+def test_a_bearer_profile_keeps_the_scheme_word_it_sends():
+    profile = AuthProfile(id="x", name="x", type="bearer", scheme="Token")
+    assert profile.to_candidate().http_scheme == "token"
+    assert profile.to_auth_config().scheme == "Token"
+
+
+def test_a_broken_profile_file_does_not_break_the_project(root: Path):
+    reg.create_profile(root, AuthProfile(id="x", name="Good", type="none"))
+    (root / "profiles" / "broken.yaml").write_text("this: [is not\n", encoding="utf-8")
+    loaded = reg.load_profiles(root)
+    assert [p.name for p in loaded.profiles] == ["Good"]
+    assert len(loaded.errors) == 1

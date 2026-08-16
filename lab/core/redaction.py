@@ -39,6 +39,15 @@ RESPONSE_HEADER_ALLOWLIST: frozenset[str] = frozenset(
         "sunset",
         "location",
         "vary",
+        # The server's authentication *challenge*, not a credential: a scheme,
+        # a realm and sometimes the scopes that were missing. It travels the
+        # other way to a secret -- outward from the provider -- and it is the
+        # only runtime evidence there is about what an endpoint actually wants,
+        # which a specification is frequently wrong about. Registered secrets
+        # are still scrubbed from it like every other captured string, so a
+        # provider echoing a key back inside a challenge is redacted.
+        "www-authenticate",
+        "proxy-authenticate",
         # Rate limit families, across the several conventions in the wild.
         "x-ratelimit-limit",
         "x-ratelimit-remaining",
@@ -80,6 +89,53 @@ CREDENTIAL_QUERY_PARAMS: frozenset[str] = frozenset(
     {"api_key", "apikey", "key", "token", "access_token", "auth", "signature", "sig",
      "client_secret", "password"}
 )
+
+#: Header names that carry credentials, and which therefore may never be
+#: *accepted as text* from a person -- typed into the workbench, or written by
+#: hand into a saved request.
+#:
+#: This is not hardening against a hostile user; they own the machine. It exists
+#: because the two mechanisms above only protect values the redactor was told
+#: about, and a credential supplied as a string was never registered with it. It
+#: would therefore be written into the evidence tree verbatim, and a saved
+#: request carrying one would put a secret into the repository through a door
+#: nobody watches. Credentials reach a request one way: a reference in
+#: ``api.yaml`` or ``targets.yaml``, resolved at the transport.
+#:
+#: It lives here, beside the allowlists, because it is the same policy and
+#: because more than one subsystem now applies it -- ``lab.workbench`` to what a
+#: browser posts, ``lab.projects`` to what a file on disk declares.
+CREDENTIAL_HEADER_NAMES: frozenset[str] = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "set-cookie",
+        "x-api-key",
+        "api-key",
+        "apikey",
+        "x-auth-token",
+        "x-access-token",
+        "x-secret",
+        "x-secret-key",
+        "private-token",
+        "x-amz-security-token",
+        "authentication",
+    }
+)
+
+
+def credential_header_reason(name: str) -> str | None:
+    """Why this header cannot be supplied as text, or ``None`` if it can."""
+    if name.strip().lower() in CREDENTIAL_HEADER_NAMES:
+        return (
+            f"{name!r} carries credentials. A secret is never accepted as text: "
+            f"it would be recorded into evidence unredacted, because the redactor only "
+            f"knows about values it was given from the environment. Name the credential "
+            f"by reference instead — a secret_ref in corpus/<api>/api.yaml, resolved from "
+            f"the environment variable it addresses."
+        )
+    return None
 
 #: Shapes that look like credentials regardless of where they appear.
 _PATTERNS: tuple[re.Pattern[str], ...] = (

@@ -13,7 +13,12 @@ documentation_url: https://openchargemap.org/site/develop/api
 allowed_hosts: [api.openchargemap.io, raw.githubusercontent.com]
 auth:
   mode: api_key_query
-  env_var: OCM_API_KEY
+  # A REFERENCE, not a location. The env provider maps it to $OCM_API_KEY, so
+  # nothing about running this today changes; a vault provider would map the same
+  # reference to its own address without editing this file. A reference is safe
+  # to commit, render and log — the value is resolved at request time and never
+  # enters the repository, the interface or the evidence tree.
+  secret_ref: ocm/api-key
   query_param: key
   # No key is held. required:false lets the laboratory characterise the
   # unauthenticated response instead of refusing to start. The blocker is real

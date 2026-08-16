@@ -1,0 +1,334 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   security         what it takes to be allowed to call this. An EMPTY LIST
+#                    means no source said anything; a record whose
+#                    `alternatives` is empty means a source said, explicitly,
+#                    that nothing is required. `support: unsupported` means this
+#                    build cannot attach the credential — never that there is none.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__v1_climate
+source:
+  kind: openapi
+  artifact_id: src_3f5586b96036be34b5790e97569cb0f5
+  uri: https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/climate.yml
+  pointer: '#/paths/~1v1~1climate/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /v1/climate
+  server: https://api.open-meteo.com
+  operation_id: unknown
+  summary: Daily climate data from CMIP6 models
+  description: Historical and future climate data from downscaled CMIP6 models bias-corrected to ERA5.
+  tags:
+  - Climate Change APIs
+parameters:
+- name: latitude
+  in: query
+  required: true
+  type: string
+  pointer: '#/paths/~1v1~1climate/get/parameters/0'
+- name: longitude
+  in: query
+  required: true
+  type: string
+  pointer: '#/paths/~1v1~1climate/get/parameters/1'
+- name: start_date
+  in: query
+  required: true
+  type: string
+  format: date
+  description: Start date in ISO 8601 format. Minimum is 1950-01-01.
+  pointer: '#/paths/~1v1~1climate/get/parameters/2'
+- name: end_date
+  in: query
+  required: true
+  type: string
+  format: date
+  description: End date in ISO 8601 format. Maximum is 2050-12-31.
+  pointer: '#/paths/~1v1~1climate/get/parameters/3'
+- name: daily
+  in: query
+  required: unknown
+  type: array
+  explode: false
+  description: A list of daily climate variables.
+  pointer: '#/paths/~1v1~1climate/get/parameters/4'
+- name: temperature_unit
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - celsius
+  - fahrenheit
+  default: celsius
+  pointer: '#/paths/~1v1~1climate/get/parameters/5'
+- name: wind_speed_unit
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - kmh
+  - ms
+  - mph
+  - kn
+  default: kmh
+  pointer: '#/paths/~1v1~1climate/get/parameters/6'
+- name: precipitation_unit
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - mm
+  - inch
+  default: mm
+  pointer: '#/paths/~1v1~1climate/get/parameters/7'
+- name: timeformat
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - iso8601
+  - unixtime
+  default: iso8601
+  pointer: '#/paths/~1v1~1climate/get/parameters/8'
+- name: timezone
+  in: query
+  required: unknown
+  type: string
+  pointer: '#/paths/~1v1~1climate/get/parameters/9'
+- name: disable_bias_correction
+  in: query
+  required: unknown
+  type: boolean
+  description: Disable statistical downscaling and bias correction onto ERA5 climate data.
+  pointer: '#/paths/~1v1~1climate/get/parameters/10'
+- name: cell_selection
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - land
+  - sea
+  - nearest
+  pointer: '#/paths/~1v1~1climate/get/parameters/11'
+- name: models
+  in: query
+  required: unknown
+  type: array
+  explode: false
+  description: Manually select one or more weather models.
+  pointer: '#/paths/~1v1~1climate/get/parameters/12'
+- name: apikey
+  in: query
+  required: unknown
+  type: string
+  description: Only required for commercial subscriptions.
+  pointer: '#/paths/~1v1~1climate/get/parameters/13'
+body: unknown
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1v1~1climate/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.latitude
+  - $.longitude
+  - $.elevation
+  - $.generationtime_ms
+  - $.utc_offset_seconds
+  - $.timezone
+  - $.timezone_abbreviation
+  - $.daily
+  - $.daily.time
+  - $.daily.time[]
+  - $.daily.temperature_2m_max
+  - $.daily.temperature_2m_max[]
+  - $.daily.temperature_2m_min
+  - $.daily.temperature_2m_min[]
+  - $.daily.temperature_2m_mean
+  - $.daily.temperature_2m_mean[]
+  - $.daily.pressure_msl_mean
+  - $.daily.pressure_msl_mean[]
+  - $.daily.cloud_cover_mean
+  - $.daily.cloud_cover_mean[]
+  - $.daily.precipitation_sum
+  - $.daily.precipitation_sum[]
+  - $.daily.snowfall_water_equivalent_sum
+  - $.daily.snowfall_water_equivalent_sum[]
+  - $.daily.snowfall_sum
+  - $.daily.snowfall_sum[]
+  - $.daily.rain_sum
+  - $.daily.rain_sum[]
+  - $.daily.relative_humidity_2m_min
+  - $.daily.relative_humidity_2m_min[]
+  - $.daily.relative_humidity_2m_max
+  - $.daily.relative_humidity_2m_max[]
+  - $.daily.relative_humidity_2m_mean
+  - $.daily.relative_humidity_2m_mean[]
+  - $.daily.wind_speed_10m_mean
+  - $.daily.wind_speed_10m_mean[]
+  - $.daily.wind_speed_10m_max
+  - $.daily.wind_speed_10m_max[]
+  - $.daily.wind_gusts_10m_mean
+  - $.daily.wind_gusts_10m_mean[]
+  - $.daily.wind_gusts_10m_max
+  - $.daily.wind_gusts_10m_max[]
+  - $.daily.soil_moisture_0_to_10cm_mean
+  - $.daily.soil_moisture_0_to_10cm_mean[]
+  - $.daily.soil_moisture_0_to_100cm_mean
+  - $.daily.soil_moisture_0_to_100cm_mean[]
+  - $.daily.soil_moisture_0_to_7cm_mean
+  - $.daily.soil_moisture_0_to_7cm_mean[]
+  - $.daily.soil_moisture_7_to_28cm_mean
+  - $.daily.soil_moisture_7_to_28cm_mean[]
+  - $.daily.soil_moisture_28_to_100cm_mean
+  - $.daily.soil_moisture_28_to_100cm_mean[]
+  - $.daily.soil_moisture_index_0_to_7cm_mean
+  - $.daily.soil_moisture_index_0_to_7cm_mean[]
+  - $.daily.soil_moisture_index_0_to_100cm_mean
+  - $.daily.soil_moisture_index_0_to_100cm_mean[]
+  - $.daily.soil_moisture_index_7_to_28cm_mean
+  - $.daily.soil_moisture_index_7_to_28cm_mean[]
+  - $.daily.soil_moisture_index_28_to_100cm_mean
+  - $.daily.soil_moisture_index_28_to_100cm_mean[]
+  - $.daily.soil_temperature_0_to_100cm_mean
+  - $.daily.soil_temperature_0_to_100cm_mean[]
+  - $.daily.soil_temperature_0_to_7cm_mean
+  - $.daily.soil_temperature_0_to_7cm_mean[]
+  - $.daily.soil_temperature_7_to_28cm_mean
+  - $.daily.soil_temperature_7_to_28cm_mean[]
+  - $.daily.soil_temperature_28_to_100cm_mean
+  - $.daily.soil_temperature_28_to_100cm_mean[]
+  - $.daily.shortwave_radiation_sum
+  - $.daily.shortwave_radiation_sum[]
+  - $.daily.et0_fao_evapotranspiration_sum
+  - $.daily.et0_fao_evapotranspiration_sum[]
+  - $.daily.vapour_pressure_deficit_max
+  - $.daily.vapour_pressure_deficit_max[]
+  - $.daily.dew_point_2m_mean
+  - $.daily.dew_point_2m_mean[]
+  - $.daily.dew_point_2m_max
+  - $.daily.dew_point_2m_max[]
+  - $.daily.dew_point_2m_min
+  - $.daily.dew_point_2m_min[]
+  - $.daily.growing_degree_days_base_0_limit_50
+  - $.daily.growing_degree_days_base_0_limit_50[]
+  - $.daily.leaf_wetness_probability_mean
+  - $.daily.leaf_wetness_probability_mean[]
+  - $.daily.daylight_duration
+  - $.daily.daylight_duration[]
+  - $.daily_units
+  - $.daily_units.time
+  - $.daily_units.temperature_2m_max
+  - $.daily_units.temperature_2m_min
+  - $.daily_units.temperature_2m_mean
+  - $.daily_units.pressure_msl_mean
+  - $.daily_units.cloud_cover_mean
+  - $.daily_units.precipitation_sum
+  - $.daily_units.snowfall_water_equivalent_sum
+  - $.daily_units.snowfall_sum
+  - $.daily_units.rain_sum
+  - $.daily_units.relative_humidity_2m_min
+  - $.daily_units.relative_humidity_2m_max
+  - $.daily_units.relative_humidity_2m_mean
+  - $.daily_units.wind_speed_10m_mean
+  - $.daily_units.wind_speed_10m_max
+  - $.daily_units.wind_gusts_10m_mean
+  - $.daily_units.wind_gusts_10m_max
+  - $.daily_units.soil_moisture_0_to_10cm_mean
+  - $.daily_units.soil_moisture_0_to_100cm_mean
+  - $.daily_units.soil_moisture_0_to_7cm_mean
+  - $.daily_units.soil_moisture_7_to_28cm_mean
+  - $.daily_units.soil_moisture_28_to_100cm_mean
+  - $.daily_units.soil_moisture_index_0_to_7cm_mean
+  - $.daily_units.soil_moisture_index_0_to_100cm_mean
+  - $.daily_units.soil_moisture_index_7_to_28cm_mean
+  - $.daily_units.soil_moisture_index_28_to_100cm_mean
+  - $.daily_units.soil_temperature_0_to_100cm_mean
+  - $.daily_units.soil_temperature_0_to_7cm_mean
+  - $.daily_units.soil_temperature_7_to_28cm_mean
+  - $.daily_units.soil_temperature_28_to_100cm_mean
+  - $.daily_units.shortwave_radiation_sum
+  - $.daily_units.et0_fao_evapotranspiration_sum
+  - $.daily_units.vapour_pressure_deficit_max
+  - $.daily_units.dew_point_2m_mean
+  - $.daily_units.dew_point_2m_max
+  - $.daily_units.dew_point_2m_min
+  - $.daily_units.growing_degree_days_base_0_limit_50
+  - $.daily_units.leaf_wetness_probability_mean
+  - $.daily_units.daylight_duration
+- status: '400'
+  description: Bad Request
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1v1~1climate/get/responses/400/content/application~1json/schema'
+  schema_paths:
+  - $.error
+  - $.reason
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - apikey
+    - cell_selection
+    - daily
+    - disable_bias_correction
+    - end_date
+    - latitude
+    - longitude
+    - models
+    - precipitation_unit
+    - start_date
+    - temperature_unit
+    - timeformat
+    - timezone
+    - wind_speed_unit
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1v1~1climate/get/parameters'
+  date_params:
+    value:
+    - end_date
+    - start_date
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1v1~1climate/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1v1~1climate/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 126 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1v1~1climate/get/responses/200/content/application~1json/schema'
+security: []
+constraints: []
+dependencies: []
+runtime:
+  enabled: true
+  parameters:
+    daily: temperature_2m_max
+    models: EC_Earth3P_HR
+    start_date: '2050-01-01'
+    end_date: '2050-01-05'
+  accept: application/json

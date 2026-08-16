@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from lab.acquire.fetch import COMPRESS_ABOVE_BYTES, acquire_source
-from lab.acquire.registry import SourceSpec, load_corpus
+from lab.acquire.registry import Curation, SourceSpec, coverage_report, load_corpus
 from lab.core.artifacts import ArtifactKind
 from lab.core.store import KnowledgeStore
 from lab.extract.pipeline import extract_static
@@ -191,6 +191,66 @@ def test_committed_knowledge_is_internally_consistent():
         assert store.verify() == [], f"{spec.id} knowledge store is inconsistent"
 
 
-def test_every_corpus_api_declares_its_coverage():
-    for spec in load_corpus(REPO_ROOT).values():
+def test_every_curated_api_declares_its_coverage():
+    """Mission section 2: a curated API earns its place by filling a cell.
+
+    Scoped to ``curated`` rather than relaxed. The invariant is unchanged for
+    every API that is part of the research corpus; what changed is that the
+    corpus can now also hold APIs a person added through the product in order to
+    call them. Those were not selected to fill a cell and nobody has
+    investigated their behaviour, so they have no coverage to declare -- and
+    ``curation`` is what says which is which, rather than the assertion being
+    weakened for both.
+    """
+    curated = [
+        spec for spec in load_corpus(REPO_ROOT).values()
+        if spec.curation is Curation.CURATED
+    ]
+    assert curated, "the research corpus is empty, which cannot be right"
+    for spec in curated:
         assert spec.coverage, f"{spec.id} declares no behavioural coverage"
+
+
+def test_a_user_added_api_is_exempt_from_coverage_but_nothing_else():
+    """Exempt from coverage only. Every safety check still applies to it.
+
+    Written to a temporary corpus rather than the repository's, so the research
+    corpus stays what it is: thirteen deliberately chosen APIs.
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        api_dir = Path(tmp) / "corpus" / "mine"
+        api_dir.mkdir(parents=True)
+        (api_dir / "api.yaml").write_text(
+            "id: mine\nprovider: Me\nname: Mine\ntier: A\ncuration: user\n"
+            "base_url: https://api.example.invalid\n"
+            "allowed_hosts: [api.example.invalid]\n",
+            encoding="utf-8",
+        )
+        spec = load_corpus(Path(tmp))["mine"]
+        assert spec.curation is Curation.USER
+        assert spec.coverage == {}
+        # Not a second class of API in any other respect: it is read-only
+        # against production exactly like every curated entry.
+        assert spec.allowed_methods() == frozenset({"GET", "HEAD", "OPTIONS"})
+        # And it is invisible to the coverage report rather than counted as a
+        # filled cell.
+        report = coverage_report({"mine": spec})
+        assert all(not apis for cells in report.values() for apis in cells.values())
+
+
+def test_an_api_that_says_nothing_is_curated_and_must_declare_coverage():
+    """The default keeps the invariant: leaving the corpus is the explicit act."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        api_dir = Path(tmp) / "corpus" / "handwritten"
+        api_dir.mkdir(parents=True)
+        (api_dir / "api.yaml").write_text(
+            "id: handwritten\nprovider: Me\nname: Hand\ntier: A\n"
+            "base_url: https://api.example.invalid\n"
+            "allowed_hosts: [api.example.invalid]\n",
+            encoding="utf-8",
+        )
+        assert load_corpus(Path(tmp))["handwritten"].curation is Curation.CURATED

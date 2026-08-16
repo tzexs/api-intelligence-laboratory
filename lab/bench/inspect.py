@@ -61,6 +61,9 @@ class ParseState:
     JSON = "json"
     EMPTY = "empty"
     NOT_JSON = "not_json"
+    #: Valid JSON that exceeded the recorder's body cap and was not stored. A
+    #: statement about our storage, not about the response.
+    OVERSIZED = "oversized_json"
     NO_RESPONSE = "no_response"
 
 
@@ -179,6 +182,9 @@ class Structure:
     timestamp_paths: list[str] = field(default_factory=list)
     text_preview: str | None = None
     notes: list[str] = field(default_factory=list)
+    #: Scalar values seen at each path, capped. Kept so identifier-ness can be
+    #: computed from the data rather than guessed from a field's name.
+    _samples: dict[str, list[Any]] = field(default_factory=lambda: defaultdict(list))
 
     @property
     def empty(self) -> bool:
@@ -241,7 +247,81 @@ class Structure:
                 for c in self.candidates
             ],
             "timestamp_paths": self.timestamp_paths[:50],
+            "identifier_paths": self.identifier_paths()[:50],
+            "empty_verdict": self.empty_verdict(),
             "notes": self.notes,
+        }
+
+    def identifier_paths(self) -> list[str]:
+        """Paths whose observed values were unique across the sample.
+
+        Computed from the values, not from the name — a field called ``id``
+        that repeats is not an identifier, and a field called ``ref`` that does
+        not repeat might be. Uniqueness over one sample is evidence of
+        identifier-ness, never proof of it: a small page of records is unique
+        by accident all the time.
+        """
+        out: list[str] = []
+        for path, stats in self.paths.items():
+            if path == ROOT or "[]" not in path:
+                continue
+            values = self._samples.get(path) or []
+            if len(values) < MIN_ELEMENTS_FOR_SHAPE:
+                continue
+            types = set(stats) - {"null"}
+            if types - {"string", "integer"}:
+                continue
+            if len(set(map(str, values))) == len(values):
+                out.append(path)
+        return sorted(out)
+
+    def empty_verdict(self) -> dict[str, Any]:
+        """Which kind of "nothing" this is. The distinction is the point.
+
+        "The response is empty" and "the laboratory failed to find records" are
+        different findings with different next actions, and collapsing them is
+        the Open-Meteo mistake of Findings 0003 §2.2 in a new costume.
+        """
+        if self.parse_state == ParseState.OVERSIZED:
+            return {
+                "verdict": "not_inspected",
+                "detail": (
+                    "the response was valid JSON but larger than the recorder stores, so "
+                    "its structure was never walked. Nothing is known about its records "
+                    "either way"
+                ),
+            }
+        if self.parse_state != ParseState.JSON:
+            return {
+                "verdict": "not_applicable",
+                "detail": f"the body was not JSON ({self.parse_state}); records were never sought",
+            }
+        if not self.field_paths:
+            return {
+                "verdict": "response_is_empty",
+                "detail": "the body parsed and contained no fields at all",
+            }
+        if not self.candidates:
+            return {
+                "verdict": "no_candidate_found",
+                "detail": (
+                    "the body carried fields but the inspector nominated no record "
+                    "location. This is a limit of the inspector as much as a fact about "
+                    "the response — the records may be in a shape it does not recognise"
+                ),
+            }
+        best = self.candidates[0]
+        if best.count == 0:
+            return {
+                "verdict": "provider_returned_no_records",
+                "detail": (
+                    f"a record location was found at {best.path} and it held 0 records. "
+                    f"The endpoint answered; the data for these parameters is absent"
+                ),
+            }
+        return {
+            "verdict": "records_found",
+            "detail": f"{best.count} record(s) at {best.path}",
         }
 
 
@@ -263,6 +343,8 @@ def _walk(value: Any, path: str, structure: Structure, sites: dict[str, ArraySit
             structure.field_paths.append(path)
         if vtype == "timestamp" and path not in structure.timestamp_paths:
             structure.timestamp_paths.append(path)
+        if not isinstance(value, (dict, list)) and len(structure._samples[path]) < 200:
+            structure._samples[path].append(value)
 
     if isinstance(value, dict):
         for key, sub in value.items():
@@ -540,7 +622,19 @@ def inspect_interaction(interaction: Interaction) -> Structure:
         byte_length=response.byte_length,
         text_preview=response.text_preview,
     )
-    if state == ParseState.NOT_JSON:
+    if state == ParseState.NOT_JSON and response.truncated and not response.parse_error:
+        # The body parsed as JSON and was then dropped for size. Reporting that
+        # as "not JSON" would blame the provider for our own storage cap, and
+        # would put a 25 MB well-formed response in the same bucket as an HTML
+        # error page. The distinction is: we chose not to keep it.
+        structure.parse_state = ParseState.OVERSIZED
+        structure.notes.append(
+            f"the response was valid JSON of {response.byte_length:,} bytes and exceeded "
+            f"the recorder's body cap, so the parsed body was not stored. Its sha256 is "
+            f"of the full bytes and the request is reproducible; the structure was not "
+            f"inspected. This is a laboratory limit, not a property of the response."
+        )
+    elif state == ParseState.NOT_JSON:
         structure.notes.append(
             f"body did not parse as JSON ({response.parse_error}); "
             f"content-type was {response.content_type!r}"

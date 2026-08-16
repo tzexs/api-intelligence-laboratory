@@ -3,6 +3,11 @@
 #
 #   `unknown`        no source specified this. Not a default, not `false`.
 #   declared.*       what a DOCUMENT claims. Never what was observed.
+#   security         what it takes to be allowed to call this. An EMPTY LIST
+#                    means no source said anything; a record whose
+#                    `alternatives` is empty means a source said, explicitly,
+#                    that nothing is required. `support: unsupported` means this
+#                    build cannot attach the credential — never that there is none.
 #   runtime.*        yours to edit. Re-importing the spec preserves this block.
 id: get__generation_outturn_summary
 source:
@@ -103,6 +108,9 @@ declared:
     basis: spec
     note: 7 field path(s) declared; top level only — where the records are is not decided here
     pointer: '#/paths/~1generation~1outturn~1summary/get/responses/200/content/application~1json/schema'
+security: []
+constraints: []
+dependencies: []
 runtime:
   enabled: true
   parameters: {}

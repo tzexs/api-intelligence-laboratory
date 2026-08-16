@@ -21,6 +21,7 @@ import httpx
 
 from lab.acquire.registry import ApiSpec, SourceSpec
 from lab.core.artifacts import ArtifactKind, SourceArtifact
+from lab.core.context import Environment
 from lab.core.ids import sha256_bytes
 from lab.core.store import KnowledgeStore
 from lab.runtime.client import USER_AGENT
@@ -54,6 +55,72 @@ def _suffix_for(media_type: str, uri: str) -> str:
     if "html" in media_type:
         return ".html"
     return ".txt"
+
+
+def stored_path_for(
+    *, api_id: str, kind: ArtifactKind, data: bytes, media_type: str, uri: str = ""
+) -> str:
+    """Where these bytes will live, computed without writing them.
+
+    A pure function of the bytes and the media type, which is what lets a caller
+    name the file *before* it exists. The workbench's upload flow needs that:
+    ``api.yaml`` has to declare its own source before the source is written,
+    because the file is validated by the corpus loader first.
+
+    Being deterministic is not a convenience here, it is required. A later
+    ``lab acquire`` recomputes this path from the same bytes, and the knowledge
+    store refuses two different records under one content-addressed id — so a
+    path that did not match would turn a re-acquisition into an integrity error.
+    """
+    digest = sha256_bytes(data)
+    suffix = _suffix_for(media_type, uri)
+    if len(data) > COMPRESS_ABOVE_BYTES:
+        suffix += ".gz"
+    return _stored_path(api_id, kind, digest, suffix)
+
+
+def record_bytes(
+    *,
+    root: Path,
+    api_id: str,
+    kind: ArtifactKind,
+    uri: str,
+    data: bytes,
+    media_type: str,
+    environment: Environment = Environment.PRODUCTION,
+) -> SourceArtifact:
+    """Content-address bytes the caller already holds, and store them.
+
+    Extracted so there is exactly one implementation of "these bytes become an
+    artifact": the same digest, the same path convention, the same compression
+    threshold, the same declared-version reading.
+
+    The second caller is the workbench's *add a new API* flow, which has already
+    fetched a specification in order to analyse it and show a person what it
+    contains. Re-fetching it on confirmation would mean the document that was
+    reviewed and the document that was imported are two different retrievals of
+    a URL -- usually identical, silently not so when it matters most.
+    """
+    compressed = len(data) > COMPRESS_ABOVE_BYTES
+    stored_path = stored_path_for(
+        api_id=api_id, kind=kind, data=data, media_type=media_type, uri=uri
+    )
+    target = root / stored_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        target.write_bytes(gzip.compress(data, mtime=0) if compressed else data)
+
+    return SourceArtifact.build(
+        api_id=api_id,
+        kind=kind,
+        uri=uri,
+        data=data,
+        media_type=media_type,
+        stored_path=stored_path,
+        environment=environment,
+        declared_version=_declared_version(kind, data),
+        compressed=compressed,
+    )
 
 
 def acquire_source(
@@ -95,18 +162,19 @@ def acquire_source(
             if owned:
                 client.close()
 
-        digest = sha256_bytes(data)
-        suffix = _suffix_for(media_type, source.uri)
-        compressed = len(data) > COMPRESS_ABOVE_BYTES
-        if compressed:
-            suffix += ".gz"
-        stored_path = _stored_path(spec.id, source.kind, digest, suffix)
-        target = root / stored_path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if not target.exists():
-            target.write_bytes(gzip.compress(data, mtime=0) if compressed else data)
+        artifact = record_bytes(
+            root=root,
+            api_id=spec.id,
+            kind=source.kind,
+            uri=source.uri,
+            data=data,
+            media_type=media_type,
+            environment=spec.environment,
+        )
+        already = store.artifacts.get(artifact.id) is not None
+        store.add_artifact(artifact)
+        return Acquisition(artifact=artifact, fetched=not already)
 
-    declared_version = _declared_version(source.kind, data)
     artifact = SourceArtifact.build(
         api_id=spec.id,
         kind=source.kind,
@@ -115,7 +183,7 @@ def acquire_source(
         media_type=media_type,
         stored_path=stored_path,
         environment=spec.environment,
-        declared_version=declared_version,
+        declared_version=_declared_version(source.kind, data),
         compressed=compressed,
     )
     already = store.artifacts.get(artifact.id) is not None

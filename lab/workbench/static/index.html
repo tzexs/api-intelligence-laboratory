@@ -23,9 +23,9 @@
 
 <main class="layout">
 
-  <!-- ── API catalog ─────────────────────────────────────────── -->
+  <!-- ── Projects, or the APIs inside one ────────────────────── -->
   <nav class="pane pane-apis">
-    <h2>APIs</h2>
+    <div id="nav-head" class="nav-head"></div>
     <div id="api-list" class="api-list"><p class="muted">Loading…</p></div>
   </nav>
 
@@ -44,7 +44,13 @@
   <!-- ── Workspace ───────────────────────────────────────────── -->
   <section class="pane pane-work" id="work-pane">
     <div id="welcome" class="welcome">
-      <h1>Select an API</h1>
+      <h1>Open a project</h1>
+      <p>
+        A project is your investigation: which APIs it concerns, and the
+        requests you want to keep. It <em>references</em> APIs — nothing about
+        an API is copied into it, so the same API can sit in as many projects
+        as you like without them being able to disagree about what it is.
+      </p>
       <p>
         This is an instrument for investigating APIs, not for consuming them.
         Every request goes through the laboratory's planner, budget, host

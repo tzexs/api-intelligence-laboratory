@@ -1,0 +1,60 @@
+{
+  "run_id": "run-20260816T175254Z",
+  "api_id": "nager_date",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": "8c72029240468bd38ce7f66dff4b60c77758eb0d",
+  "code_dirty": true,
+  "started_at": "2026-08-16T17:52:54.518295Z",
+  "finished_at": "2026-08-16T17:52:54.688070Z",
+  "budget": {
+    "max_requests": 20,
+    "spent": 1,
+    "allowed_hosts": [
+      "date.nager.at",
+      "nagerholidays.com"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 1.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "basic",
+    "shape"
+  ],
+  "request_count": 1,
+  "notes": null,
+  "bench": {
+    "endpoints": [
+      "get__api_v3_AvailableCountries"
+    ],
+    "experiments": [
+      "basic",
+      "shape"
+    ],
+    "overrides": {},
+    "date_window": {
+      "start": null,
+      "end": null
+    },
+    "accept": "application/json",
+    "target": null,
+    "target_base_url": null,
+    "extra_header_names": [],
+    "experiment_config": {},
+    "credentials": "authentication is not configured for this API; no credential is required",
+    "auth_profile": null,
+    "dry_run": false,
+    "written_at": "2026-08-16T17:52:54.688947+00:00",
+    "origin": {
+      "kind": "ad_hoc",
+      "project": "holidays",
+      "saved_request": null
+    }
+  }
+}

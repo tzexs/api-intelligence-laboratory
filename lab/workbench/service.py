@@ -22,46 +22,69 @@ and a dashboard is an unusually effective way to lose the difference.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+import secrets
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from lab.bench import evidence as evidence_mod
+from lab.bench.constraints import applicable_constraints
+from lab.bench.constraints import check as check_constraints
+from lab.bench.evidence import RunOrigin
 from lab.bench.experiments import EXPERIMENTS
 from lab.bench.model import Declared, EndpointDefinition, is_unknown
-from lab.bench.plan import credential_note
+from lab.bench.plan import credential_view
 from lab.bench.plan import plan as build_plan
+from lab.bench.propose import ValueSource, propose
 from lab.bench.registry import BenchApi, BenchError, load_bench_api
 from lab.bench.runner import EvaluationCorpusGuard, RunOutcome, run_endpoints
+from lab.bench.security import AuthCandidate, Match, best_match
 from lab.bench.serialize import dump_endpoint
+from lab.bench.state import api_surface, endpoint_state, read_history
+from lab.core.redaction import (
+    CREDENTIAL_HEADER_NAMES,
+    REDACTED,
+    credential_header_reason,
+)
 from lab.core.store import KnowledgeStore
+from lab.discover import (
+    MAX_SPEC_BYTES,
+    ApiConfig,
+    DiscoveryError,
+    analyse,
+    api_slug,
+    create_api,
+    fetch_spec,
+    free_api_id,
+    parse_spec,
+    sniff_media_type,
+)
+
+# Aliased: `lab.bench.propose.propose` offers a value for one parameter, this
+# one proposes a whole API's configuration. Two very different things that a
+# bare `propose` in this module would make look like one.
+from lab.discover import propose as propose_api_config
+from lab.profiles import AuthProfile, ProfileError
+from lab.profiles import registry as profiles_mod
+from lab.projects import registry as projects_mod
+from lab.projects.model import DateWindow, Project, SavedRequest
+from lab.projects.registry import ProjectError
+from lab.runtime.auth import AuthConfig, AuthMode
+from lab.runtime.secrets import SecretStatus
 
 #: Header names the workbench refuses to accept from the browser.
 #:
 #: Not a hardening measure against a hostile user -- they own the machine. It
 #: exists because a credential typed into a text box is a credential the
 #: redactor was never told about, so it would be recorded verbatim into the
-#: evidence tree and committed. Credentials reach a request one way: an
-#: environment variable named in ``api.yaml``, registered with the redactor
-#: before the first byte is sent.
-REFUSED_HEADERS: frozenset[str] = frozenset(
-    {
-        "authorization",
-        "proxy-authorization",
-        "cookie",
-        "set-cookie",
-        "x-api-key",
-        "api-key",
-        "apikey",
-        "x-auth-token",
-        "x-access-token",
-        "x-secret",
-        "x-secret-key",
-        "private-token",
-        "x-amz-security-token",
-        "authentication",
-    }
-)
+#: evidence tree and committed. Credentials reach a request one way: a reference
+#: in ``api.yaml``, registered with the redactor before the first byte is sent.
+#:
+#: The set itself lives in ``lab.core.redaction`` beside the capture allowlists,
+#: because ``lab.projects`` applies the same policy to a saved request written
+#: by hand and two copies of a safety rule is one too many.
+REFUSED_HEADERS: frozenset[str] = CREDENTIAL_HEADER_NAMES
 
 
 class WorkbenchError(RuntimeError):
@@ -70,14 +93,7 @@ class WorkbenchError(RuntimeError):
 
 def refused_header_reason(name: str) -> str | None:
     """Why this header cannot be set from the UI, or ``None`` if it can."""
-    if name.strip().lower() in REFUSED_HEADERS:
-        return (
-            f"{name!r} carries credentials. The workbench never accepts a secret as text: "
-            f"it would be recorded into evidence unredacted, because the redactor only knows "
-            f"about values it was given from the environment. Set the credential in the "
-            f"environment variable named in corpus/<api>/api.yaml instead."
-        )
-    return None
+    return credential_header_reason(name)
 
 
 # ---------------------------------------------------------------------------
@@ -85,11 +101,45 @@ def refused_header_reason(name: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+#: How long an unfinished "New API" draft is kept. It holds a fetched
+#: specification and its analysis while a person reviews the proposal, and it is
+#: discarded on create, on cancel, or when this expires.
+DRAFT_TTL_SECONDS = 30 * 60
+
+
+@dataclass(frozen=True)
+class SpecDraft:
+    """A fetched specification, awaiting confirmation. Never written to disk.
+
+    In memory on purpose. It is a step in a wizard, not a record of anything:
+    persisting it would invent a staging area whose lifecycle nobody asked for,
+    and whose contents would be an unvalidated specification sitting in a
+    repository that treats everything on disk as a fact.
+
+    It holds the bytes so that the document reviewed and the document imported
+    are the same retrieval, not two.
+    """
+
+    id: str
+    #: The URL it was fetched from, or ``None`` when it was uploaded. Nothing
+    #: about the uploader's own filesystem is held here or anywhere else.
+    uri: str | None
+    data: bytes
+    media_type: str
+    analysis: Any
+    proposal: Any
+    created_at: datetime
+
+
 @dataclass(frozen=True)
 class Workbench:
     """One repository root, viewed as a workbench."""
 
     root: Path
+    #: Unfinished "New API" drafts, keyed by id. Bounded by TTL, and scoped to
+    #: this workbench rather than module-global so two applications in one
+    #: process -- which is what the tests are -- cannot see each other's.
+    drafts: dict[str, SpecDraft] = field(default_factory=dict)
 
     # -- corpus ------------------------------------------------------------
 
@@ -130,12 +180,14 @@ class Workbench:
             out.append(self._catalog_entry(api))
         return out
 
+    def targets(self, api_id: str) -> list[dict[str, Any]]:
+        return self._targets(self.api(api_id))
+
     def api_detail(self, api_id: str) -> dict[str, Any]:
         return self._catalog_entry(self.api(api_id))
 
     def _catalog_entry(self, api: BenchApi) -> dict[str, Any]:
         spec = api.spec
-        auth = spec.auth.to_config()
         methods: dict[str, int] = {}
         for endpoint in api.endpoints:
             method = endpoint.operation.method
@@ -155,13 +207,8 @@ class Workbench:
             "runnable_count": len(api.runnable()),
             "methods": dict(sorted(methods.items())),
             "specifications": self._specifications(spec.id),
-            "auth": {
-                "mode": str(spec.auth.mode),
-                "env_var": spec.auth.env_var,
-                "required": spec.auth.required,
-                "credential_present": auth.available(),
-                "note": credential_note(spec, auth),
-            },
+            "targets": self._targets(api),
+            "auth": self._credential(api),
             "budget": {
                 "max_requests": spec.budget.max_requests,
                 "min_interval_seconds": spec.budget.min_interval_seconds,
@@ -172,6 +219,45 @@ class Workbench:
             "last_run": runs[-1].name if runs else None,
             "notes": " ".join(spec.notes.split()) if spec.notes else None,
         }
+
+    def _credential(self, api: BenchApi, target: Any = None) -> dict[str, Any]:
+        """The credential situation, tri-state, with the value structurally absent.
+
+        Delegates to ``lab.bench.plan.credential_view`` rather than assembling
+        its own, so what the workbench shows and what the planner acts on cannot
+        drift -- the same reason the parameter proposals go through
+        ``lab.bench.propose``. The workbench never sees a secret value: the only
+        object it is handed is a status, a reason and a reference.
+        """
+        view = credential_view(api.spec, api.auth_for(target))
+        if target is not None and target.auth is not None:
+            # A connection with its own credential: say so, or an operator
+            # reading `present` has no way to know which key it refers to.
+            view["authentication"]["configured"] = True
+            view["authentication"]["required"] = target.auth.required
+            view["authentication"]["mode"] = str(target.auth.mode)
+            view["authentication"]["from_target"] = target.id
+        return view
+
+    def _targets(self, api: BenchApi) -> list[dict[str, Any]]:
+        """Every connection this API declares, with its credential state.
+
+        A target is configuration, so everything here is safe to render: a base
+        URL, a reference, and a status. There is no field a secret could occupy,
+        which is the same property the credential view has and for the same
+        reason.
+        """
+        return [
+            {
+                "id": t.id,
+                "base_url": t.base_url,
+                "default_headers": dict(t.default_headers),
+                "default_parameters": {k: str(v) for k, v in t.default_parameters.items()},
+                "notes": t.notes,
+                "auth": self._credential(api, t),
+            }
+            for t in api.targets
+        ]
 
     def _specifications(self, api_id: str) -> list[dict[str, Any]]:
         """Every acquired specification artifact, with provenance.
@@ -242,12 +328,18 @@ class Workbench:
             "artifact_id": endpoint.source.artifact_id,
             "path_variables": endpoint.path_variables,
             "parameter_count": len(endpoint.parameters),
+            # A compact signal per row, so 318 endpoints can be scanned for the
+            # ones whose authentication needs attention.
+            "security_state": self._security(api, endpoint)["state"],
         }
 
-    def endpoint_detail(self, api_id: str, endpoint_id: str) -> dict[str, Any]:
+    def endpoint_detail(
+        self, api_id: str, endpoint_id: str, target_id: str | None = None,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
         api, endpoint = self.endpoint(api_id, endpoint_id)
         spec = api.spec
-        auth = spec.auth.to_config()
+        target = self._target(api, target_id)
 
         return {
             "api": {
@@ -255,14 +347,13 @@ class Workbench:
                 "name": spec.name,
                 "base_url": spec.base_url,
                 "allowed_methods": sorted(spec.allowed_methods()),
-                "auth": {
-                    "mode": str(spec.auth.mode),
-                    "env_var": spec.auth.env_var,
-                    "required": spec.auth.required,
-                    "credential_present": auth.available(),
-                    "note": credential_note(spec, auth),
-                },
+                "auth": self._credential(api, target),
+                "targets": self._targets(api),
             },
+            # Which connection this view describes, and the root it resolves to
+            # for THIS endpoint -- which is not always the target's own base URL,
+            # because an operator override on the endpoint still outranks it.
+            "target": self._effective_target(api, endpoint, target),
             "id": endpoint.id,
             "ref": endpoint.ref,
             "operation": {
@@ -292,15 +383,62 @@ class Workbench:
                     "location": "path",
                     "required": True,
                     "type": "unknown",
+                    "format": "unknown",
+                    "enum": "unknown",
+                    "default": "unknown",
+                    "example": "unknown",
                     "note": (
                         "the path is templated on this variable but the specification does "
                         "not declare it as a parameter"
                     ),
+                    "temporal": {"is_temporal": False, "kind": None, "basis": "absent",
+                                 "note": "nothing declares this variable temporal"},
                     "configured": self._configured_value(api, endpoint, v),
+                    "proposal": self._proposal(api, endpoint, None, v),
+                    "dependency": (
+                        {
+                            "source_endpoint": dep.source_endpoint,
+                            "source_path": dep.source_path,
+                            "basis": dep.basis,
+                            "note": dep.note,
+                        }
+                        if (dep := endpoint.dependency_for(v))
+                        else None
+                    ),
                 }
                 for v in endpoint.path_variables
                 if endpoint.parameter(v) is None
             ],
+            "constraints": [
+                {
+                    "kind": c.kind,
+                    "parameters": list(c.parameters),
+                    "value": c.value,
+                    "basis": c.basis,
+                    "note": c.note,
+                    "evidence": c.evidence,
+                }
+                for c in applicable_constraints(endpoint, api.config)
+            ],
+            "security": self._security(api, endpoint),
+            # Which of the project's profiles could answer this endpoint, and
+            # why each one does or does not. A query parameter rather than a
+            # path segment: the project is context, and the endpoint keeps one
+            # URL whichever project you reached it through.
+            "auth_profiles": self._profiles_for_endpoint(api, endpoint, project_id, target),
+            "dependencies": [
+                {
+                    "parameter": d.parameter,
+                    "source_endpoint": d.source_endpoint,
+                    "source_path": d.source_path,
+                    "basis": d.basis,
+                    "note": d.note,
+                }
+                for d in endpoint.dependencies
+            ],
+            "state": endpoint_state(
+                api, endpoint, read_history(self.root, api_id).get(endpoint.id)
+            ).to_json(),
             "body": self._body(endpoint),
             "responses": [
                 {
@@ -314,8 +452,8 @@ class Workbench:
                 for r in endpoint.responses
             ],
             "declared": {
-                field: self._interpreted(getattr(endpoint.declared, field))
-                for field in Declared.model_fields
+                name: self._interpreted(getattr(endpoint.declared, name))
+                for name in Declared.model_fields
             },
             "runtime": {
                 "enabled": endpoint.runtime.enabled,
@@ -332,6 +470,204 @@ class Workbench:
             },
             "disabled": api.is_disabled(endpoint),
             "experiments": self.experiments_for(api_id, endpoint_id),
+        }
+
+    def _profiles_for_endpoint(
+        self, api: BenchApi, endpoint: EndpointDefinition, project_id: str | None,
+        target: Any,
+    ) -> dict[str, Any]:
+        """Every profile in the project, each with its verdict for this endpoint.
+
+        Runs the phase 1 matcher once per profile. Nothing is ranked and nothing
+        is pre-selected: which profile answers this question is a decision, and
+        offering a default here would be the inherited chain we are avoiding.
+        """
+        blocked = (
+            f"target {target.id!r} provides its own authentication, so a profile cannot "
+            f"also be selected for this request"
+            if target is not None and target.auth is not None
+            else None
+        )
+        if not project_id:
+            return {"project": None, "blocked_by_target": blocked, "profiles": []}
+
+        try:
+            loaded = profiles_mod.load_profiles(self.root)
+        except ProfileError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+        out = []
+        for profile in loaded.profiles:
+            candidate = profile.to_candidate()
+            verdicts = [best_match(r, candidate) for r in endpoint.security]
+            # No requirement discovered is not "compatible": nothing is known
+            # about what this endpoint wants, and the profile may still be the
+            # right answer. That is `unknown`, and it is said as such.
+            verdict = (
+                min(
+                    verdicts,
+                    key=lambda v: {
+                        Match.COMPATIBLE: 0, Match.UNKNOWN: 1,
+                        Match.UNSUPPORTED: 2, Match.INCOMPATIBLE: 3,
+                    }[v.verdict],
+                ).to_json()
+                if verdicts
+                else {"verdict": "unknown",
+                      "detail": "no source has said what this endpoint requires"}
+            )
+            out.append(
+                {
+                    **self._profile(profile),
+                    "match": verdict,
+                    "selectable": profile.executable and blocked is None,
+                }
+            )
+        return {"project": project_id, "blocked_by_target": blocked, "profiles": out}
+
+    def _security(self, api: BenchApi, endpoint: EndpointDefinition) -> dict[str, Any]:
+        """What this endpoint requires, per source, and whether we could meet it.
+
+        Read-only in this phase. The verdict is computed against the API's own
+        configured authentication, which is the only candidate that exists yet;
+        an Authentication Profile will produce the same structure and this will
+        not learn about it.
+
+        ``state`` distinguishes six things a boolean cannot: nobody said
+        anything, a source said nothing is needed, we can satisfy it, we cannot
+        attach the mechanism at all, we could attach something but it does not
+        fit, and we cannot tell.
+        """
+        candidate = AuthCandidate.from_auth_spec(api.spec.auth)
+
+        records = []
+        for requirement in endpoint.security:
+            verdict = best_match(requirement, candidate)
+            records.append(
+                {
+                    "basis": requirement.basis,
+                    "note": requirement.note,
+                    "pointer": requirement.pointer,
+                    "evidence": requirement.evidence,
+                    "requires_nothing": requirement.requires_nothing,
+                    "alternatives": [
+                        {
+                            "schemes": [
+                                {
+                                    "id": s.id,
+                                    "type": s.type,
+                                    "location": s.location,
+                                    "parameter": s.parameter,
+                                    "http_scheme": s.http_scheme,
+                                    "bearer_format": s.bearer_format,
+                                    "scopes": list(s.scopes),
+                                    "flows": list(s.flows),
+                                    "openid_connect_url": s.openid_connect_url,
+                                    "support": s.support,
+                                    "detail": s.detail,
+                                    "render": s.render(),
+                                }
+                                for s in alt.schemes
+                            ]
+                        }
+                        for alt in requirement.alternatives
+                    ],
+                    "match": verdict.to_json(),
+                }
+            )
+
+        if not records:
+            state = "unknown"
+        elif any(r["requires_nothing"] for r in records):
+            state = "none_declared"
+        else:
+            verdicts = {r["match"]["verdict"] for r in records}
+            state = (
+                "satisfiable" if "compatible" in verdicts
+                else "unsupported" if "unsupported" in verdicts
+                else "ambiguous" if "unknown" in verdicts
+                else "unsatisfied"
+            )
+
+        return {
+            "state": state,
+            "requirements": records,
+            # What the API's own configuration offers, structurally. Never a
+            # credential, never a reference to one.
+            "candidate": (
+                {
+                    "type": candidate.type,
+                    "location": candidate.location,
+                    "parameter": candidate.parameter,
+                    "http_scheme": candidate.http_scheme,
+                }
+                if candidate
+                else None
+            ),
+        }
+
+    def _target(self, api: BenchApi, target_id: str | None) -> Any:
+        try:
+            return api.target(target_id)
+        except BenchError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+    def _effective_target(
+        self, api: BenchApi, endpoint: EndpointDefinition, target: Any
+    ) -> dict[str, Any]:
+        """The connection in force, and the root the planner will actually use.
+
+        Computed by asking the planner rather than by re-deriving the
+        precedence: a UI that shows a different base URL than the request
+        carries is worse than one that shows none.
+        """
+        plan = build_plan(
+            endpoint=endpoint,
+            spec=api.spec,
+            config=api.config,
+            auth=api.auth_for(target),
+            target=target,
+        )
+        return {
+            "selected": target.id if target else None,
+            "available": [t.id for t in api.targets],
+            "base_url": plan.url,
+            "server_source": plan.server_source,
+        }
+
+    def _proposal(
+        self, api: BenchApi, endpoint: EndpointDefinition, param: Any, name: str
+    ) -> dict[str, Any]:
+        """What the workbench will send, or offer to send, and on whose word.
+
+        Exactly the planner's own precedence, evaluated through the planner's
+        own proposal function — so the value shown in the form is the value the
+        request carries. A UI that computed this separately would drift, and a
+        UI that shows a different value than it sends is worse than one that
+        shows none.
+        """
+        configured = self._configured_value(api, endpoint, name)
+        if configured is not None:
+            return {
+                "value": configured["value"],
+                "source": configured["source"],
+                "will_send": True,
+                "note": f"configured in {configured['source']}",
+            }
+
+        offer = propose(param, name=name)
+        required = bool(param and param.is_required) or name in endpoint.path_variables
+        return {
+            "value": offer.value if offer.resolved else "unresolved",
+            "source": str(offer.source),
+            # Required parameters take the proposal automatically, because
+            # without one there is no request. Optional ones are offered and
+            # not sent: quietly adding a filter nobody asked for narrows every
+            # baseline call, and an empty result caused by our own unrequested
+            # parameter is indistinguishable from an endpoint with no data.
+            "will_send": bool(required and offer.resolved
+                              and offer.source is not ValueSource.GENERATED),
+            "note": offer.note,
+            "documented": offer.documented,
         }
 
     def _parameter(
@@ -360,6 +696,17 @@ class Workbench:
             "pointer": param.pointer,
             "temporal": self._temporal(endpoint, param),
             "configured": self._configured_value(api, endpoint, param.name),
+            "proposal": self._proposal(api, endpoint, param, param.name),
+            "dependency": (
+                {
+                    "source_endpoint": dep.source_endpoint,
+                    "source_path": dep.source_path,
+                    "basis": dep.basis,
+                    "note": dep.note,
+                }
+                if (dep := endpoint.dependency_for(param.name))
+                else None
+            ),
         }
 
     def _temporal(self, endpoint: EndpointDefinition, param: Any) -> dict[str, Any]:
@@ -456,7 +803,7 @@ class Workbench:
     ) -> list[dict[str, Any]]:
         """Which experiments apply to this endpoint, and why or why not."""
         api, endpoint = self.endpoint(api_id, endpoint_id)
-        auth = api.spec.auth.to_config()
+        credential = self._credential(api)
         supplied = experiment_config or {}
 
         out = []
@@ -479,13 +826,100 @@ class Workbench:
                     "settings_schema": EXPERIMENT_SETTINGS.get(experiment.id, []),
                     "estimated_requests": EXPERIMENT_REQUEST_COST.get(experiment.id, 1),
                     "needs_credential": (
-                        api.spec.auth.required and not auth.available()
+                        api.spec.auth.required
+                        and credential["credential"]["status"] != str(SecretStatus.PRESENT)
                     ),
+                    "credential_status": credential["credential"]["status"],
                 }
             )
         return out
 
     # -- actions -----------------------------------------------------------
+
+    def _authentication_view(
+        self, api: BenchApi, endpoint: EndpointDefinition, profile: AuthProfile | None,
+        profile_auth: Any, target: Any,
+    ) -> dict[str, Any]:
+        """What will authenticate this request, and whether it fits the endpoint.
+
+        Answers the seven questions the endpoint screen has to answer: what the
+        endpoint demands, which configuration is acting, whether they match,
+        which credential, where it goes, and — through ``placement`` — what the
+        request will literally carry.
+        """
+        auth = profile_auth or api.auth_for(target)
+        acting = (
+            {"kind": "profile", "id": profile.id, "name": profile.name,
+             "type": profile.type}
+            if profile
+            else {"kind": "target", "id": target.id, "name": f"target {target.id}",
+                  "type": str(target.auth.mode)}
+            if target is not None and target.auth is not None
+            else {"kind": "api", "id": api.spec.id, "name": f"{api.spec.name} default",
+                  "type": str(api.spec.auth.mode)}
+        )
+        candidate = (
+            profile.to_candidate() if profile else AuthCandidate.from_auth_spec(api.spec.auth)
+        )
+        verdicts = [
+            {**best_match(r, candidate).to_json(), "basis": r.basis}
+            for r in endpoint.security
+        ]
+        return {
+            "acting": acting,
+            "selected_profile": profile.id if profile else None,
+            "requirement_state": self._security(api, endpoint)["state"],
+            "verdicts": verdicts,
+            "credential": credential_view(api.spec, auth),
+            "placement": _credential_placement(auth),
+        }
+
+    def _resolve_profile(
+        self, request: RunRequest, target: Any
+    ) -> tuple[AuthProfile | None, Any, bool | None]:
+        """The selected profile, its ``AuthConfig``, and whether to require it.
+
+        Returns ``(None, None, None)`` when nothing was selected, which is the
+        behaviour that existed before profiles did — the API's own configuration
+        acts, untouched. Two states, not a chain: there is no project default
+        and no API default for a profile.
+
+        A target that carries its own credential and a profile are refused
+        *together*, rather than ranked. Both are legitimate answers to "which
+        credential", and picking one silently is how a partner's request ends up
+        authenticated as somebody else. The restriction is contextual: the
+        profile stays valid, and the same request works once the target is
+        cleared.
+        """
+        if not request.auth_profile:
+            return None, None, None
+        if not request.project:
+            raise WorkbenchError(
+                "an authentication profile belongs to a project, and this request names "
+                "no project"
+            )
+        if target is not None and target.auth is not None:
+            raise WorkbenchError(
+                f"target {target.id!r} provides its own authentication, so an "
+                f"authentication profile cannot also be selected for this request. "
+                f"Clear one of them — the laboratory will not choose, because both are "
+                f"real answers to which credential this connection should carry."
+            )
+        try:
+            profile = profiles_mod.load_profile(self.root, request.auth_profile)
+        except ProfileError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+        config = profile.to_auth_config()
+        if config is None:
+            raise WorkbenchError(
+                f"the profile {profile.name!r} is {profile.type}, which this build's "
+                f"transport cannot present. The profile is valid and its configuration is "
+                f"kept; only executing it is unavailable."
+            )
+        # Selecting a profile is a person saying "authenticate this request", so
+        # a missing credential blocks even where the API calls auth optional.
+        return profile, config, profile.type != "none"
 
     def preview(self, api_id: str, endpoint_id: str, request: RunRequest) -> dict[str, Any]:
         """The request that would be sent. Sends nothing.
@@ -497,24 +931,41 @@ class Workbench:
         """
         api, endpoint = self.endpoint(api_id, endpoint_id)
         request.reject_refused_headers()
+        target = self._target(api, request.target)
+        profile, profile_auth, auth_required = self._resolve_profile(request, target)
 
         plan = build_plan(
             endpoint=endpoint,
             spec=api.spec,
             config=api.config,
-            auth=api.spec.auth.to_config(),
+            auth=profile_auth or api.auth_for(target),
             overrides=request.parameters,
             start=request.start,
             end=request.end,
             accept=request.accept,
             extra_headers=request.headers,
+            target=target,
+            auth_required=auth_required,
         )
-        return _plan_json(plan, api)
+        out = _plan_json(plan, api, target, auth=profile_auth, profile=profile)
+        out["authentication"] = self._authentication_view(
+            api, endpoint, profile, profile_auth, target
+        )
+        # Advisory, never refusing. A constraint recorded from one observation
+        # can be wrong, and the cheapest way to find out is to violate it and
+        # read the response. What must not happen is spending a request on a
+        # combination we already know is rejected without saying so first.
+        out["violations"] = [
+            v.to_json() for v in check_constraints(endpoint, plan.query, api.config)
+        ]
+        return out
 
     def execute(self, api_id: str, endpoint_id: str, request: RunRequest) -> dict[str, Any]:
         """Run the selected experiments. The only path to a real request."""
         api, endpoint = self.endpoint(api_id, endpoint_id)
         request.reject_refused_headers()
+        target = self._target(api, request.target)
+        profile, profile_auth, auth_required = self._resolve_profile(request, target)
 
         unknown = [e for e in request.experiments if e not in EXPERIMENTS]
         if unknown:
@@ -534,6 +985,11 @@ class Workbench:
                 extra_headers=request.headers,
                 experiment_config=request.experiment_config,
                 allow_evaluation_corpus=request.allow_evaluation,
+                target=target,
+                origin=request.origin(),
+                auth=profile_auth,
+                auth_required=auth_required,
+                auth_label=profile.id if profile else None,
             )
         except EvaluationCorpusGuard as exc:
             raise WorkbenchError(str(exc)) from exc
@@ -602,6 +1058,120 @@ class Workbench:
             "evidence_path": str(run_dir.relative_to(self.root)),
         }
 
+    def surface(self, api_id: str) -> dict[str, Any]:
+        """The funnel of Findings 0006, computed live from the corpus and evidence.
+
+        Its job is to keep five different reasons for "no data" apart:
+        the endpoint does not work; we never acquired the specification; we
+        never supplied the parameter; the credential is missing; the provider
+        returned nothing. Every one of those is a different next action.
+        """
+        return api_surface(self.root, self.api(api_id))
+
+    def compare(self, api_id: str, left_id: str, right_id: str) -> dict[str, Any]:
+        """Two runs, differenced along every axis that can move.
+
+        Bodies are compared by their recorded sha256, never by record count.
+        Two pages of equal length holding entirely different records are what
+        paging *is*, and a count-based comparison calls them identical —
+        Findings 0005 §4 records that mistake being made and caught.
+        """
+        left = self.run_detail(api_id, left_id)
+        right = self.run_detail(api_id, right_id)
+
+        def index(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
+            return {
+                f"{i.get('experiment_id')}:{i.get('sequence')}": i
+                for i in run["interactions"]
+            }
+
+        li, ri = index(left), index(right)
+        rows = []
+        for key in sorted(set(li) | set(ri)):
+            a, b = li.get(key), ri.get(key)
+
+            def facet(i: dict[str, Any] | None) -> dict[str, Any]:
+                if i is None:
+                    return {"present": False}
+                r = i.get("response") or {}
+                url = i["request"].get("url") or ""
+                base, _, query = url.partition("?")
+                return {
+                    "present": True,
+                    "url": base,
+                    "query": dict(
+                        sorted(
+                            tuple(p.split("=", 1)) if "=" in p else (p, "")
+                            for p in query.split("&") if p
+                        )
+                    ),
+                    "headers": i["request"].get("headers") or {},
+                    "status": r.get("status"),
+                    "bytes": r.get("byte_length"),
+                    "content_type": r.get("content_type"),
+                    "body_sha256": r.get("body_sha256"),
+                    "response_headers": r.get("headers") or {},
+                }
+
+            fa, fb = facet(a), facet(b)
+            params = sorted(set(fa.get("query", {})) | set(fb.get("query", {})))
+            rows.append({
+                "key": key,
+                "left": fa,
+                "right": fb,
+                "differs": {
+                    "url": fa.get("url") != fb.get("url"),
+                    "parameters": {
+                        p: {"left": fa.get("query", {}).get(p),
+                            "right": fb.get("query", {}).get(p)}
+                        for p in params
+                        if fa.get("query", {}).get(p) != fb.get("query", {}).get(p)
+                    },
+                    "status": fa.get("status") != fb.get("status"),
+                    "body": fa.get("body_sha256") != fb.get("body_sha256"),
+                    "response_headers": sorted(
+                        k for k in set(fa.get("response_headers", {}))
+                        | set(fb.get("response_headers", {}))
+                        if fa.get("response_headers", {}).get(k)
+                        != fb.get("response_headers", {}).get(k)
+                    ),
+                },
+            })
+
+        def structures(run: dict[str, Any]) -> dict[str, Any]:
+            out = {}
+            for o in run["observations"]:
+                s = (o.get("findings") or {}).get("structure")
+                if s:
+                    best = (s.get("record_candidates") or [{}])[0]
+                    out[o["experiment"]] = {
+                        "parse_state": s.get("parse_state"),
+                        "top_candidate": best.get("path"),
+                        "kind": best.get("kind"),
+                        "records": best.get("count"),
+                    }
+            return out
+
+        return {
+            "api_id": api_id,
+            "left": {"run_id": left_id, "manifest": left["manifest"].get("bench", {})},
+            "right": {"run_id": right_id, "manifest": right["manifest"].get("bench", {})},
+            "interactions": rows,
+            "structure": {"left": structures(left), "right": structures(right)},
+            "observations": {
+                "left": [
+                    {"experiment": o["experiment"], "status": o["status"],
+                     "blocked_reason": o.get("blocked_reason")}
+                    for o in left["observations"]
+                ],
+                "right": [
+                    {"experiment": o["experiment"], "status": o["status"],
+                     "blocked_reason": o.get("blocked_reason")}
+                    for o in right["observations"]
+                ],
+            },
+        }
+
     def overview(self, api_id: str) -> dict[str, Any]:
         """Counts and links, not conclusions.
 
@@ -645,7 +1215,6 @@ class Workbench:
                         shapes[kind] = shapes.get(kind, 0) + 1
                         break  # top candidate only
 
-        auth = api.spec.auth.to_config()
         return {
             "api_id": api_id,
             "endpoint_count": len(api.endpoints),
@@ -658,11 +1227,7 @@ class Workbench:
             "experiments_run": dict(sorted(experiments_run.items())),
             "observation_outcomes": dict(sorted(outcomes.items())),
             "blocked_reasons": dict(sorted(blocked_reasons.items())),
-            "credential": {
-                "env_var": api.spec.auth.env_var,
-                "present": auth.available(),
-                "note": credential_note(api.spec, auth),
-            },
+            "credential": self._credential(api),
             # Declared behaviour, counted across endpoints, with the basis kept.
             # A count of what documents claim -- not a conclusion about the API.
             "declared_summary": self._declared_summary(api),
@@ -670,14 +1235,735 @@ class Workbench:
 
     def _declared_summary(self, api: BenchApi) -> dict[str, Any]:
         summary: dict[str, dict[str, int]] = {}
-        for field in Declared.model_fields:
+        for name in Declared.model_fields:
             counts: dict[str, int] = {}
             for endpoint in api.endpoints:
-                value = getattr(endpoint.declared, field)
+                value = getattr(endpoint.declared, name)
                 key = "unknown" if not value.known else f"{value.basis}"
                 counts[key] = counts.get(key, 0) + 1
-            summary[field] = dict(sorted(counts.items()))
+            summary[name] = dict(sorted(counts.items()))
         return summary
+
+    # -- projects ----------------------------------------------------------
+    #
+    # The only part of the workbench that writes configuration. Everything it
+    # writes is the user's own organisation: a project references APIs and never
+    # describes one, and a saved request holds the planner's `caller` layer and
+    # never a copy of an endpoint. Nothing here can reach the corpus.
+
+    def _cached_api(self, api_id: str, cache: dict[str, Any]) -> Any:
+        """One :class:`BenchApi` per api_id for the duration of one call.
+
+        Not a cache across calls: an engineer editing an endpoint file expects
+        the next reload to show it, and a workbench that had to be restarted to
+        notice a corpus edit would be a worse instrument than a slow one.
+
+        Within a single call it matters a great deal. Elexon is 318 endpoint
+        files, and a project view that resolved each membership and each saved
+        request independently would re-read all of them once per row.
+        """
+        if api_id not in cache:
+            try:
+                cache[api_id] = self.api(api_id)
+            except WorkbenchError as exc:
+                cache[api_id] = exc
+        value = cache[api_id]
+        if isinstance(value, WorkbenchError):
+            raise value
+        return value
+
+    def projects(self) -> list[dict[str, Any]]:
+        """Every project, with the counts the entry screen shows."""
+        out: list[dict[str, Any]] = []
+        cache: dict[str, Any] = {}
+        for project_id in projects_mod.project_ids(self.root):
+            try:
+                project = projects_mod.load_project(self.root, project_id)
+            except ProjectError as exc:
+                out.append({"id": project_id, "name": project_id, "error": str(exc)})
+                continue
+            members = [self._member(m.api, cache) for m in project.members]
+            out.append(
+                {
+                    "id": project.id,
+                    "name": project.name,
+                    "notes": project.notes,
+                    "api_count": len(members),
+                    "endpoint_count": sum(m["endpoint_count"] for m in members),
+                    "run_count": sum(m["run_count"] for m in members),
+                    "saved_request_count": len(
+                        projects_mod.load_requests(self.root, project_id).requests
+                    ),
+                    "created_at": project.created_at.isoformat(),
+                    "updated_at": project.updated_at.isoformat(),
+                }
+            )
+        return out
+
+    def project(self, project_id: str) -> Project:
+        try:
+            return projects_mod.load_project(self.root, project_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+    def project_detail(self, project_id: str) -> dict[str, Any]:
+        """One project: its APIs, its saved requests, and what it cannot resolve."""
+        project = self.project(project_id)
+        loaded = projects_mod.load_requests(self.root, project_id)
+        cache: dict[str, Any] = {}
+        return {
+            "id": project.id,
+            "name": project.name,
+            "notes": project.notes,
+            "created_at": project.created_at.isoformat(),
+            "updated_at": project.updated_at.isoformat(),
+            "members": [
+                {**self._member(m.api, cache),
+                 "added_at": m.added_at.isoformat(), "notes": m.notes}
+                for m in project.members
+            ],
+            "saved_requests": [
+                self._saved_request(project_id, r, project, cache) for r in loaded.requests
+            ],
+            # Workspace-level, shown here because this is where they get used.
+            # Not owned by the project: the same list appears in every project.
+            "profiles": [self._profile(p) for p in profiles_mod.load_profiles(self.root).profiles],
+            "profile_errors": list(profiles_mod.load_profiles(self.root).errors),
+            # A file a hand edit broke is named rather than hidden, so the one
+            # thing to repair is visible from the screen you would repair it on.
+            "saved_request_errors": list(loaded.errors),
+        }
+
+    def _member(self, api_id: str, cache: dict[str, Any] | None = None) -> dict[str, Any]:
+        """One membership, resolved against the corpus. Three states, never two.
+
+        ``missing`` is a rendered state rather than an error: a project holds a
+        reference, and a reference is allowed to dangle. Collapsing it into
+        "not imported" would send someone to run an importer for an API that is
+        not there at all.
+        """
+        base = {"api_id": api_id, "name": api_id, "endpoint_count": 0, "run_count": 0}
+        if not (self.root / "corpus" / api_id / "api.yaml").exists():
+            return {**base, "state": "missing",
+                    "detail": f"no corpus entry for {api_id!r} in this laboratory"}
+        try:
+            api = self._cached_api(api_id, cache if cache is not None else {})
+        except WorkbenchError as exc:
+            return {**base, "state": "invalid", "detail": str(exc)}
+        runs = evidence_mod.run_dirs(self.root, api_id)
+        return {
+            "api_id": api_id,
+            "name": api.spec.name,
+            "provider": api.spec.provider,
+            "base_url": api.spec.base_url,
+            "endpoint_count": len(api.endpoints),
+            "run_count": len(runs),
+            "targets": [t.id for t in api.targets],
+            "auth": self._credential(api),
+            "state": "available" if api.endpoints else "not_imported",
+            "detail": (
+                None
+                if api.endpoints
+                else "no endpoint definitions yet; the specification has not been imported"
+            ),
+        }
+
+    def _saved_request(
+        self, project_id: str, request: SavedRequest, project: Project | None = None,
+        cache: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """A saved request, plus whether its pointers still resolve.
+
+        Never repaired and never dropped. An endpoint that has gone is reported
+        as such, with the saved request intact, because the value in it is the
+        person's intent and that survives the endpoint disappearing.
+        """
+        cache = cache if cache is not None else {}
+        state, detail = "ok", None
+        endpoint_ref: str | None = None
+        if not (self.root / "corpus" / request.api_id / "api.yaml").exists():
+            state, detail = "api_missing", f"no corpus entry for {request.api_id!r}"
+        else:
+            try:
+                api = self._cached_api(request.api_id, cache)
+                endpoint_ref = api.endpoint(request.endpoint_id).ref
+            except (WorkbenchError, BenchError) as exc:
+                state, detail = "endpoint_missing", str(exc)
+
+        if state == "ok" and request.target_id:
+            api = self._cached_api(request.api_id, cache)
+            if request.target_id not in {t.id for t in api.targets}:
+                # Never silently fall back to the API's own configuration: that
+                # would send a request built for one peer to a different host
+                # with a different credential.
+                state = "target_missing"
+                detail = (
+                    f"{request.api_id} no longer declares target {request.target_id!r}. "
+                    f"This request will not be sent against a different connection by "
+                    f"default; choose one deliberately."
+                )
+        if state == "ok" and request.auth_profile_id:
+            known = {p.id for p in profiles_mod.load_profiles(self.root).profiles}
+            if request.auth_profile_id not in known:
+                # The selection survives the profile it pointed at. Silently
+                # dropping it would send the request unauthenticated without
+                # anybody being told.
+                state = "profile_missing"
+                detail = (
+                    f"this request selects the authentication profile "
+                    f"{request.auth_profile_id!r}, which no longer exists in this project. "
+                    f"The selection is kept; choose a profile before executing."
+                )
+
+        if state == "ok" and project is not None and not project.has(request.api_id):
+            state = "not_a_member"
+            detail = f"{request.api_id} is no longer an API in this project"
+
+        return {
+            "id": request.id,
+            "name": request.name,
+            "description": request.description,
+            "project_id": project_id,
+            "api_id": request.api_id,
+            "endpoint_id": request.endpoint_id,
+            "endpoint_ref": endpoint_ref,
+            "target_id": request.target_id,
+            "parameters": dict(request.parameters),
+            "headers": dict(request.headers),
+            "accept": request.accept,
+            "body": request.body,
+            "date_window": {
+                "start": request.date_window.start,
+                "end": request.date_window.end,
+            },
+            "experiments": list(request.experiments),
+            "experiment_config": {k: dict(v) for k, v in request.experiment_config.items()},
+            "auth_profile_id": request.auth_profile_id,
+            "created_at": request.created_at.isoformat(),
+            "updated_at": request.updated_at.isoformat(),
+            "state": state,
+            "detail": detail,
+        }
+
+    # -- authentication profiles -------------------------------------------
+    #
+    # A profile is how the *user* authenticates; an endpoint's requirement is
+    # what the *provider* demands. Whether one satisfies the other is decided by
+    # the matching function phase 1 already has, and nothing here re-implements
+    # it. Selecting one is an act, recorded on the request — there is no
+    # inherited default anywhere in this section.
+
+    def _profile(
+        self, profile: AuthProfile, *, used_by: dict[str, int] | None = None
+    ) -> dict[str, Any]:
+        """A profile as the interface sees it. Never a credential value.
+
+        The credential is reported through the same tri-state the rest of the
+        product uses, and this method never resolves it: listing profiles must
+        not read a vault, and a status is all a person needs to know what to fix.
+        """
+        credential: dict[str, Any] = {
+            "status": "not_required",
+            "detail": "this profile presents no credential",
+            "ref": None,
+        }
+        if profile.secret_ref:
+            state = AuthConfig(secret_ref=profile.secret_ref, mode=AuthMode.BEARER).credential()
+            credential = {**state.to_json(), "ref": profile.secret_ref}
+
+        return {
+            "id": profile.id,
+            "name": profile.name,
+            "description": profile.description,
+            "type": profile.type,
+            "parameter": profile.parameter,
+            "scheme": profile.scheme,
+            "scopes": list(profile.scopes),
+            "secret_ref": profile.secret_ref,
+            "notes": profile.notes,
+            "executable": profile.executable,
+            "unsupported_detail": profile.unsupported_detail,
+            "credential": credential,
+            "created_at": profile.created_at.isoformat(),
+            "updated_at": profile.updated_at.isoformat(),
+            # Derived on demand from the project's APIs. Not stored: a second
+            # place recording which endpoints a profile fits would be a second
+            # thing that can be wrong.
+            "used_by": used_by,
+        }
+
+    def profiles(self) -> dict[str, Any]:
+        """Every profile in the workspace. No project is involved."""
+        loaded = profiles_mod.load_profiles(self.root)
+        return {
+            "profiles": [self._profile(p) for p in loaded.profiles],
+            "errors": list(loaded.errors),
+        }
+
+    def profile_detail(self, profile_id: str) -> dict[str, Any]:
+        try:
+            profile = profiles_mod.load_profile(self.root, profile_id)
+        except ProfileError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._profile(profile, used_by=self._profile_usage(profile))
+
+    def _profile_usage(self, profile: AuthProfile) -> dict[str, int]:
+        """How much of the workspace this profile could satisfy.
+
+        Every API in the corpus, not one project's members: a workspace-level
+        profile is not scoped to an investigation, and reporting it as though it
+        were would understate what it is for.
+
+        Computed by asking the same matcher the endpoint screen asks. Derived
+        rather than stored, so a second record of which endpoints a profile fits
+        cannot disagree with the first.
+        """
+        candidate = profile.to_candidate()
+        cache: dict[str, Any] = {}
+        endpoints = apis = 0
+        for api_id in self.api_ids():
+            try:
+                api = self._cached_api(api_id, cache)
+            except WorkbenchError:
+                continue
+            hits = 0
+            for endpoint in api.endpoints:
+                for requirement in endpoint.security:
+                    if best_match(requirement, candidate).verdict is Match.COMPATIBLE:
+                        hits += 1
+                        break
+            if hits:
+                apis += 1
+                endpoints += hits
+        return {"endpoints": endpoints, "apis": apis}
+
+    def create_profile(self, config: dict[str, Any]) -> dict[str, Any]:
+        try:
+            profile = profiles_mod.create_profile(
+                self.root, self._to_profile("pending", config)
+            )
+        except (ProfileError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._profile(profile)
+
+    def update_profile(self, profile_id: str, config: dict[str, Any]) -> dict[str, Any]:
+        try:
+            existing = profiles_mod.load_profile(self.root, profile_id)
+            profile = profiles_mod.update_profile(
+                self.root,
+                self._to_profile(existing.id, config, created_at=existing.created_at),
+            )
+        except (ProfileError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._profile(profile)
+
+    def delete_profile(self, profile_id: str) -> dict[str, Any]:
+        """Remove a profile. Saved requests naming it are left intact.
+
+        They report ``profile_missing`` rather than losing the selection: the
+        intent survives the configuration it pointed at, exactly as a saved
+        request survives a vanished endpoint.
+        """
+        try:
+            profiles_mod.delete_profile(self.root, profile_id)
+        except ProfileError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self.profiles()
+
+    @staticmethod
+    def _to_profile(
+        profile_id: str, config: dict[str, Any], created_at: Any = None
+    ) -> AuthProfile:
+        """Build the stored model. Only fields the type gives meaning to."""
+        name = str(config.get("name") or "").strip()
+        if not name:
+            raise WorkbenchError("an authentication profile needs a name")
+        fields: dict[str, Any] = {
+            "id": profile_id,
+            "name": name,
+            "description": config.get("description") or None,
+            "type": str(config.get("type") or "none"),
+            "parameter": (config.get("parameter") or None),
+            "secret_ref": (config.get("secret_ref") or None),
+            "notes": config.get("notes") or None,
+            "scopes": tuple(
+                s.strip() for s in (config.get("scopes") or []) if str(s).strip()
+            ),
+        }
+        if config.get("scheme"):
+            fields["scheme"] = str(config["scheme"])
+        if created_at is not None:
+            fields["created_at"] = created_at
+        return AuthProfile(**fields)
+
+    def create_project(self, name: str, notes: str | None = None) -> dict[str, Any]:
+        try:
+            project = projects_mod.create_project(self.root, name, notes=notes)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self.project_detail(project.id)
+
+    def add_member(self, project_id: str, api_id: str) -> dict[str, Any]:
+        """Add an API to a project. A reference; nothing is copied.
+
+        The API must exist, because adding one from a library that lists only
+        what exists can only be a typo otherwise. A membership that goes stale
+        *later* is a different matter and stays renderable as ``missing``.
+        """
+        self.project(project_id)
+        if not (self.root / "corpus" / api_id / "api.yaml").exists():
+            raise WorkbenchError(f"unknown API {api_id!r}: no corpus entry for it")
+        try:
+            projects_mod.add_member(self.root, project_id, api_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self.project_detail(project_id)
+
+    def remove_member(self, project_id: str, api_id: str) -> dict[str, Any]:
+        try:
+            projects_mod.remove_member(self.root, project_id, api_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self.project_detail(project_id)
+
+    def saved_request(self, project_id: str, request_id: str) -> dict[str, Any]:
+        try:
+            request = projects_mod.load_request(self.root, project_id, request_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._saved_request(project_id, request, self.project(project_id))
+
+    def create_saved_request(
+        self, project_id: str, *, name: str, api_id: str, endpoint_id: str, request: RunRequest,
+        description: str | None = None,
+    ) -> dict[str, Any]:
+        """Persist the caller layer under a name.
+
+        What is stored is exactly what was typed. The effective request is
+        resolved by the planner every time, from the four layers below this one,
+        so a default corrected in ``bench.yaml`` corrects this request too
+        instead of leaving a stale copy behind.
+        """
+        if not name.strip():
+            raise WorkbenchError("a saved request needs a name")
+        self.project(project_id)
+        self.endpoint(api_id, endpoint_id)  # refuses a pointer that does not resolve
+        try:
+            stored = projects_mod.create_request(
+                self.root,
+                project_id,
+                self._to_saved_request(
+                    request_id="pending",
+                    name=name,
+                    description=description,
+                    api_id=api_id,
+                    endpoint_id=endpoint_id,
+                    request=request,
+                ),
+            )
+        except (ProjectError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._saved_request(project_id, stored, self.project(project_id))
+
+    def update_saved_request(
+        self, project_id: str, request_id: str, *, request: RunRequest,
+        name: str | None = None, description: str | None = None,
+    ) -> dict[str, Any]:
+        existing = projects_mod.load_request(self.root, project_id, request_id)
+        try:
+            stored = projects_mod.update_request(
+                self.root,
+                project_id,
+                self._to_saved_request(
+                    request_id=existing.id,
+                    name=name or existing.name,
+                    description=description if description is not None else existing.description,
+                    api_id=existing.api_id,
+                    endpoint_id=existing.endpoint_id,
+                    request=request,
+                    created_at=existing.created_at,
+                ),
+            )
+        except (ProjectError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._saved_request(project_id, stored, self.project(project_id))
+
+    def delete_saved_request(self, project_id: str, request_id: str) -> dict[str, Any]:
+        """Remove a saved request. Recorded runs are untouched.
+
+        A run stores what it actually sent; the saved request id in its origin
+        is provenance of intent and is never dereferenced. So deleting one
+        cannot change a single byte of evidence.
+        """
+        try:
+            projects_mod.delete_request(self.root, project_id, request_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self.project_detail(project_id)
+
+    def _to_saved_request(
+        self, *, request_id: str, name: str, description: str | None, api_id: str,
+        endpoint_id: str, request: RunRequest, created_at: Any = None,
+    ) -> SavedRequest:
+        """A ``RunRequest`` as the thing that gets persisted.
+
+        Two fields of ``RunRequest`` deliberately do not survive the trip.
+        ``allow_evaluation`` is a per-act safety decision guarding the
+        evaluation corpus, and a persisted one would be a standing bypass of it
+        -- the model has no field for it, so this is structural rather than a
+        line that could be deleted. ``target`` does survive, because which
+        connection a question addresses is part of the question.
+        """
+        request.reject_refused_headers()
+        fields: dict[str, Any] = {
+            "id": request_id,
+            "name": name.strip(),
+            "description": description,
+            "api_id": api_id,
+            "endpoint_id": endpoint_id,
+            "target_id": request.target,
+            "parameters": dict(request.parameters),
+            "headers": dict(request.headers),
+            "accept": request.accept,
+            "date_window": DateWindow(start=request.start, end=request.end),
+            "experiments": tuple(request.experiments or ()),
+            "experiment_config": {
+                k: dict(v) for k, v in (request.experiment_config or {}).items()
+            },
+            # Which profile answers this endpoint's requirement, for this
+            # question. A reference into the same project; never the profile's
+            # configuration and never a credential.
+            "auth_profile_id": request.auth_profile,
+        }
+        if created_at is not None:
+            fields["created_at"] = created_at
+        return SavedRequest(**fields)
+
+    # -- adding an API the laboratory does not hold yet --------------------
+    #
+    # Two steps, and the split is the point. `analyse_spec` reads a document and
+    # proposes; `create_api_from_draft` writes. Nothing between fetching a
+    # specification and a person confirming the configuration touches the
+    # corpus, and fetching one grants nothing at runtime.
+
+    def _prune_drafts(self) -> None:
+        cutoff = datetime.now(UTC) - timedelta(seconds=DRAFT_TTL_SECONDS)
+        for draft_id in [k for k, v in self.drafts.items() if v.created_at < cutoff]:
+            del self.drafts[draft_id]
+
+    def _draft_from(
+        self, data: bytes, *, media_type: str, uri: str | None, name: str | None
+    ) -> dict[str, Any]:
+        """Read bytes, propose a configuration, and hold them as a draft.
+
+        The convergence point. A URL and an upload differ only in how the bytes
+        were obtained; from here down there is one implementation, so nothing
+        about analysis, proposal, review or creation can behave differently
+        depending on where a document came from.
+
+        ``uri`` is the URL it was fetched from, or ``None`` for an upload. It is
+        the only thing that still distinguishes them, and it exists because a
+        fetched document has somewhere to be fetched from again and an uploaded
+        one does not.
+        """
+        try:
+            doc = parse_spec(data)
+        except DiscoveryError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+        analysis = analyse(doc, spec_url=uri)
+        display_name = (name or "").strip() or analysis.title or "Untitled API"
+        try:
+            api_id = free_api_id(self.root, display_name)
+        except DiscoveryError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        proposal = propose_api_config(analysis, api_id=api_id, name=display_name)
+
+        draft = SpecDraft(
+            id=secrets.token_urlsafe(12),
+            uri=uri,
+            data=data,
+            media_type=media_type,
+            analysis=analysis,
+            proposal=proposal,
+            created_at=datetime.now(UTC),
+        )
+        self.drafts[draft.id] = draft
+
+        return {
+            "draft_id": draft.id,
+            # Null for an upload. The interface says "uploaded document" rather
+            # than naming a file, because the file's name never left the browser.
+            "spec_uri": draft.uri,
+            "byte_length": len(data),
+            "media_type": media_type,
+            "analysis": analysis.to_json(),
+            "proposal": proposal.to_json(),
+        }
+
+    def analyse_spec(self, url: str, *, name: str | None = None) -> dict[str, Any]:
+        """Fetch a specification, read it, and propose a configuration.
+
+        Writes nothing. The result is a draft id plus everything a person needs
+        to decide: what the document declares, what is proposed from it, and
+        which values are the laboratory's defaults rather than the provider's.
+        """
+        self._prune_drafts()
+        try:
+            data, media_type = fetch_spec(url)
+        except DiscoveryError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._draft_from(
+            data, media_type=media_type, uri=url.strip(), name=name
+        )
+
+    def analyse_upload(self, data: bytes, *, name: str | None = None) -> dict[str, Any]:
+        """Read an uploaded specification. Exactly the same path, minus the fetch.
+
+        The media type is sniffed from the bytes rather than taken from a
+        filename, so nothing about the uploader's machine is needed to read the
+        document — and nothing about it can therefore end up recorded.
+        """
+        self._prune_drafts()
+        if not data:
+            raise WorkbenchError("the uploaded file is empty")
+        if len(data) > MAX_SPEC_BYTES:
+            raise WorkbenchError(
+                f"the uploaded file is {len(data):,} bytes, over the "
+                f"{MAX_SPEC_BYTES:,} byte limit for a specification"
+            )
+        return self._draft_from(
+            data, media_type=sniff_media_type(data), uri=None, name=name
+        )
+
+    def discard_draft(self, draft_id: str) -> dict[str, Any]:
+        self.drafts.pop(draft_id, None)
+        return {"discarded": draft_id}
+
+    def create_api_from_draft(
+        self, draft_id: str, *, config: dict[str, Any], project: str | None = None
+    ) -> dict[str, Any]:
+        """Create the API from a reviewed proposal, and add it to a project.
+
+        Membership is added *last* and only on success. A project pointing at an
+        API that failed halfway through creation is precisely the state §6 of
+        the brief rules out, and ordering is the cheapest way to make it
+        unreachable.
+        """
+        self._prune_drafts()
+        draft = self.drafts.get(draft_id)
+        if draft is None:
+            raise WorkbenchError(
+                "this draft has expired or was already used. Analyse the specification "
+                "again — nothing was created."
+            )
+        if project is not None:
+            self.project(project)  # refuse an unknown project before writing
+
+        # The security boundary is confirmed by a person, not defaulted into
+        # existence. Without this the flow would turn "somebody pasted a URL"
+        # into "the laboratory may call these hosts", which is the exact
+        # conversion §3 exists to prevent.
+        if not config.get("approved_hosts"):
+            raise WorkbenchError(
+                "the allowed hosts have not been approved. Nothing is created until the "
+                "hosts this API may contact at runtime are confirmed."
+            )
+
+        hosts = tuple(
+            h.strip() for h in (config.get("allowed_hosts") or []) if str(h).strip()
+        )
+        try:
+            api_config = ApiConfig(
+                api_id=api_slug(str(config.get("api_id") or draft.proposal.api_id.value)),
+                name=str(config.get("name") or draft.proposal.name.value),
+                provider=str(config.get("provider") or draft.proposal.provider.value),
+                base_url=str(config.get("base_url") or "").strip(),
+                allowed_hosts=hosts,
+                tier=str(config.get("tier") or draft.proposal.tier.value),
+                auth_mode=str(config.get("auth_mode") or "none"),
+                auth_secret_ref=(config.get("auth_secret_ref") or None),
+                auth_header_name=(config.get("auth_header_name") or None),
+                auth_query_param=(config.get("auth_query_param") or None),
+                auth_required=bool(config.get("auth_required", False)),
+                max_requests=int(config.get("max_requests") or 20),
+                min_interval_seconds=float(config.get("min_interval_seconds") or 1.0),
+                api_version=draft.analysis.api_version,
+                notes=(config.get("notes") or None),
+            )
+        except (TypeError, ValueError) as exc:
+            raise WorkbenchError(f"the configuration is not usable: {exc}") from exc
+
+        server = config.get("server") or api_config.base_url
+        try:
+            result = create_api(
+                root=self.root,
+                config=api_config,
+                spec_bytes=draft.data,
+                spec_uri=draft.uri,
+                media_type=draft.media_type,
+                server=server,
+            )
+        except DiscoveryError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+        self.drafts.pop(draft_id, None)
+
+        added_to: str | None = None
+        if project is not None:
+            projects_mod.add_member(self.root, project, result.api_id)
+            added_to = project
+
+        return {
+            "api_id": result.api_id,
+            "name": result.name,
+            "endpoint_count": result.endpoint_count,
+            "artifact_id": result.artifact_id,
+            "spec_uri": result.spec_uri,
+            "server": result.server,
+            "warnings": result.warnings,
+            "project": added_to,
+            "api": self._catalog_entry(self.api(result.api_id)),
+        }
+
+    def project_runs(self, project_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Runs this project asked for, newest first.
+
+        Read out of the evidence tree by origin rather than out of a per-project
+        index: an index would be a second source of truth that can disagree with
+        the runs themselves. Evidence stays partitioned by API -- a run observed
+        an API, and the project is only who asked.
+
+        A run recorded before origins existed carries none, which is unknown and
+        not "no project", so it is simply not attributed here.
+        """
+        project = self.project(project_id)
+        rows: list[dict[str, Any]] = []
+        for member in project.members:
+            for run_dir in evidence_mod.run_dirs(self.root, member.api):
+                manifest = evidence_mod.read_manifest(run_dir)
+                origin = (manifest.get("bench") or {}).get("origin") or {}
+                if origin.get("project") != project_id:
+                    continue
+                observations = evidence_mod.read_observations(run_dir)
+                rows.append(
+                    {
+                        "api_id": member.api,
+                        "run_id": run_dir.name,
+                        "started_at": manifest.get("started_at"),
+                        "origin": origin,
+                        "endpoints": sorted(
+                            {o.get("endpoint_id") for o in observations if o.get("endpoint_id")}
+                        ),
+                        "request_count": manifest.get("request_count", 0),
+                        "outcomes": {
+                            status: len([o for o in observations if o.get("status") == status])
+                            for status in sorted({o.get("status") for o in observations})
+                        },
+                    }
+                )
+        rows.sort(key=lambda r: (r["started_at"] or "", r["run_id"]), reverse=True)
+        return rows[:limit]
 
 
 # ---------------------------------------------------------------------------
@@ -697,6 +1983,24 @@ class RunRequest:
     experiments: list[str] | None = None
     experiment_config: dict[str, dict[str, Any]] | None = None
     allow_evaluation: bool = False
+    #: Which of the API's declared connections to use. ``None`` means the API's
+    #: own configuration, which is what every API had before targets existed.
+    target: str | None = None
+    #: Who asked. Attribution only -- neither field reaches the planner, changes
+    #: a value, or relaxes a guard. They exist so the run can record its origin,
+    #: which is not recoverable after the fact.
+    project: str | None = None
+    saved_request: str | None = None
+    #: Which of the project's authentication profiles to use. Explicit: nothing
+    #: fills this in on the caller's behalf, and leaving it unset is exactly the
+    #: behaviour that existed before profiles did.
+    auth_profile: str | None = None
+
+    def origin(self) -> RunOrigin:
+        """How this execution should describe itself in the manifest."""
+        if self.project and self.saved_request:
+            return RunOrigin.from_saved_request(self.project, self.saved_request)
+        return RunOrigin.ad_hoc(self.project)
 
     def __post_init__(self) -> None:
         self.parameters = {
@@ -720,18 +2024,68 @@ class RunRequest:
 # ---------------------------------------------------------------------------
 
 
-def _plan_json(plan: Any, api: BenchApi) -> dict[str, Any]:
+def _credential_placement(auth: AuthConfig) -> dict[str, Any]:
+    """Where the credential will be attached, rendered with a literal placeholder.
+
+    Derived from the *configuration* — mode, header name, query parameter,
+    scheme — and never from a resolved value. Nothing here obtains a credential,
+    and nothing here may: the preview has to be safe to render on a machine
+    where the credential exists, which is precisely the machine where a mistake
+    would matter. ``tests/test_secrets.py`` enforces that structurally over this
+    whole module.
+
+    The laboratory has made the opposite mistake once already. ``attachment_scheme``
+    records it: deriving the scheme from the header's *value* wrote a bare API
+    key into evidence as though it were the scheme's name. Same trap, one layer
+    up, so the rule is the same.
+    """
+    match auth.mode:
+        case AuthMode.API_KEY_HEADER:
+            return {"kind": "header", "name": auth.header_name,
+                    "rendered": f"{auth.header_name}: {REDACTED}"}
+        case AuthMode.API_KEY_QUERY:
+            return {"kind": "query", "name": auth.query_param,
+                    "rendered": f"{auth.query_param}={REDACTED}"}
+        case AuthMode.BEARER:
+            return {"kind": "header", "name": auth.header_name,
+                    "rendered": f"{auth.header_name}: {auth.scheme} {REDACTED}"}
+    return {"kind": None, "name": None,
+            "rendered": "no credential is attached to this request"}
+
+
+def _plan_json(
+    plan: Any, api: BenchApi, target: Any = None, *,
+    auth: AuthConfig | None = None, profile: Any = None,
+) -> dict[str, Any]:
     """A plan, with the URL as it would be sent and secrets never in it.
 
     Credentials are applied at the transport, not here, so a planned URL cannot
     contain one. The preview says *whether* a credential will be attached and
-    which environment variable it comes from, which is what an engineer needs
-    to interpret a 401 without ever seeing the value.
+    which reference it comes from, which is what an engineer needs to interpret
+    a 401 without ever seeing the value.
     """
-    auth = api.spec.auth.to_config()
+    auth = auth or api.auth_for(target)
     query = "&".join(f"{k}={v}" for k, v in sorted(plan.query.items()))
+    credential = credential_view(api.spec, auth)
+    if profile is not None:
+        # A profile replaces the API's block whole rather than merging with it,
+        # the same way a target's does: "which fields inherit?" is a question
+        # with no good answer.
+        credential["authentication"]["configured"] = profile.type != "none"
+        credential["authentication"]["required"] = profile.type != "none"
+        credential["authentication"]["mode"] = profile.type
+        credential["authentication"]["from_profile"] = profile.id
+    elif target is not None and target.auth is not None:
+        credential["authentication"]["required"] = target.auth.required
+        credential["authentication"]["mode"] = str(target.auth.mode)
+        credential["authentication"]["from_target"] = target.id
     return {
         "executable": plan.executable,
+        # Which connection built this request, and which layer supplied the root
+        # of its URL. Both are on the plan itself, so what the preview shows and
+        # what the run records cannot disagree.
+        "target": plan.target,
+        "server_source": plan.server_source,
         "method": plan.method,
         "url": plan.url,
         "full_url": f"{plan.url}?{query}" if query else plan.url,
@@ -739,13 +2093,22 @@ def _plan_json(plan: Any, api: BenchApi) -> dict[str, Any]:
         "headers": dict(sorted(plan.headers.items())),
         "body": plan.body,
         "provenance": dict(sorted(plan.provenance.items())),
+        # Where the credential goes, with a literal placeholder. Never a value:
+        # see `_credential_placement`.
+        "credential_placement": _credential_placement(auth),
         "blocked": str(plan.blocked) if plan.blocked else None,
         "detail": plan.detail,
         "credential": {
-            "will_attach": api.spec.auth.mode != "none" and auth.available(),
-            "mode": str(api.spec.auth.mode),
-            "env_var": api.spec.auth.env_var,
-            "note": credential_note(api.spec, auth),
+            **credential,
+            # A credential whose state is `unresolved` will not be attached --
+            # there is nothing to attach -- but that is not the same fact as
+            # `absent`, so the status travels beside the boolean rather than
+            # being flattened into it.
+            "will_attach": (
+                credential["authentication"]["configured"]
+                and credential["credential"]["status"] == str(SecretStatus.PRESENT)
+            ),
+            "env_var": api.auth_spec_for(target).env_var,
         },
     }
 

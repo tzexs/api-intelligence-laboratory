@@ -1,0 +1,5 @@
+{"at": "2026-08-14T13:04:15.368850+00:00", "event": "run_start", "api_id": "open_charge_map", "environment": "production", "endpoints": ["get__poi"], "experiments": ["basic", "shape"], "budget": {"max_requests": 20, "spent": 0, "allowed_hosts": ["api.openchargemap.io", "raw.githubusercontent.com"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 3.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "credentials": "authentication is optional for this API; credential present at ocm/api-key (value never recorded)", "dry_run": false}
+{"at": "2026-08-14T13:04:15.397780+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__poi"}
+{"at": "2026-08-14T13:04:15.529961+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__poi", "status": "completed", "requests": 1, "budget_remaining": 19}
+{"at": "2026-08-14T13:04:15.530138+00:00", "event": "experiment_start", "experiment": "shape", "endpoint": "get__poi"}
+{"at": "2026-08-14T13:04:18.432540+00:00", "event": "experiment_end", "experiment": "shape", "endpoint": "get__poi", "status": "inconclusive", "requests": 1, "budget_remaining": 18}

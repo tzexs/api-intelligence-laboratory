@@ -1,0 +1,26 @@
+# An authentication profile: how *this user* authenticates, inside this project.
+#
+# Not a property of any API. An endpoint's requirement says what the provider
+# demands; this says what we can present; whether one satisfies the other is
+# decided by matching, not by either file. That is why one profile can serve
+# several APIs without being copied per API.
+#
+# `secret_ref` is a REFERENCE. The value is resolved once, at the transport,
+# behind the redactor, and never enters this repository, the interface, a
+# manifest or the evidence tree. There is no field here a value could occupy.
+#
+# A type this build cannot execute is still a valid profile. It reports
+# "unsupported for execution", which is a different thing from invalid — and a
+# very different thing from `none`.
+
+id: ocm-production
+name: OCM Production
+description: null
+type: api_key_query
+parameter: key
+scheme: Bearer
+scopes: []
+secret_ref: ocm/api-key
+notes: null
+created_at: '2026-08-16T18:00:00.725728+00:00'
+updated_at: '2026-08-16T18:00:00.725732+00:00'
