@@ -419,6 +419,16 @@ optionally `warehouse`, `database`, `schema` and `role` — connection metadata
 only. The password is never configuration: it is reached through a
 destination-side authentication profile's `secret_ref`.
 
+There are two places to reach them, and the difference matters:
+
+| | |
+|---|---|
+| **Workspace → Destinations** | every destination, including ones no project has adopted. Create, edit, test, delete. Creating here associates nothing. |
+| **Project → Destination Connections** | only this project's. Creating here also adds the reference to the project; `Add existing destination` adopts one that already exists. |
+
+A destination deleted from the workspace screen is reported as `missing` by every
+project and plan that referenced it, rather than silently removed from them.
+
 **Authentication profiles carry a side.** `source`, `destination`, or `both`.
 There is still one profile model — Phase 3.0's decision stands — but a
 source-side API key offered as a warehouse credential is reported as the wrong

@@ -226,11 +226,20 @@ const MEMBER_STATE = {
   invalid: { tone: 'cred-missing', note: 'the corpus entry does not load' },
 };
 
+const WORKSPACE_VIEWS = new Set(['projects', 'workspace-profiles', 'workspace-destinations']);
+
 function navHead() {
   const head = $('#nav-head');
-  if (S.view === 'projects' || S.view === 'workspace-profiles') {
-    // Two workspace-level areas, side by side. A profile is not reached
-    // *through* a project, because it is not owned by one.
+  if (WORKSPACE_VIEWS.has(S.view)) {
+    // Three workspace-level areas, side by side. Neither a profile nor a
+    // destination is reached *through* a project, because neither is owned by
+    // one — a project references them, and several projects reference the same.
+    const create = {
+      'projects': ['+ Create Project', createProject],
+      'workspace-profiles': ['+ Create Profile', () => showProfileForm()],
+      'workspace-destinations': ['+ Create Destination', () => showDestinationForm()],
+    }[S.view];
+
     head.replaceChildren(
       el('h2', {}, 'Workspace'),
       el('button', {
@@ -241,10 +250,11 @@ function navHead() {
         class: 'btn ghost wide' + (S.view === 'workspace-profiles' ? ' on' : ''),
         onclick: () => showWorkspaceProfiles(),
       }, 'Authentication Profiles'),
-      S.view === 'projects'
-        ? el('button', { class: 'btn ghost wide', onclick: createProject }, '+ Create Project')
-        : el('button', { class: 'btn ghost wide', onclick: () => showProfileForm() },
-          '+ Create Profile'));
+      el('button', {
+        class: 'btn ghost wide' + (S.view === 'workspace-destinations' ? ' on' : ''),
+        onclick: () => showWorkspaceDestinations(),
+      }, 'Destinations'),
+      el('button', { class: 'btn ghost wide', onclick: create[1] }, create[0]));
     return;
   }
   if (S.view === 'library') {
@@ -343,6 +353,106 @@ async function showWorkspaceProfiles() {
     el('div', { class: 'actions' },
       el('button', { class: 'btn primary', onclick: () => showProfileForm() },
         '+ Create Authentication Profile'))));
+  crumbs();
+}
+
+/** The workspace's destinations, reached without going through a project.
+ *
+ * Same standing as the profiles screen, and for the same reason: a destination
+ * is stored once for the whole workspace and referenced from projects, so there
+ * has to be somewhere to see and edit one that no project has adopted yet. What
+ * this screen deliberately does NOT do is associate anything — adding a
+ * destination to a project stays inside that project, which is where the
+ * decision belongs.
+ */
+async function showWorkspaceDestinations() {
+  S.view = 'workspace-destinations';
+  S.projectId = null; S.project = null;
+  S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
+  $('#endpoint-pane').hidden = true;
+  location.hash = '#/destinations';
+  navHead();
+
+  const data = await api('/api/destinations');
+  const list = $('#api-list');
+  list.replaceChildren();
+  if (!data.destinations.length) {
+    list.append(el('p', { class: 'muted', style: 'padding:0 6px' },
+      'No destinations yet.'));
+  }
+  for (const d of data.destinations) {
+    list.append(el('button', {
+      class: 'api-item', onclick: () => showDestinationForm(d),
+    },
+      el('span', { class: 'name' }, d.name),
+      el('span', { class: 'meta' + (d.missing_config.length ? ' cred-missing' : '') },
+        d.type,
+        d.missing_config.length ? ` · needs ${d.missing_config.join(', ')}` : '')));
+  }
+
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, 'Destinations'),
+      el('div', { class: 'ws-sub' }, 'workspace level · referenced by projects')),
+    el('p', { class: 'muted' },
+      'Where ingested data is meant to land, described once. A destination is '
+      + 'owned by nobody: two projects writing to one warehouse reference the same '
+      + 'definition, so neither can hold a version the other does not know about. '
+      + 'It names a credential by reference and never holds one. To use one, open a '
+      + 'project and add it there.'),
+    data.destinations.length
+      ? el('table', { class: 'rows' },
+        el('thead', {}, el('tr', {},
+          el('th', {}, 'name'), el('th', {}, 'type'), el('th', {}, 'connection'),
+          el('th', {}, 'credential'), el('th', {}, ''))),
+        el('tbody', {}, data.destinations.map((d) => el('tr', {},
+          el('td', {},
+            el('button', {
+              class: 'btn ghost', style: 'padding:1px 8px',
+              onclick: () => showDestinationForm(d),
+            }, d.name),
+            d.missing_config.length
+              ? el('div', { class: 'field-note cred-missing' },
+                `not configured yet: ${d.missing_config.join(', ')}`)
+              : null),
+          el('td', { class: 'mono' }, d.type),
+          el('td', { class: 'mono' },
+            Object.entries(d.config || {}).length
+              ? Object.entries(d.config).map(([k, v]) => el('div', {}, `${k}=${v}`))
+              : el('span', { class: 'unknown-val' }, 'nothing configured')),
+          el('td', {},
+            d.auth && d.auth.state === 'ok'
+              ? credentialPill(d.auth.credential)
+              : el('span', { class: 'unknown-val' },
+                (d.auth && d.auth.detail) || 'no profile')),
+          el('td', {},
+            d.type === 'snowflake'
+              ? el('button', {
+                class: 'btn ghost',
+                onclick: () => testDestination({ ...d, destination_id: d.id }),
+              }, 'test')
+              : null,
+            el('button', {
+              class: 'btn ghost',
+              onclick: async () => {
+                if (!confirm(`Delete destination "${d.name}"?\n\n`
+                  + 'Projects and ingestion plans in ANY project that reference it '
+                  + 'keep the reference and report it as missing — nothing silently '
+                  + 'loses its destination.')) return;
+                await api(`/api/destinations/${d.id}`, { method: 'DELETE' });
+                showWorkspaceDestinations();
+              },
+            }, 'delete'))))))
+      : el('p', { class: 'muted' }, 'None yet.'),
+    el('div', { id: 'destination-test' }),
+    ...(data.errors || []).map((e) => el('div', { class: 'banner warn' },
+      el('b', {}, 'A destination file could not be read'), e)),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: () => showDestinationForm() },
+        '+ Create Destination Connection'))));
   crumbs();
 }
 
@@ -676,7 +786,9 @@ function showProjectOverview() {
     el('button', { class: 'btn', onclick: () => showDestinationForm() },
       '+ Create Destination Connection'),
     el('button', { class: 'btn ghost', onclick: showAddDestination },
-      'Add existing destination')));
+      'Add existing destination'),
+    el('button', { class: 'btn ghost', onclick: showWorkspaceDestinations },
+      'manage destinations')));
 
   // -- ingestion plans ----------------------------------------------------
   nodes.push(el('h3', {}, 'Ingestion Plans'));
@@ -954,10 +1066,24 @@ const SNOWFLAKE_HELP = {
   role: 'Optional.',
 };
 
-function showDestinationForm(existing = null) {
+/** Return to wherever the form was opened from. */
+function leaveDestinationForm() {
+  if (S.projectId) showProjectOverview(); else showWorkspaceDestinations();
+}
+
+async function showDestinationForm(existing = null) {
   $('#welcome').hidden = true;
   const ws = $('#workspace');
   ws.hidden = false;
+  // Read from the workspace rather than the open project's payload: this form
+  // is reachable with no project at all, and /api/profiles is the one source
+  // either way.
+  let allProfiles = [];
+  try {
+    allProfiles = (await api('/api/profiles')).profiles;
+  } catch (e) {
+    toast(e.message);
+  }
   S.destDraft = existing
     ? {
       name: existing.name || '', type: existing.type || 'snowflake',
@@ -974,7 +1100,7 @@ function showDestinationForm(existing = null) {
     // Only destination-side profiles are offerable. A source API key is not a
     // warehouse credential, and letting one be picked here would make a
     // mis-selection look like a working configuration.
-    const usable = (S.project.profiles || [])
+    const usable = allProfiles
       .filter((pr) => pr.category === 'destination' || pr.category === 'both');
 
     const grid = el('div', { class: 'grid' },
@@ -1031,16 +1157,20 @@ function showDestinationForm(existing = null) {
       el('div', { class: 'ws-head' },
         el('div', { class: 'ws-title' },
           existing ? `Edit ${existing.name}` : 'Create Destination Connection'),
-        el('div', { class: 'ws-sub' }, S.project ? S.project.name : S.projectId)),
+        el('div', { class: 'ws-sub' },
+          S.project ? S.project.name : 'workspace level')),
       el('p', { class: 'muted' },
         'Connection metadata here, credentials behind a profile reference. '
         + 'Creating a destination contacts nothing — use Test Connection when you '
-        + 'want to find out whether it answers.'),
+        + 'want to find out whether it answers.',
+        S.projectId
+          ? ' A new destination is added to this project as well as the workspace.'
+          : ' Created at the workspace level; open a project to use it there.'),
       grid,
       el('div', { class: 'actions' },
         el('button', { class: 'btn primary', onclick: () => saveDestination(existing) },
           existing ? 'Save destination' : 'Create Destination'),
-        el('button', { class: 'btn ghost', onclick: showProjectOverview }, 'Cancel')),
+        el('button', { class: 'btn ghost', onclick: leaveDestinationForm }, 'Cancel')),
       el('div', { id: 'destination-error' })));
   };
   render();
@@ -1058,20 +1188,29 @@ async function saveDestination(existing) {
   };
   try {
     let saved;
-    if (existing && existing.destination_id) {
-      saved = await api(`/api/destinations/${existing.destination_id}`, {
+    // A destination reached from a project carries `destination_id`; one reached
+    // from the workspace list carries `id`. Either identifies the same file.
+    const editing = existing && (existing.destination_id || existing.id);
+    if (editing) {
+      saved = await api(`/api/destinations/${editing}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
     } else {
       saved = await post('/api/destinations', body);
-      // A newly created destination is associated with the project we are in.
-      // The definition stays workspace-level; this is only the reference.
-      await post(`/api/projects/${S.projectId}/destinations`,
-        { destination_id: saved.id });
+      // Created inside a project, it is associated with that project too. The
+      // definition stays workspace-level; this is only the reference.
+      if (S.projectId) {
+        await post(`/api/projects/${S.projectId}/destinations`,
+          { destination_id: saved.id });
+      }
     }
-    S.project = await api(`/api/projects/${S.projectId}`);
-    showProjectOverview();
+    if (S.projectId) {
+      S.project = await api(`/api/projects/${S.projectId}`);
+      showProjectOverview();
+    } else {
+      await showWorkspaceDestinations();
+    }
     toast(`Destination "${saved.name}" saved.`);
   } catch (e) {
     $('#destination-error').replaceChildren(
@@ -3407,6 +3546,11 @@ async function loadHistory() {
 
     if (parts[0] === 'profiles') {
       await showWorkspaceProfiles();
+      return;
+    }
+
+    if (parts[0] === 'destinations') {
+      await showWorkspaceDestinations();
       return;
     }
 
