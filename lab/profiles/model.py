@@ -7,9 +7,17 @@ answers endpoints across several investigations, and copying it per project
 would make one credential into several configurations that drift.
 
 So it sits at the top level, beside ``corpus/`` and ``projects/``, and is
-referenced by id from wherever it is needed -- today a saved request, and in due
-course a destination. That generality is the point, and it is why there is one
-``AuthProfile`` rather than a source one and a destination one.
+referenced by id from wherever it is needed -- a saved request on the source
+side, a destination connection on the other. That generality is the point, and
+it is why there is one ``AuthProfile`` rather than a source one and a
+destination one.
+
+What the single model must still not lose is *which side a profile is for*. A
+warehouse password and an API key are both "how this person authenticates" and
+are not interchangeable in use, so :attr:`AuthProfile.category` records the
+side and :meth:`AuthProfile.usable_for` is checked wherever a profile is
+referenced. Splitting the type would have put the same credential in two files
+again, which is the problem this module exists to have solved.
 
 **No secret value can live here.** ``extra="forbid"`` and the absence of any
 value-shaped field are structural; ``secret_ref`` is a reference, resolved once
@@ -65,9 +73,23 @@ EXECUTABLE_PROFILE_TYPES: frozenset[str] = frozenset(
     {"none", "api_key_header", "api_key_query", "bearer"}
 )
 
+#: Which side of an integration a profile is for.
+#:
+#: A warehouse credential and an API key are both "how this person
+#: authenticates", which is why there is still one model. But they are not
+#: interchangeable in use, and letting a destination silently accept a source
+#: key would make a mis-selection look like a working configuration. So the
+#: side is declared here and enforced where a profile is *referenced*, not by
+#: splitting the type.
+SOURCE = "source"
+DESTINATION = "destination"
+BOTH = "both"
+
+PROFILE_CATEGORIES: frozenset[str] = frozenset({SOURCE, DESTINATION, BOTH})
+
 
 class AuthProfile(BaseModel):
-    """An authentication configuration a person holds, inside one project.
+    """An authentication configuration a person holds, across the workspace.
 
     Not a property of any API. A profile describes *how the user authenticates*,
     an endpoint's :class:`~lab.bench.model.SecurityRequirement` describes *what
@@ -88,6 +110,13 @@ class AuthProfile(BaseModel):
     name: str
     description: str | None = None
     type: str = "none"
+
+    #: Which side of an integration this profile authenticates. Defaults to
+    #: ``both`` so that every profile written before this field existed keeps
+    #: working exactly as it did -- a default of ``source`` would silently
+    #: categorise files nobody categorised. The distinction is enforced at the
+    #: point of *reference*: see :func:`usable_for`.
+    category: str = BOTH
 
     #: The header or query parameter the key travels in, for the api_key types.
     parameter: str | None = None
@@ -113,6 +142,24 @@ class AuthProfile(BaseModel):
         if v not in PROFILE_TYPES:
             raise ValueError(f"unknown profile type {v!r}; known: {sorted(PROFILE_TYPES)}")
         return v
+
+    @field_validator("category")
+    @classmethod
+    def _known_category(cls, v: str) -> str:
+        if v not in PROFILE_CATEGORIES:
+            raise ValueError(
+                f"unknown profile category {v!r}; known: {sorted(PROFILE_CATEGORIES)}"
+            )
+        return v
+
+    def usable_for(self, side: str) -> bool:
+        """Whether this profile may authenticate the given side.
+
+        ``both`` answers yes to either. A profile declared for one side answers
+        no to the other, which is what stops a source API key being selected as
+        a warehouse credential and reported as configured.
+        """
+        return self.category == BOTH or self.category == side
 
     @property
     def executable(self) -> bool:

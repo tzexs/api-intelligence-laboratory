@@ -453,8 +453,14 @@ function showProjectOverview() {
       p.notes ? el('div', { class: 'ws-sub' }, p.notes) : null),
   ];
 
-  // -- APIs ---------------------------------------------------------------
-  nodes.push(el('h3', {}, 'APIs'));
+  // -- source connections -------------------------------------------------
+  nodes.push(el('h3', {}, 'Source Connections'));
+  nodes.push(el('p', { class: 'muted' },
+    'Where this project reads from. Each is a reference to an API the laboratory '
+    + 'already knows — the base URL, host allowlist, budget and endpoints stay in '
+    + 'the corpus, so the same API can serve any number of projects. Which '
+    + 'credential a request presents is chosen per saved request, from the '
+    + 'authentication profiles below.'));
   if (!p.members.length) {
     nodes.push(el('p', { class: 'muted' },
       'This project has no APIs yet. Add API picks one the laboratory already '
@@ -601,6 +607,135 @@ function showProjectOverview() {
     el('button', { class: 'btn', onclick: () => showProfileForm() },
       '+ Create Authentication Profile')));
 
+  // -- destination connections --------------------------------------------
+  nodes.push(el('h3', {}, 'Destination Connections'));
+  nodes.push(el('p', { class: 'muted' },
+    'Where this project writes to. A destination is defined once for the whole '
+    + 'workspace and referenced here, so two projects pointing at one warehouse '
+    + 'cannot hold two versions of it. Its credential is a reference to a '
+    + 'destination-side authentication profile — no password is stored in the '
+    + 'destination, and none is shown here.'));
+
+  const dests = p.destinations || [];
+  if (!dests.length) {
+    nodes.push(el('p', { class: 'muted' },
+      'None yet. Create one, or add a destination that already exists in the '
+      + 'workspace.'));
+  } else {
+    nodes.push(el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'name'), el('th', {}, 'type'), el('th', {}, 'connection'),
+        el('th', {}, 'credential'), el('th', {}, ''))),
+      el('tbody', {}, dests.map((d) => el('tr', {},
+        el('td', {},
+          d.state === 'missing'
+            ? el('span', { class: 'unknown-val' }, d.destination_id)
+            : el('button', {
+              class: 'btn ghost', style: 'padding:1px 8px',
+              onclick: () => showDestinationForm(d),
+            }, d.name),
+          d.state === 'missing'
+            ? el('div', { class: 'field-note cred-missing' }, d.detail)
+            : null,
+          (d.missing_config || []).length
+            ? el('div', { class: 'field-note cred-missing' },
+              `not configured yet: ${d.missing_config.join(', ')}`)
+            : null),
+        el('td', { class: 'mono' }, d.type || el('span', { class: 'unknown-val' }, '—')),
+        el('td', { class: 'mono' },
+          Object.entries(d.config || {}).length
+            ? Object.entries(d.config).map(([k, v]) => el('div', {}, `${k}=${v}`))
+            : el('span', { class: 'unknown-val' }, 'nothing configured')),
+        el('td', {},
+          d.auth && d.auth.state === 'ok'
+            ? credentialPill(d.auth.credential)
+            : el('span', { class: 'unknown-val' },
+              (d.auth && d.auth.detail) || 'no profile')),
+        el('td', {},
+          d.state !== 'missing' && d.type === 'snowflake'
+            ? el('button', {
+              class: 'btn ghost',
+              onclick: () => testDestination(d),
+            }, 'test')
+            : null,
+          el('button', {
+            class: 'btn ghost',
+            onclick: async () => {
+              if (!confirm(`Remove "${d.name || d.destination_id}" from this project?\n\n`
+                + 'The destination itself stays in the workspace and any other '
+                + 'project keeps using it — only this project\'s reference goes.')) return;
+              S.project = await api(
+                `/api/projects/${S.projectId}/destinations/${d.destination_id}`,
+                { method: 'DELETE' });
+              showProjectOverview();
+            },
+          }, 'remove')))))));
+  }
+  nodes.push(el('div', { id: 'destination-test' }));
+  nodes.push(el('div', { class: 'actions' },
+    el('button', { class: 'btn', onclick: () => showDestinationForm() },
+      '+ Create Destination Connection'),
+    el('button', { class: 'btn ghost', onclick: showAddDestination },
+      'Add existing destination')));
+
+  // -- ingestion plans ----------------------------------------------------
+  nodes.push(el('h3', {}, 'Ingestion Plans'));
+  nodes.push(el('p', { class: 'muted' },
+    'A plan points at one saved request and one of this project\'s destinations. '
+    + 'Neither configuration is copied into it. The dataset is what you confirm — '
+    + 'the laboratory nominates record candidates and deliberately does not pick '
+    + 'one for you. Plans are not executable yet.'));
+
+  const plans = p.plans || [];
+  if (!plans.length) {
+    nodes.push(el('p', { class: 'muted' },
+      p.saved_requests.length
+        ? 'None yet.'
+        : 'None yet — a plan needs a saved request to use as its source.'));
+  } else {
+    nodes.push(el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'name'), el('th', {}, 'source'), el('th', {}, 'destination'),
+        el('th', {}, 'dataset'), el('th', {}, ''))),
+      el('tbody', {}, plans.map((pl) => el('tr', {},
+        el('td', {},
+          el('button', {
+            class: 'btn ghost', style: 'padding:1px 8px',
+            onclick: () => showPlanForm(pl),
+          }, pl.name)),
+        el('td', { class: 'mono' },
+          pl.source.state === 'ok'
+            ? el('div', {}, pl.source.name,
+              el('div', { class: 'field-note' },
+                `${pl.source.api_id} · ${pl.source.endpoint_id}`))
+            : el('span', { class: 'unknown-val cred-missing' }, pl.source.detail)),
+        el('td', { class: 'mono' },
+          pl.destination.state === 'ok'
+            ? el('div', {}, pl.destination.name,
+              el('div', { class: 'field-note' }, pl.destination.type))
+            : el('span', { class: 'unknown-val' }, pl.destination.detail)),
+        el('td', { class: 'mono' },
+          pl.dataset_path || el('span', { class: 'unknown-val' }, 'not confirmed')),
+        el('td', {}, el('button', {
+          class: 'btn ghost',
+          onclick: async () => {
+            if (!confirm(`Delete ingestion plan "${pl.name}"?`)) return;
+            S.project = await api(`/api/projects/${S.projectId}/plans/${pl.id}`,
+              { method: 'DELETE' });
+            showProjectOverview();
+          },
+        }, 'delete')))))));
+  }
+  for (const err of p.plan_errors || []) {
+    nodes.push(el('div', { class: 'banner warn' },
+      el('b', {}, 'An ingestion plan file could not be read'), err));
+  }
+  if (p.saved_requests.length) {
+    nodes.push(el('div', { class: 'actions' },
+      el('button', { class: 'btn', onclick: () => showPlanForm() },
+        '+ Create Ingestion Plan')));
+  }
+
   // -- activity -----------------------------------------------------------
   nodes.push(el('h3', {}, 'Activity'));
   nodes.push(el('div', { id: 'project-activity' },
@@ -716,8 +851,11 @@ function showProfileForm(existing = null) {
   const ws = $('#workspace');
   ws.hidden = false;
   S.profileDraft = existing
-    ? { ...existing, scopes: (existing.scopes || []).join(' ') }
-    : { name: '', type: 'none', parameter: '', scheme: 'Bearer', scopes: '', secret_ref: '' };
+    ? { category: 'both', ...existing, scopes: (existing.scopes || []).join(' ') }
+    : {
+      name: '', type: 'none', category: 'both', parameter: '', scheme: 'Bearer',
+      scopes: '', secret_ref: '',
+    };
 
   const render = () => {
     const d = S.profileDraft;
@@ -732,6 +870,22 @@ function showProfileForm(existing = null) {
         }),
         el('div', { class: 'field-note' },
           'Yours to recognise. A filesystem-safe id is derived from it.')),
+      el('label', {}, 'Used for'),
+      el('div', {},
+        el('select', {
+          id: 'pf-category',
+          onchange: (e) => { d.category = e.target.value; },
+        }, [
+          ['both', 'Either side'],
+          ['source', 'Source connections'],
+          ['destination', 'Destination connections'],
+        ].map(([v, label]) => el('option', {
+          value: v, selected: v === d.category ? '' : null,
+        }, label))),
+        el('div', { class: 'field-note' },
+          'A warehouse password and an API key are both credentials and are not '
+          + 'interchangeable. A destination will only offer profiles usable on its '
+          + 'side, so a source key cannot be selected as a warehouse credential.')),
       el('label', {}, 'Authentication type'),
       el('div', {},
         el('select', {
@@ -780,11 +934,326 @@ function showProfileForm(existing = null) {
   render();
 }
 
+/* ---------------------------------------------------------------------------
+ * Destination connections
+ *
+ * A destination is workspace-level and reached through a project, so these
+ * forms create/edit the shared definition and the project holds a reference.
+ * `config` is connection metadata only — the model has no field a credential
+ * could occupy, and the password is reached through the selected profile.
+ * ------------------------------------------------------------------------- */
+
+const SNOWFLAKE_FIELDS = ['account', 'user', 'warehouse', 'database', 'schema', 'role'];
+
+const SNOWFLAKE_HELP = {
+  account: 'Account identifier, e.g. ab12345.eu-west-1. Not a URL.',
+  user: 'The Snowflake login name. Its password comes from the profile below.',
+  warehouse: 'Optional. Not needed to test the connection.',
+  database: 'Optional.',
+  schema: 'Optional.',
+  role: 'Optional.',
+};
+
+function showDestinationForm(existing = null) {
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+  S.destDraft = existing
+    ? {
+      name: existing.name || '', type: existing.type || 'snowflake',
+      auth_profile_id: existing.auth_profile_id || '',
+      ...Object.fromEntries(SNOWFLAKE_FIELDS.map((f) => [f, (existing.config || {})[f] || ''])),
+    }
+    : {
+      name: '', type: 'snowflake', auth_profile_id: '',
+      ...Object.fromEntries(SNOWFLAKE_FIELDS.map((f) => [f, ''])),
+    };
+
+  const render = () => {
+    const d = S.destDraft;
+    // Only destination-side profiles are offerable. A source API key is not a
+    // warehouse credential, and letting one be picked here would make a
+    // mis-selection look like a working configuration.
+    const usable = (S.project.profiles || [])
+      .filter((pr) => pr.category === 'destination' || pr.category === 'both');
+
+    const grid = el('div', { class: 'grid' },
+      el('label', { for: 'df-name' }, 'Name'),
+      el('div', {},
+        el('input', {
+          type: 'text', id: 'df-name', value: d.name, placeholder: 'Analytics Warehouse',
+          oninput: (e) => { d.name = e.target.value; },
+        }),
+        el('div', { class: 'field-note' },
+          'Yours to recognise. A filesystem-safe id is derived from it.')),
+      el('label', {}, 'Type'),
+      el('div', {},
+        el('select', {
+          id: 'df-type', onchange: (e) => { d.type = e.target.value; render(); },
+        }, ['snowflake', 'http'].map((t) => el('option', {
+          value: t, selected: t === d.type ? '' : null,
+        }, t))),
+        el('div', { class: 'field-note' },
+          'Snowflake is the first warehouse this build can contact. Other '
+          + 'destinations are added when an integration needs one.')),
+    );
+
+    if (d.type === 'snowflake') {
+      for (const f of SNOWFLAKE_FIELDS) {
+        grid.append(el('label', { for: `df-${f}` }, f));
+        grid.append(el('div', {},
+          el('input', {
+            type: 'text', id: `df-${f}`, value: d[f] || '',
+            oninput: (e) => { d[f] = e.target.value; },
+          }),
+          el('div', { class: 'field-note' }, SNOWFLAKE_HELP[f])));
+      }
+    }
+
+    grid.append(el('label', {}, 'Authentication profile'));
+    grid.append(el('div', {},
+      el('select', {
+        id: 'df-profile',
+        onchange: (e) => { d.auth_profile_id = e.target.value; },
+      },
+      el('option', { value: '', selected: d.auth_profile_id ? null : '' }, '— none —'),
+      usable.map((pr) => el('option', {
+        value: pr.id, selected: pr.id === d.auth_profile_id ? '' : null,
+      }, `${pr.name} (${pr.type})`))),
+      el('div', { class: 'field-note' },
+        usable.length
+          ? 'Destination-side profiles only. The password itself lives behind the '
+            + 'profile\'s secret reference and never in this destination.'
+          : 'No destination-side profile exists yet. Create one with category '
+            + '"destination" and it will appear here.')));
+
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'ws-head' },
+        el('div', { class: 'ws-title' },
+          existing ? `Edit ${existing.name}` : 'Create Destination Connection'),
+        el('div', { class: 'ws-sub' }, S.project ? S.project.name : S.projectId)),
+      el('p', { class: 'muted' },
+        'Connection metadata here, credentials behind a profile reference. '
+        + 'Creating a destination contacts nothing — use Test Connection when you '
+        + 'want to find out whether it answers.'),
+      grid,
+      el('div', { class: 'actions' },
+        el('button', { class: 'btn primary', onclick: () => saveDestination(existing) },
+          existing ? 'Save destination' : 'Create Destination'),
+        el('button', { class: 'btn ghost', onclick: showProjectOverview }, 'Cancel')),
+      el('div', { id: 'destination-error' })));
+  };
+  render();
+}
+
+async function saveDestination(existing) {
+  const d = S.destDraft;
+  const config = {};
+  if (d.type === 'snowflake') {
+    for (const f of SNOWFLAKE_FIELDS) if ((d[f] || '').trim()) config[f] = d[f].trim();
+  }
+  const body = {
+    name: d.name, type: d.type, config,
+    auth_profile_id: d.auth_profile_id || null,
+  };
+  try {
+    let saved;
+    if (existing && existing.destination_id) {
+      saved = await api(`/api/destinations/${existing.destination_id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } else {
+      saved = await post('/api/destinations', body);
+      // A newly created destination is associated with the project we are in.
+      // The definition stays workspace-level; this is only the reference.
+      await post(`/api/projects/${S.projectId}/destinations`,
+        { destination_id: saved.id });
+    }
+    S.project = await api(`/api/projects/${S.projectId}`);
+    showProjectOverview();
+    toast(`Destination "${saved.name}" saved.`);
+  } catch (e) {
+    $('#destination-error').replaceChildren(
+      el('div', { class: 'banner warn' }, el('b', {}, 'Not saved'), e.message));
+  }
+}
+
+/** Associate a destination that already exists in the workspace. */
+async function showAddDestination() {
+  let listed;
+  try {
+    listed = (await api('/api/destinations')).destinations;
+  } catch (e) { toast(e.message); return; }
+
+  const already = new Set((S.project.destinations || []).map((d) => d.destination_id));
+  const free = listed.filter((d) => !already.has(d.id));
+  if (!free.length) {
+    toast(listed.length
+      ? 'Every workspace destination is already in this project.'
+      : 'No destinations exist yet. Create one first.');
+    return;
+  }
+  const choice = prompt(
+    'Destination id to add:\n\n'
+    + free.map((d) => `  ${d.id}  (${d.type})`).join('\n'));
+  if (!choice) return;
+  try {
+    S.project = await post(`/api/projects/${S.projectId}/destinations`,
+      { destination_id: choice.trim() });
+    showProjectOverview();
+    toast(`Added "${choice.trim()}" to this project.`);
+  } catch (e) { toast(e.message); }
+}
+
+/** Contact the destination, once, on an explicit click. */
+async function testDestination(d) {
+  const box = $('#destination-test');
+  if (box) {
+    box.replaceChildren(el('p', { class: 'muted' },
+      `Testing ${d.name}…`));
+  }
+  try {
+    const result = await post(`/api/destinations/${d.destination_id}/test`, {});
+    const tone = result.status === 'ok' ? 'ok' : 'warn';
+    if (box) {
+      box.replaceChildren(el('div', { class: `banner ${tone}` },
+        el('b', {}, `${d.name}: ${result.status}`),
+        result.detail,
+        el('div', { class: 'field-note mono' },
+          `probe ${result.probe} · `
+          + Object.entries(result.context || {}).map(([k, v]) => `${k}=${v}`).join(' '))));
+    }
+  } catch (e) {
+    if (box) {
+      box.replaceChildren(el('div', { class: 'banner warn' },
+        el('b', {}, 'Test failed to run'), e.message));
+    }
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Ingestion plans
+ * ------------------------------------------------------------------------- */
+
+function showPlanForm(existing = null) {
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+  const p = S.project;
+  S.planDraft = existing
+    ? {
+      name: existing.name || '',
+      saved_request_id: existing.saved_request_id || '',
+      destination_id: existing.destination_id || '',
+      dataset_path: existing.dataset_path || '',
+    }
+    : {
+      name: '',
+      saved_request_id: (p.saved_requests[0] || {}).id || '',
+      destination_id: '',
+      dataset_path: '',
+    };
+
+  const d = S.planDraft;
+  // Only this project's destinations. Choosing another project's warehouse is
+  // refused by the service too; not offering it is the honest interface.
+  const choices = (p.destinations || []).filter((x) => x.state !== 'missing');
+
+  const grid = el('div', { class: 'grid' },
+    el('label', { for: 'pl-name' }, 'Name'),
+    el('div', {},
+      el('input', {
+        type: 'text', id: 'pl-name', value: d.name, placeholder: 'Charge points nightly',
+        oninput: (e) => { d.name = e.target.value; },
+      })),
+    el('label', {}, 'Source'),
+    el('div', {},
+      el('select', {
+        id: 'pl-source',
+        onchange: (e) => { d.saved_request_id = e.target.value; },
+      }, p.saved_requests.map((r) => el('option', {
+        value: r.id, selected: r.id === d.saved_request_id ? '' : null,
+      }, `${r.name} — ${r.api_id}/${r.endpoint_id}`))),
+      el('div', { class: 'field-note' },
+        'A saved request in this project. The API, endpoint, target and '
+        + 'credential all resolve through it rather than being repeated here.')),
+    el('label', {}, 'Destination'),
+    el('div', {},
+      el('select', {
+        id: 'pl-dest',
+        onchange: (e) => { d.destination_id = e.target.value; },
+      },
+      el('option', { value: '', selected: d.destination_id ? null : '' },
+        '— choose later —'),
+      choices.map((x) => el('option', {
+        value: x.destination_id, selected: x.destination_id === d.destination_id ? '' : null,
+      }, `${x.name} (${x.type})`))),
+      el('div', { class: 'field-note' },
+        choices.length
+          ? 'One of this project\'s destination connections. The plan stores the '
+            + 'reference; no account, warehouse or credential is copied into it.'
+          : 'This project has no destinations yet. Add one and it will appear here.')),
+    el('label', { for: 'pl-dataset' }, 'Dataset path'),
+    el('div', {},
+      el('input', {
+        type: 'text', id: 'pl-dataset', value: d.dataset_path, placeholder: '$.data',
+        oninput: (e) => { d.dataset_path = e.target.value; },
+      }),
+      el('div', { class: 'field-note' },
+        'Which records to move, in $.a[].b notation. Your decision: the '
+        + 'laboratory nominates candidates with caveats and does not choose one. '
+        + 'Leave blank until you have confirmed it.')),
+  );
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' },
+        existing ? `Edit ${existing.name}` : 'Create Ingestion Plan'),
+      el('div', { class: 'ws-sub' }, p.name)),
+    el('p', { class: 'muted' },
+      'Two references and one decision. This plan is not executable — it records '
+      + 'what would move, from where, to where.'),
+    grid,
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: () => savePlan(existing) },
+        existing ? 'Save plan' : 'Create Plan'),
+      el('button', { class: 'btn ghost', onclick: showProjectOverview }, 'Cancel')),
+    el('div', { id: 'plan-error' })));
+}
+
+async function savePlan(existing) {
+  const d = S.planDraft;
+  const body = {
+    name: d.name,
+    saved_request_id: d.saved_request_id,
+    destination_id: d.destination_id || null,
+    dataset_path: d.dataset_path || null,
+  };
+  try {
+    if (existing) {
+      await api(`/api/projects/${S.projectId}/plans/${existing.id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } else {
+      await post(`/api/projects/${S.projectId}/plans`, body);
+    }
+    S.project = await api(`/api/projects/${S.projectId}`);
+    showProjectOverview();
+    toast(`Plan "${d.name}" saved.`);
+  } catch (e) {
+    $('#plan-error').replaceChildren(
+      el('div', { class: 'banner warn' }, el('b', {}, 'Not saved'), e.message));
+  }
+}
+
 async function saveProfile(existing) {
   const d = S.profileDraft;
   const body = {
     name: d.name,
     type: d.type,
+    category: d.category || 'both',
     parameter: d.parameter || null,
     scheme: d.scheme || null,
     scopes: (d.scopes || '').split(/\s+/).filter(Boolean),

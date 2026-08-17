@@ -23,6 +23,14 @@ workbench = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
 ]
+# The Snowflake destination. Optional because it is a warehouse driver that most
+# installs never use, and because every other part of the laboratory -- the whole
+# test suite included -- must run without it. `lab.destinations.snowflake`
+# imports it inside the function that connects, and reports `unsupported` rather
+# than failing when it is absent.
+snowflake = [
+    "snowflake-connector-python>=3.12",
+]
 
 [project.scripts]
 lab = "lab.cli:app"

@@ -92,6 +92,31 @@ class Membership(BaseModel):
     notes: str | None = None
 
 
+class DestinationRef(BaseModel):
+    """One destination this project can write to. A reference, never a copy.
+
+    The exact shape of :class:`Membership`, and for the same reason. A
+    destination's account, warehouse and credential reference live in
+    ``destinations/<id>.yaml`` at the workspace level, so two projects pointing
+    at the same warehouse point at *one* configuration -- correcting it corrects
+    both, and neither can hold a variant the other does not know about.
+
+    What the project owns is the association: which warehouses are in play for
+    this piece of integration work. That is what makes the destination side
+    appear inside a project rather than as a global list, without duplicating a
+    byte of its configuration.
+
+    A reference can dangle, exactly as a membership can. That is a state to
+    render, not an error to raise.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    destination: str
+    added_at: datetime = Field(default_factory=now)
+    notes: str | None = None
+
+
 class DateWindow(BaseModel):
     """The window the engineer pinned, when they pinned one.
 
@@ -193,11 +218,46 @@ class Project(BaseModel):
     name: str
     notes: str | None = None
     members: tuple[Membership, ...] = ()
+    #: Destinations this project writes to, by reference. The source side is
+    #: ``members``; this is the other half, and the project is what associates
+    #: them. Empty for every project written before destinations existed.
+    destinations: tuple[DestinationRef, ...] = ()
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
 
     def has(self, api_id: str) -> bool:
         return any(m.api == api_id for m in self.members)
+
+    def has_destination(self, destination_id: str) -> bool:
+        return any(d.destination == destination_id for d in self.destinations)
+
+    def with_destination(self, destination_id: str) -> Project:
+        """This project plus ``destination_id``. Idempotent, like ``with_member``."""
+        if self.has_destination(destination_id):
+            return self
+        return self.model_copy(
+            update={
+                "destinations": (*self.destinations, DestinationRef(destination=destination_id)),
+                "updated_at": now(),
+            }
+        )
+
+    def without_destination(self, destination_id: str) -> Project:
+        """This project minus ``destination_id``.
+
+        Removes the association only. The destination itself, and any other
+        project referencing it, are untouched -- and an ingestion plan still
+        pointing at it becomes unresolvable-by-reference, which the interface
+        reports rather than repairing by deleting the plan.
+        """
+        return self.model_copy(
+            update={
+                "destinations": tuple(
+                    d for d in self.destinations if d.destination != destination_id
+                ),
+                "updated_at": now(),
+            }
+        )
 
     def with_member(self, api_id: str) -> Project:
         """This project plus ``api_id``. Idempotent.
@@ -229,3 +289,58 @@ class Project(BaseModel):
                 "updated_at": now(),
             }
         )
+
+
+class IngestionPlan(BaseModel):
+    """A source, a destination, and the thing a person decided to move.
+
+    Two references and one decision, and it is worth being precise about which
+    is which.
+
+    The **references** are ``saved_request_id`` and ``destination_id``. Neither
+    configuration is copied here: what to call lives in the saved request, where
+    to write lives in ``destinations/<id>.yaml``, and this plan owns only the
+    association between them. Duplicating either would give a plan a private
+    answer to a question the project has already answered, and the two would
+    drift.
+
+    The **decision** is ``dataset_path``, and it is deliberately an opaque
+    string. Phases 3.2 to 3.7 measured, on real APIs, that structure,
+    documentation, repeated observation, containment and identifier evidence
+    together still do not identify which record candidate a person wants: Open
+    Charge Map's ``/poi`` offers charging locations and their connectors, both
+    documented, both stable, and which one is correct depends on what the
+    customer is building. So this field records **what the user confirmed**, not
+    what the laboratory concluded, and nothing here validates it against a
+    candidate list. ``None`` means the decision has not been made yet.
+
+    What is deliberately absent: no schedule, no write mode, no column mapping,
+    no run history, no execution. This plan can be created, read and pointed at
+    a destination. Running it is not part of this model.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    name: str
+    description: str | None = None
+
+    #: The source: a saved request in this same project. The API, endpoint,
+    #: target and auth profile all resolve through it rather than being repeated.
+    saved_request_id: str
+
+    #: The destination, by workspace id. ``None`` is a real state -- a plan whose
+    #: source is settled and whose destination is not is exactly what the create
+    #: flow produces before the last step.
+    destination_id: str | None = None
+
+    #: The record location the user confirmed, in ``lab.core.paths`` notation.
+    #: A person's decision, not a derived one. See the class docstring.
+    dataset_path: str | None = None
+
+    notes: str | None = None
+    created_at: datetime = Field(default_factory=now)
+    updated_at: datetime = Field(default_factory=now)
+
+    def touched(self, **updates: Any) -> IngestionPlan:
+        return self.model_copy(update={**updates, "updated_at": now()})

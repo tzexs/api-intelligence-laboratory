@@ -60,7 +60,11 @@ def test_adding_an_api_stores_a_reference_and_nothing_else(root: Path):
     # A membership carries a corpus id, when it was added, and an optional note.
     # Anything more would be a copy of something the corpus owns.
     assert set(raw["members"][0]) == {"api", "added_at", "notes"}
-    assert set(raw) == {"id", "name", "notes", "members", "created_at", "updated_at"}
+    # `destinations` is the other half of the same idea: the project's own
+    # references, source side and destination side. Still no copied configuration.
+    assert set(raw) == {"id", "name", "notes", "members", "destinations",
+                        "created_at", "updated_at"}
+    assert raw["destinations"] == []
 
 
 def test_adding_the_same_api_twice_does_not_duplicate_it(root: Path):

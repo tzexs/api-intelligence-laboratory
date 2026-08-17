@@ -1,13 +1,33 @@
 """Destinations: where ingested data is meant to land.
 
-Phase 3.1 preparation only. There is a model and a place to keep one; there is
-no connector, no service, no route and no execution. The one thing this
-establishes is that a destination names an authentication profile the same way
-a saved request does -- which is what makes the profile genuinely reusable
-rather than an API-side concept with a general-sounding name.
+Workspace-level, beside ``profiles/``, and referenced from a project the same way
+an API is. That position is the point: two projects writing to one warehouse
+reference *one* definition, so neither can hold a variant the other does not
+know about.
+
+A destination names an authentication profile the same way a saved request does,
+which is what makes the profile genuinely reusable rather than an API-side
+concept with a general-sounding name. What the single profile model must not
+lose is which side it is for, and ``AuthProfile.category`` carries that.
+
+Two types exist. ``http`` is the Phase 3.1 delivery spike -- an instrument, not a
+product feature. ``snowflake`` is the first warehouse this build can actually
+contact: :mod:`lab.destinations.snowflake` opens a session and runs one probe
+when a person explicitly asks it to, and reports which of four things happened.
+
+There is still no ingestion execution here. A destination can be described,
+persisted, referenced by an ingestion plan and tested. Writing rows to one is
+not implemented.
 """
 
-from lab.destinations.model import DESTINATION_TYPES, Destination, slugify
+from lab.destinations.model import (
+    DESTINATION_TYPES,
+    SNOWFLAKE,
+    SNOWFLAKE_OPTIONAL,
+    SNOWFLAKE_REQUIRED,
+    Destination,
+    slugify,
+)
 from lab.destinations.registry import (
     DESTINATIONS_DIRNAME,
     DestinationError,
@@ -23,6 +43,9 @@ from lab.destinations.registry import (
 __all__ = [
     "DESTINATIONS_DIRNAME",
     "DESTINATION_TYPES",
+    "SNOWFLAKE",
+    "SNOWFLAKE_OPTIONAL",
+    "SNOWFLAKE_REQUIRED",
     "Destination",
     "DestinationError",
     "LoadedDestinations",
@@ -49,4 +72,24 @@ __all__ += [
     "DeliveryResult",
     "SourcePayload",
     "deliver",
+]
+
+from lab.destinations.snowflake import (  # noqa: E402
+    BLOCKED,
+    FAILED,
+    OK,
+    PROBE,
+    UNSUPPORTED,
+    SnowflakeTestResult,
+    test_connection,
+)
+
+__all__ += [
+    "BLOCKED",
+    "FAILED",
+    "OK",
+    "PROBE",
+    "UNSUPPORTED",
+    "SnowflakeTestResult",
+    "test_connection",
 ]

@@ -48,6 +48,10 @@ from lab.core.redaction import (
     credential_header_reason,
 )
 from lab.core.store import KnowledgeStore
+from lab.destinations import DESTINATION_TYPES, Destination, DestinationError
+from lab.destinations import registry as destinations_mod
+from lab.destinations import snowflake as snowflake_mod
+from lab.destinations.model import SNOWFLAKE, SNOWFLAKE_KEYS, SNOWFLAKE_REQUIRED
 from lab.discover import (
     MAX_SPEC_BYTES,
     ApiConfig,
@@ -67,8 +71,9 @@ from lab.discover import (
 from lab.discover import propose as propose_api_config
 from lab.profiles import AuthProfile, ProfileError
 from lab.profiles import registry as profiles_mod
+from lab.profiles.model import DESTINATION
 from lab.projects import registry as projects_mod
-from lab.projects.model import DateWindow, Project, SavedRequest
+from lab.projects.model import DateWindow, IngestionPlan, Project, SavedRequest
 from lab.projects.registry import ProjectError
 from lab.runtime.auth import AuthConfig, AuthMode
 from lab.runtime.secrets import SecretStatus
@@ -1307,9 +1312,18 @@ class Workbench:
             raise WorkbenchError(str(exc)) from exc
 
     def project_detail(self, project_id: str) -> dict[str, Any]:
-        """One project: its APIs, its saved requests, and what it cannot resolve."""
+        """One project: both sides of the integration, and what it cannot resolve.
+
+        ``members`` is the source side and ``destinations`` is the other; the
+        project is what associates them, which is the whole reason both appear
+        on one payload. Neither is owned here -- an API lives in ``corpus/`` and
+        a destination in ``destinations/`` -- so what is stored is a reference
+        and what is returned is that reference resolved to a state.
+        """
         project = self.project(project_id)
         loaded = projects_mod.load_requests(self.root, project_id)
+        plans = projects_mod.load_plans(self.root, project_id)
+        all_profiles = profiles_mod.load_profiles(self.root)
         cache: dict[str, Any] = {}
         return {
             "id": project.id,
@@ -1327,12 +1341,39 @@ class Workbench:
             ],
             # Workspace-level, shown here because this is where they get used.
             # Not owned by the project: the same list appears in every project.
-            "profiles": [self._profile(p) for p in profiles_mod.load_profiles(self.root).profiles],
-            "profile_errors": list(profiles_mod.load_profiles(self.root).errors),
+            "profiles": [self._profile(p) for p in all_profiles.profiles],
+            "profile_errors": list(all_profiles.errors),
+            # The destination side of this project, by reference. Same ownership
+            # as a profile and same rendering as a membership.
+            "destinations": [
+                {**self._project_destination(d.destination),
+                 "added_at": d.added_at.isoformat(), "notes": d.notes}
+                for d in project.destinations
+            ],
+            "plans": [self._plan(project_id, p, project) for p in plans.plans],
+            "plan_errors": list(plans.errors),
             # A file a hand edit broke is named rather than hidden, so the one
             # thing to repair is visible from the screen you would repair it on.
             "saved_request_errors": list(loaded.errors),
         }
+
+    def _project_destination(self, destination_id: str) -> dict[str, Any]:
+        """One destination reference, resolved. ``missing`` is a state, not an error."""
+        try:
+            destination = destinations_mod.load_destination(self.root, destination_id)
+        except DestinationError:
+            return {
+                "destination_id": destination_id,
+                "name": destination_id,
+                "type": None,
+                "state": "missing",
+                "detail": (
+                    f"no destination {destination_id!r} in this workspace. The "
+                    f"project keeps the reference"
+                ),
+            }
+        return {**self._destination(destination),
+                "destination_id": destination.id, "state": "available"}
 
     def _member(self, api_id: str, cache: dict[str, Any] | None = None) -> dict[str, Any]:
         """One membership, resolved against the corpus. Three states, never two.
@@ -1476,6 +1517,7 @@ class Workbench:
             "name": profile.name,
             "description": profile.description,
             "type": profile.type,
+            "category": profile.category,
             "parameter": profile.parameter,
             "scheme": profile.scheme,
             "scopes": list(profile.scopes),
@@ -1583,6 +1625,7 @@ class Workbench:
             "name": name,
             "description": config.get("description") or None,
             "type": str(config.get("type") or "none"),
+            "category": str(config.get("category") or "both"),
             "parameter": (config.get("parameter") or None),
             "secret_ref": (config.get("secret_ref") or None),
             "notes": config.get("notes") or None,
@@ -1595,6 +1638,332 @@ class Workbench:
         if created_at is not None:
             fields["created_at"] = created_at
         return AuthProfile(**fields)
+
+    # -- destinations -------------------------------------------------------
+    #
+    # Workspace-level, exactly like profiles, and surfaced *through* a project
+    # because that is where a person uses one. The project stores a reference;
+    # the account, warehouse and credential reference stay in one file so two
+    # projects pointing at one warehouse cannot hold two versions of it.
+
+    def _destination(self, destination: Destination) -> dict[str, Any]:
+        """A destination as the interface sees it. Never a credential value.
+
+        ``config`` is safe to render in full: the model forbids a secret-shaped
+        field, so an account and a warehouse name are all it can contain. The
+        credential is reported through the same tri-state a profile uses, and
+        this method does not resolve it -- listing destinations must not read a
+        vault.
+        """
+        profile = None
+        if destination.auth_profile_id:
+            try:
+                profile = profiles_mod.load_profile(self.root, destination.auth_profile_id)
+            except ProfileError:
+                profile = None
+
+        auth: dict[str, Any] = {
+            "profile_id": destination.auth_profile_id,
+            "state": "none",
+            "detail": "no authentication profile is selected",
+            "credential": None,
+        }
+        if destination.auth_profile_id and profile is None:
+            auth |= {
+                "state": "profile_missing",
+                "detail": (
+                    f"profile {destination.auth_profile_id!r} is no longer in the "
+                    f"workspace. The selection is kept rather than cleared"
+                ),
+            }
+        elif profile is not None:
+            usable = profile.usable_for(DESTINATION)
+            credential = None
+            if profile.secret_ref:
+                state = AuthConfig(
+                    secret_ref=profile.secret_ref, mode=AuthMode.BEARER
+                ).credential()
+                credential = {**state.to_json(), "ref": profile.secret_ref}
+            auth |= {
+                "state": "ok" if usable else "wrong_side",
+                "detail": (
+                    f"{profile.name}"
+                    if usable
+                    else f"{profile.name} is declared for the {profile.category!r} "
+                    f"side and cannot authenticate a destination"
+                ),
+                "profile_name": profile.name,
+                "profile_category": profile.category,
+                "credential": credential,
+            }
+
+        return {
+            "id": destination.id,
+            "name": destination.name,
+            "description": destination.description,
+            "type": destination.type,
+            "config": dict(sorted(destination.config.items())),
+            "auth_profile_id": destination.auth_profile_id,
+            "auth": auth,
+            "notes": destination.notes,
+            "missing_config": list(destination.missing_config),
+            "ready_to_test": destination.ready_to_test and auth["state"] == "ok",
+            "created_at": destination.created_at.isoformat(),
+            "updated_at": destination.updated_at.isoformat(),
+        }
+
+    def destinations(self) -> dict[str, Any]:
+        """Every destination in the workspace. No project is involved."""
+        loaded = destinations_mod.load_destinations(self.root)
+        return {
+            "destinations": [self._destination(d) for d in loaded.destinations],
+            "errors": list(loaded.errors),
+            "types": sorted(DESTINATION_TYPES),
+            "snowflake_keys": sorted(SNOWFLAKE_KEYS),
+            "snowflake_required": list(SNOWFLAKE_REQUIRED),
+        }
+
+    def destination_detail(self, destination_id: str) -> dict[str, Any]:
+        return self._destination(self._destination_model(destination_id))
+
+    def _destination_model(self, destination_id: str) -> Destination:
+        try:
+            return destinations_mod.load_destination(self.root, destination_id)
+        except DestinationError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+    def create_destination(self, config: dict[str, Any]) -> dict[str, Any]:
+        try:
+            created = destinations_mod.create_destination(
+                self.root, self._to_destination("pending", config)
+            )
+        except (DestinationError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._destination(created)
+
+    def update_destination(self, destination_id: str, config: dict[str, Any]) -> dict[str, Any]:
+        existing = self._destination_model(destination_id)
+        try:
+            updated = destinations_mod.update_destination(
+                self.root,
+                self._to_destination(existing.id, config, created_at=existing.created_at),
+            )
+        except (DestinationError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._destination(updated)
+
+    def delete_destination(self, destination_id: str) -> dict[str, Any]:
+        """Remove a destination. Projects and plans naming it keep the reference.
+
+        They report it as missing rather than losing the selection, for the same
+        reason a saved request survives a deleted profile: the intent outlives
+        the configuration it pointed at.
+        """
+        try:
+            destinations_mod.delete_destination(self.root, destination_id)
+        except DestinationError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self.destinations()
+
+    @staticmethod
+    def _to_destination(
+        destination_id: str, config: dict[str, Any], created_at: Any = None
+    ) -> Destination:
+        name = str(config.get("name") or "").strip()
+        if not name:
+            raise WorkbenchError("a destination needs a name")
+        raw = config.get("config") or {}
+        if not isinstance(raw, dict):
+            raise WorkbenchError("destination config must be a mapping")
+        fields: dict[str, Any] = {
+            "id": destination_id,
+            "name": name,
+            "description": config.get("description") or None,
+            "type": str(config.get("type") or "http"),
+            "config": {k: str(v).strip() for k, v in raw.items() if str(v).strip()},
+            "auth_profile_id": config.get("auth_profile_id") or None,
+            "notes": config.get("notes") or None,
+        }
+        if created_at is not None:
+            fields["created_at"] = created_at
+        return Destination(**fields)
+
+    def test_destination(self, destination_id: str) -> dict[str, Any]:
+        """Contact the destination, once, and report which of four things happened.
+
+        Explicit: nothing here runs because a destination was created or edited.
+        The create → configure → **test** → ready lifecycle keeps the outbound
+        call as its own act, which is the same rule the source side follows.
+        """
+        destination = self._destination_model(destination_id)
+        if destination.type != SNOWFLAKE:
+            raise WorkbenchError(
+                f"connection testing is implemented for {SNOWFLAKE!r} destinations; "
+                f"{destination.id!r} is {destination.type!r}"
+            )
+        profile = None
+        if destination.auth_profile_id:
+            try:
+                profile = profiles_mod.load_profile(self.root, destination.auth_profile_id)
+            except ProfileError:
+                profile = None
+        return snowflake_mod.test_connection(destination, profile).to_json()
+
+    # -- ingestion plans ----------------------------------------------------
+
+    def _plan(
+        self, project_id: str, plan: IngestionPlan, project: Project
+    ) -> dict[str, Any]:
+        """One plan, with both of its references resolved to a state.
+
+        Neither side is copied in. A dangling reference on either end is a state
+        to render, exactly as a membership's is -- deleting a person's plan
+        because a warehouse was removed would be repairing a list by destroying
+        work.
+        """
+        source: dict[str, Any] = {"saved_request_id": plan.saved_request_id}
+        try:
+            request = projects_mod.load_request(self.root, project_id, plan.saved_request_id)
+            source |= {
+                "state": "ok", "name": request.name,
+                "api_id": request.api_id, "endpoint_id": request.endpoint_id,
+            }
+        except ProjectError:
+            source |= {
+                "state": "missing",
+                "detail": f"no saved request {plan.saved_request_id!r} in this project",
+            }
+
+        destination: dict[str, Any] = {"destination_id": plan.destination_id}
+        if plan.destination_id is None:
+            destination |= {
+                "state": "unset",
+                "detail": "no destination selected yet",
+            }
+        elif not project.has_destination(plan.destination_id):
+            destination |= {
+                "state": "not_in_project",
+                "detail": (
+                    f"{plan.destination_id!r} is not one of this project's "
+                    f"destinations"
+                ),
+            }
+        else:
+            try:
+                found = destinations_mod.load_destination(self.root, plan.destination_id)
+                destination |= {
+                    "state": "ok", "name": found.name, "type": found.type,
+                }
+            except DestinationError:
+                destination |= {
+                    "state": "missing",
+                    "detail": (
+                        f"destination {plan.destination_id!r} is no longer in the "
+                        f"workspace. The reference is kept rather than cleared"
+                    ),
+                }
+
+        return {
+            "id": plan.id,
+            "name": plan.name,
+            "description": plan.description,
+            "saved_request_id": plan.saved_request_id,
+            "destination_id": plan.destination_id,
+            "dataset_path": plan.dataset_path,
+            "notes": plan.notes,
+            "source": source,
+            "destination": destination,
+            "created_at": plan.created_at.isoformat(),
+            "updated_at": plan.updated_at.isoformat(),
+        }
+
+    def create_plan(self, project_id: str, config: dict[str, Any]) -> dict[str, Any]:
+        project = self.project(project_id)
+        plan = self._to_plan("pending", config)
+        self._check_destination_choice(project, plan.destination_id)
+        try:
+            created = projects_mod.create_plan(self.root, project_id, plan)
+        except (ProjectError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._plan(project_id, created, project)
+
+    def update_plan(
+        self, project_id: str, plan_id: str, config: dict[str, Any]
+    ) -> dict[str, Any]:
+        project = self.project(project_id)
+        try:
+            existing = projects_mod.load_plan(self.root, project_id, plan_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        plan = self._to_plan(existing.id, config, created_at=existing.created_at)
+        self._check_destination_choice(project, plan.destination_id)
+        try:
+            updated = projects_mod.update_plan(self.root, project_id, plan)
+        except (ProjectError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._plan(project_id, updated, project)
+
+    def delete_plan(self, project_id: str, plan_id: str) -> dict[str, Any]:
+        try:
+            projects_mod.delete_plan(self.root, project_id, plan_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self.project_detail(project_id)
+
+    def _check_destination_choice(self, project: Project, destination_id: str | None) -> None:
+        """A plan may only choose a destination its project has associated.
+
+        Refused at write time rather than rendered afterwards, unlike a dangling
+        reference: choosing from another project's warehouse is not a state that
+        can arise by deletion, so allowing it would only let a mistake through.
+        """
+        if destination_id is None:
+            return
+        if not project.has_destination(destination_id):
+            raise WorkbenchError(
+                f"{destination_id!r} is not a destination of project {project.id!r}. "
+                f"Add it to the project before a plan can select it"
+            )
+
+    @staticmethod
+    def _to_plan(
+        plan_id: str, config: dict[str, Any], created_at: Any = None
+    ) -> IngestionPlan:
+        name = str(config.get("name") or "").strip()
+        if not name:
+            raise WorkbenchError("an ingestion plan needs a name")
+        saved_request_id = str(config.get("saved_request_id") or "").strip()
+        if not saved_request_id:
+            raise WorkbenchError("an ingestion plan needs a source saved request")
+        fields: dict[str, Any] = {
+            "id": plan_id,
+            "name": name,
+            "description": config.get("description") or None,
+            "saved_request_id": saved_request_id,
+            "destination_id": config.get("destination_id") or None,
+            "dataset_path": config.get("dataset_path") or None,
+            "notes": config.get("notes") or None,
+        }
+        if created_at is not None:
+            fields["created_at"] = created_at
+        return IngestionPlan(**fields)
+
+    def add_project_destination(self, project_id: str, destination_id: str) -> dict[str, Any]:
+        self.project(project_id)
+        try:
+            projects_mod.add_destination(self.root, project_id, destination_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self.project_detail(project_id)
+
+    def remove_project_destination(
+        self, project_id: str, destination_id: str
+    ) -> dict[str, Any]:
+        try:
+            projects_mod.remove_destination(self.root, project_id, destination_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self.project_detail(project_id)
 
     def create_project(self, name: str, notes: str | None = None) -> dict[str, Any]:
         try:

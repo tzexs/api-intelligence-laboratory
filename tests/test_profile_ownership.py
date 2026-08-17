@@ -344,8 +344,31 @@ def test_a_destination_has_nowhere_to_put_a_credential():
 
 
 def test_an_unknown_destination_type_is_refused():
-    with pytest.raises(ValueError, match="unknown destination type"):
-        Destination(id="x", name="x", type="snowflake")
+    """The closed set still refuses what this build cannot reach.
+
+    ``snowflake`` was the example here until it became the first warehouse the
+    laboratory can actually contact. Databricks stands in its place: the list
+    stays an honest answer to "what is supported?", and a type joins it when an
+    integration needs it rather than in advance.
+    """
+    for absent in ("databricks", "bigquery", "postgres", "s3"):
+        with pytest.raises(ValueError, match="unknown destination type"):
+            Destination(id="x", name="x", type=absent)
+
+
+def test_snowflake_is_supported_and_its_config_keys_are_known():
+    """The extension point, exercised. A typo is caught; a credential has nowhere to go."""
+    warehouse = Destination(id="wh", name="Warehouse", type="snowflake",
+                            config={"account": "ab12345", "user": "LOADER"})
+    assert warehouse.missing_config == ()
+
+    with pytest.raises(ValueError, match="unknown snowflake config key"):
+        Destination(id="wh", name="W", type="snowflake",
+                    config={"account": "a", "user": "u", "passwrod": "oops"})
+    # Not even under a plausible name: config is metadata, credentials are not.
+    with pytest.raises(ValueError, match="unknown snowflake config key"):
+        Destination(id="wh", name="W", type="snowflake",
+                    config={"account": "a", "user": "u", "password": "hunter2"})
 
 
 def test_destinations_are_stored_beside_profiles_not_inside_a_project(root: Path):

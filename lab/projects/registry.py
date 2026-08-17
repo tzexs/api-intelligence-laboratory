@@ -25,11 +25,12 @@ from typing import Any
 
 import yaml
 
-from lab.projects.model import Project, SavedRequest, slugify
+from lab.projects.model import IngestionPlan, Project, SavedRequest, slugify
 
 PROJECTS_DIRNAME = "projects"
 PROJECT_FILENAME = "project.yaml"
 REQUESTS_DIRNAME = "requests"
+PLANS_DIRNAME = "plans"
 
 #: Ids are derived from names, and a name can be anything. Bound the result so a
 #: pathological name cannot produce a path the filesystem refuses.
@@ -66,6 +67,23 @@ REQUEST_HEADER = """\
 # a per-act safety decision, and a persisted one would be a permanent bypass.
 """
 
+PLAN_HEADER = """\
+# An ingestion plan: a source, a destination, and the dataset a person chose.
+#
+# Two references and one decision. `saved_request_id` points at a request in
+# this project; `destination_id` points at destinations/<id>.yaml at the
+# workspace level. Neither configuration is copied here -- no account, no
+# warehouse, no credential, and no field one could occupy.
+#
+# `dataset_path` is what the USER confirmed, not what the laboratory concluded.
+# Phases 3.2-3.7 established that structure, documentation, repetition,
+# containment and identifier evidence together still do not decide which record
+# candidate someone wants.
+#
+# There is no schedule, no write mode and no run history: this plan is not
+# executable, by design.
+"""
+
 
 class ProjectError(RuntimeError):
     """A project operation that cannot be satisfied, stated readably."""
@@ -86,6 +104,10 @@ def project_dir(root: Path, project_id: str) -> Path:
 
 def requests_dir(root: Path, project_id: str) -> Path:
     return project_dir(root, project_id) / REQUESTS_DIRNAME
+
+
+def plans_dir(root: Path, project_id: str) -> Path:
+    return project_dir(root, project_id) / PLANS_DIRNAME
 
 
 def _check_id(candidate: str, *, label: str) -> str:
@@ -149,6 +171,10 @@ def dump_project(project: Project) -> str:
 
 def dump_request(request: SavedRequest) -> str:
     return _dump(REQUEST_HEADER, request.model_dump(mode="python"))
+
+
+def dump_plan(plan: IngestionPlan) -> str:
+    return _dump(PLAN_HEADER, plan.model_dump(mode="python"))
 
 
 # ---------------------------------------------------------------------------
@@ -229,6 +255,51 @@ def load_request(root: Path, project_id: str, request_id: str) -> SavedRequest:
         if request.id == request_id:
             return request
     raise ProjectError(f"project {project_id!r} has no saved request {request_id!r}")
+
+
+@dataclass(frozen=True)
+class LoadedPlans:
+    """Ingestion plans, plus whichever files could not be read.
+
+    Errors are returned rather than raised, for the reason
+    :class:`LoadedRequests` gives: one broken file must not close the interface
+    a person would use to find out which file it was.
+    """
+
+    plans: tuple[IngestionPlan, ...] = ()
+    errors: tuple[str, ...] = ()
+
+
+def load_plans(root: Path, project_id: str) -> LoadedPlans:
+    base = plans_dir(root, _check_id(project_id, label="project"))
+    if not base.exists():
+        return LoadedPlans()
+
+    found: list[IngestionPlan] = []
+    errors: list[str] = []
+    for path in sorted(base.glob("*.yaml")):
+        try:
+            raw = yaml.safe_load(path.read_text("utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("did not parse to a mapping")
+            plan = IngestionPlan.model_validate(raw)
+        except Exception as exc:
+            errors.append(f"{path.name}: {exc}")
+            continue
+        if plan.id != path.stem:
+            errors.append(f"{path.name}: id {plan.id!r} does not match the file name")
+            continue
+        found.append(plan)
+    found.sort(key=lambda p: (p.created_at, p.id))
+    return LoadedPlans(plans=tuple(found), errors=tuple(errors))
+
+
+def load_plan(root: Path, project_id: str, plan_id: str) -> IngestionPlan:
+    _check_id(plan_id, label="ingestion plan")
+    for plan in load_plans(root, project_id).plans:
+        if plan.id == plan_id:
+            return plan
+    raise ProjectError(f"project {project_id!r} has no ingestion plan {plan_id!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -315,4 +386,79 @@ def delete_request(root: Path, project_id: str, request_id: str) -> None:
     path = requests_dir(root, project_id) / f"{stem}.yaml"
     if not path.exists():
         raise ProjectError(f"project {project_id!r} has no saved request {request_id!r}")
+    path.unlink()
+
+
+# ---------------------------------------------------------------------------
+# Destinations: the project's half of the association
+# ---------------------------------------------------------------------------
+
+
+def add_destination(root: Path, project_id: str, destination_id: str) -> Project:
+    """Associate a workspace destination with a project. Idempotent, never a copy.
+
+    Whether ``destination_id`` exists is not checked here, for the reason
+    :func:`add_member` does not check an api_id: a dangling reference is a state
+    the interface renders, and it can only do that if the reference may exist.
+    """
+    project = load_project(root, project_id)
+    return save_project(root, project.with_destination(destination_id))
+
+
+def remove_destination(root: Path, project_id: str, destination_id: str) -> Project:
+    project = load_project(root, project_id)
+    if not project.has_destination(destination_id):
+        raise ProjectError(
+            f"{destination_id!r} is not a destination of project {project_id!r}"
+        )
+    return save_project(root, project.without_destination(destination_id))
+
+
+# ---------------------------------------------------------------------------
+# Ingestion plans
+# ---------------------------------------------------------------------------
+
+
+def create_plan(root: Path, project_id: str, plan: IngestionPlan) -> IngestionPlan:
+    """Persist a new plan, deriving a free id from its name.
+
+    Suffixes rather than refusing, like a saved request and unlike a project:
+    two plans moving the same source to different warehouses are a normal thing
+    to want, and they will often be named alike.
+
+    The source is required to exist. A plan whose saved request is unknown could
+    never be resolved into anything, and accepting it would move the failure from
+    the moment of creation -- where the person can fix it -- to some later read.
+    """
+    load_project(root, project_id)
+    known = {r.id for r in load_requests(root, project_id).requests}
+    if plan.saved_request_id not in known:
+        raise ProjectError(
+            f"project {project_id!r} has no saved request {plan.saved_request_id!r} "
+            f"to use as the source of this plan"
+        )
+
+    taken = {p.id for p in load_plans(root, project_id).plans}
+    plan_id = _check_id(
+        _unique_id(slugify(plan.name)[:MAX_ID_LENGTH], taken), label="ingestion plan"
+    )
+    stored = plan.model_copy(update={"id": plan_id})
+    _write(plans_dir(root, project_id) / f"{plan_id}.yaml", dump_plan(stored))
+    return stored
+
+
+def update_plan(root: Path, project_id: str, plan: IngestionPlan) -> IngestionPlan:
+    stem = _check_id(plan.id, label="ingestion plan")
+    path = plans_dir(root, project_id) / f"{stem}.yaml"
+    if not path.exists():
+        raise ProjectError(f"project {project_id!r} has no ingestion plan {plan.id!r}")
+    _write(path, dump_plan(plan))
+    return plan
+
+
+def delete_plan(root: Path, project_id: str, plan_id: str) -> None:
+    stem = _check_id(plan_id, label="ingestion plan")
+    path = plans_dir(root, project_id) / f"{stem}.yaml"
+    if not path.exists():
+        raise ProjectError(f"project {project_id!r} has no ingestion plan {plan_id!r}")
     path.unlink()

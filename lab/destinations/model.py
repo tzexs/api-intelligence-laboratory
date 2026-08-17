@@ -23,12 +23,30 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 #: What a destination can be. Open in spirit, closed in code: a member is added
 #: when an integration needs it, so "which destinations does this support?" has
 #: a truthful answer at all times rather than a hopeful one.
-DESTINATION_TYPES: frozenset[str] = frozenset({"http"})
+#:
+#: ``snowflake`` is the second member and the first warehouse. Databricks,
+#: BigQuery and the rest are deliberately absent: naming a type this build
+#: cannot reach would make the list a wish rather than an answer.
+SNOWFLAKE = "snowflake"
+
+DESTINATION_TYPES: frozenset[str] = frozenset({"http", SNOWFLAKE})
+
+#: The minimum a Snowflake connection needs before it can be attempted, and no
+#: more. ``account`` and ``user`` identify *who connects where*; the password
+#: comes from the referenced auth profile's ``secret_ref`` and never from here.
+SNOWFLAKE_REQUIRED: tuple[str, ...] = ("account", "user")
+
+#: Session context. Optional because ``SELECT 1`` -- which is all the connection
+#: test does -- needs none of it, and requiring a warehouse to save a
+#: half-configured destination would stop a person recording what they know.
+SNOWFLAKE_OPTIONAL: tuple[str, ...] = ("warehouse", "database", "schema", "role")
+
+SNOWFLAKE_KEYS: frozenset[str] = frozenset(SNOWFLAKE_REQUIRED + SNOWFLAKE_OPTIONAL)
 
 
 def now() -> datetime:
@@ -75,6 +93,47 @@ class Destination(BaseModel):
                 f"an honest answer to what is supported."
             )
         return v
+
+    @model_validator(mode="after")
+    def _typed_config(self) -> Destination:
+        """Per-type config checks, without a per-type model.
+
+        ``config`` stays an open mapping -- the module docstring's reason still
+        holds for every type nobody has integrated yet. What changes for a type
+        we *have* integrated is that its keys are known, so an unknown key is a
+        typo worth catching rather than an extension worth preserving.
+        """
+        if self.type != SNOWFLAKE:
+            return self
+
+        unknown = sorted(set(self.config) - SNOWFLAKE_KEYS)
+        if unknown:
+            raise ValueError(
+                f"unknown snowflake config key(s) {unknown}; known: {sorted(SNOWFLAKE_KEYS)}. "
+                f"Credentials are not configuration: the password comes from the "
+                f"referenced auth profile's secret_ref."
+            )
+        for key in self.config:
+            if not isinstance(self.config[key], str) or not self.config[key].strip():
+                raise ValueError(f"snowflake config {key!r} must be a non-empty string")
+        return self
+
+    @property
+    def missing_config(self) -> tuple[str, ...]:
+        """Required keys this destination has not been given yet.
+
+        A *state to render*, not an error to raise. Half-configured is a real
+        stage of the create -> configure -> test -> ready lifecycle, and refusing
+        to persist it would make the interface lose a person's work between two
+        things they knew.
+        """
+        if self.type != SNOWFLAKE:
+            return ()
+        return tuple(k for k in SNOWFLAKE_REQUIRED if not self.config.get(k))
+
+    @property
+    def ready_to_test(self) -> bool:
+        return not self.missing_config and self.auth_profile_id is not None
 
     def touched(self, **updates: Any) -> Destination:
         return self.model_copy(update={**updates, "updated_at": now()})

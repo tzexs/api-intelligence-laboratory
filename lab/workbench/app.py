@@ -107,11 +107,53 @@ class ProfilePayload(BaseModel):
 
     name: str
     type: str = "none"
+    #: Which side this profile authenticates: source, destination, or both.
+    #: ``both`` is the default so an existing client that does not send the
+    #: field keeps creating profiles that work exactly where they did.
+    category: str = "both"
     description: str | None = None
     parameter: str | None = None
     scheme: str | None = None
     scopes: list[str] = Field(default_factory=list)
     secret_ref: str | None = None
+    notes: str | None = None
+
+
+class DestinationPayload(BaseModel):
+    """A destination as the browser posts it.
+
+    ``config`` carries connection *metadata* only — account, warehouse, database,
+    schema, role. There is no field a credential could occupy here, exactly as
+    there is none on the stored model: the password is reached through
+    ``auth_profile_id`` and lives behind a secret reference.
+    """
+
+    name: str
+    type: str = "http"
+    description: str | None = None
+    config: dict[str, str] = Field(default_factory=dict)
+    auth_profile_id: str | None = None
+    notes: str | None = None
+
+
+class ProjectDestinationPayload(BaseModel):
+    """Associating a workspace destination with a project. A reference only."""
+
+    destination_id: str
+
+
+class PlanPayload(BaseModel):
+    """An ingestion plan as the browser posts it: two references and a decision.
+
+    No destination configuration and no source configuration. Both sides are ids
+    pointing at things the project already has.
+    """
+
+    name: str
+    saved_request_id: str
+    destination_id: str | None = None
+    dataset_path: str | None = None
+    description: str | None = None
     notes: str | None = None
 
 
@@ -307,6 +349,46 @@ def create_app(root: Path | None = None) -> FastAPI:
         """
         return workbench.delete_profile(profile_id)
 
+    # -- destinations ------------------------------------------------------
+    #
+    # Workspace-level, beside profiles and for the same reason: two projects
+    # writing to one warehouse must not be able to hold two versions of it. The
+    # project-scoped routes below associate a destination with a project; they
+    # never define one.
+
+    @app.get("/api/destinations")
+    def list_destinations() -> dict[str, Any]:
+        return workbench.destinations()
+
+    @app.post("/api/destinations")
+    def create_destination(payload: DestinationPayload) -> dict[str, Any]:
+        return workbench.create_destination(payload.model_dump())
+
+    @app.get("/api/destinations/{destination_id}")
+    def get_destination(destination_id: str) -> dict[str, Any]:
+        return workbench.destination_detail(destination_id)
+
+    @app.put("/api/destinations/{destination_id}")
+    def update_destination(
+        destination_id: str, payload: DestinationPayload
+    ) -> dict[str, Any]:
+        return workbench.update_destination(destination_id, payload.model_dump())
+
+    @app.delete("/api/destinations/{destination_id}")
+    def delete_destination(destination_id: str) -> dict[str, Any]:
+        """Remove a destination. Projects and plans naming it keep the reference."""
+        return workbench.delete_destination(destination_id)
+
+    @app.post("/api/destinations/{destination_id}/test")
+    def test_destination(destination_id: str) -> dict[str, Any]:
+        """Contact the destination once, explicitly.
+
+        A POST because it reaches outside the machine. Nothing tests a
+        destination as a side effect of creating or editing one -- the same rule
+        the source side follows, where a saved request never sends itself.
+        """
+        return workbench.test_destination(destination_id)
+
     @app.get("/api/projects")
     def list_projects() -> dict[str, Any]:
         return {"projects": workbench.projects()}
@@ -363,6 +445,31 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.delete("/api/projects/{project_id}/requests/{request_id}")
     def delete_saved_request(project_id: str, request_id: str) -> dict[str, Any]:
         return workbench.delete_saved_request(project_id, request_id)
+
+    @app.post("/api/projects/{project_id}/destinations")
+    def add_project_destination(
+        project_id: str, payload: ProjectDestinationPayload
+    ) -> dict[str, Any]:
+        """Associate a destination with this project. Nothing is copied."""
+        return workbench.add_project_destination(project_id, payload.destination_id)
+
+    @app.delete("/api/projects/{project_id}/destinations/{destination_id}")
+    def remove_project_destination(project_id: str, destination_id: str) -> dict[str, Any]:
+        """Drop the association. The destination itself is untouched."""
+        return workbench.remove_project_destination(project_id, destination_id)
+
+    @app.post("/api/projects/{project_id}/plans")
+    def create_plan(project_id: str, payload: PlanPayload) -> dict[str, Any]:
+        """Create an ingestion plan, optionally selecting a destination now."""
+        return workbench.create_plan(project_id, payload.model_dump())
+
+    @app.put("/api/projects/{project_id}/plans/{plan_id}")
+    def update_plan(project_id: str, plan_id: str, payload: PlanPayload) -> dict[str, Any]:
+        return workbench.update_plan(project_id, plan_id, payload.model_dump())
+
+    @app.delete("/api/projects/{project_id}/plans/{plan_id}")
+    def delete_plan(project_id: str, plan_id: str) -> dict[str, Any]:
+        return workbench.delete_plan(project_id, plan_id)
 
     @app.get("/api/projects/{project_id}/runs")
     def project_runs(project_id: str, limit: int = 50) -> dict[str, Any]:

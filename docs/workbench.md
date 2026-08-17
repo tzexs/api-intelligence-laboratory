@@ -395,7 +395,62 @@ One check needs no declaration: sending a date lower bound with no upper bound.
 The planner sends neither rather than half a window, because half a window turns
 a working request into a rejection that reads like the endpoint's fault.
 
-## 13. What the Workbench will not do
+## 13. Connections: the two sides of a project
+
+A project associates a source side and a destination side. Both are references;
+neither is a copy.
+
+```text
+Project
+├── Source Connections        → corpus/<api>/          (+ saved requests)
+├── Destination Connections   → destinations/<id>.yaml
+└── Ingestion Plans           → one saved request + one destination
+```
+
+**Source Connections** is the APIs section under its product name. An API's base
+URL, host allowlist, budget and endpoints stay in the corpus, and which
+credential a request presents is chosen per saved request.
+
+**Destination Connections** are defined once for the whole workspace and
+referenced from a project, for the reason profiles are: two projects pointing at
+one warehouse must not be able to hold two versions of it. Snowflake is the first
+type this build can contact. Its configuration is `account`, `user`, and
+optionally `warehouse`, `database`, `schema` and `role` — connection metadata
+only. The password is never configuration: it is reached through a
+destination-side authentication profile's `secret_ref`.
+
+**Authentication profiles carry a side.** `source`, `destination`, or `both`.
+There is still one profile model — Phase 3.0's decision stands — but a
+source-side API key offered as a warehouse credential is reported as the wrong
+side rather than accepted. Profiles written before this field existed load as
+`both` and keep working everywhere.
+
+**Test Connection is explicit.** Nothing contacts a destination because one was
+created or edited. The test opens a session, runs `SELECT 1`, closes it, and
+reports one of four outcomes:
+
+| | |
+|---|---|
+| `ok` | Snowflake answered the probe |
+| `failed` | it was contacted and refused, or the probe failed |
+| `blocked` | we declined to try: no profile, no credential, missing config |
+| `unsupported` | the driver is not installed in this build |
+
+`blocked` and `unsupported` are statements about *us*, not about the warehouse.
+Collapsing either into `failed` would report "your warehouse is unreachable"
+about a warehouse nobody contacted. The driver is an optional extra:
+
+```bash
+uv pip install 'snowflake-connector-python>=3.12'
+```
+
+**Ingestion plans** hold two references and one decision. The dataset path is
+what *you* confirm: Phases 3.2–3.7 established that structure, documentation,
+repeated observation, containment and identifier evidence together still do not
+identify which record candidate a person wants. A plan is not executable — it
+records what would move, from where, to where.
+
+## 14. What the Workbench will not do
 
 It does not infer an incremental strategy, a primary key, deletion semantics,
 a pagination contract, or an ingestion plan. It collects the evidence those
