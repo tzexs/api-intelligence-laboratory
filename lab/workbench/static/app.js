@@ -1093,8 +1093,10 @@ async function showDestinationForm(existing = null) {
   // is reachable with no project at all, and /api/profiles is the one source
   // either way.
   let allProfiles = [];
+  let usableTypes = {};
   try {
     allProfiles = (await api('/api/profiles')).profiles;
+    usableTypes = (await api('/api/destinations')).usable_profile_types || {};
   } catch (e) {
     toast(e.message);
   }
@@ -1111,11 +1113,16 @@ async function showDestinationForm(existing = null) {
 
   const render = () => {
     const d = S.destDraft;
-    // Only destination-side profiles are offerable. A source API key is not a
-    // warehouse credential, and letting one be picked here would make a
-    // mis-selection look like a working configuration.
+    // Two filters, and the second is the one that matters. A profile has to be
+    // for this side, AND its type has to be something the destination can
+    // actually present: Snowflake authenticates with a user and a password, so
+    // an api_key_query profile cannot serve it however it is categorised.
+    // Offering one invites somebody to pick a credential that cannot work and
+    // read the refusal as their password being wrong.
+    const fits = usableTypes[d.type] || null;
     const usable = allProfiles
-      .filter((pr) => pr.category === 'destination' || pr.category === 'both');
+      .filter((pr) => pr.category === 'destination' || pr.category === 'both')
+      .filter((pr) => !fits || fits.includes(pr.type));
 
     const grid = el('div', { class: 'grid' },
       el('label', { for: 'df-name' }, 'Name'),
@@ -1159,13 +1166,15 @@ async function showDestinationForm(existing = null) {
       el('option', { value: '', selected: d.auth_profile_id ? null : '' }, '— none —'),
       usable.map((pr) => el('option', {
         value: pr.id, selected: pr.id === d.auth_profile_id ? '' : null,
-      }, `${pr.name} (${pr.type})`))),
+      }, `${pr.name} (${pr.type} · ${pr.category})`))),
       el('div', { class: 'field-note' },
         usable.length
-          ? 'Destination-side profiles only. The password itself lives behind the '
-            + 'profile\'s secret reference and never in this destination.'
-          : 'No destination-side profile exists yet. Create one with category '
-            + '"destination" and it will appear here.')));
+          ? `Destination-side profiles of type ${(fits || ['any']).join(' or ')}. `
+            + 'The password itself lives behind the profile\'s secret reference '
+            + 'and never in this destination.'
+          : `No profile fits yet. ${d.type} authenticates with `
+            + `${(fits || ['a credential']).join(' or ')}, so create one of that `
+            + 'type with category "destination" and it will appear here.')));
 
     ws.replaceChildren(el('div', { class: 'workspace' },
       el('div', { class: 'ws-head' },

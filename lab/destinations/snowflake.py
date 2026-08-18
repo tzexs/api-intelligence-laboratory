@@ -57,6 +57,18 @@ FAILED = "failed"
 BLOCKED = "blocked"
 UNSUPPORTED = "unsupported"
 
+#: Profile types this destination can actually present. Snowflake authenticates
+#: a session with a user and a password: the user is connection metadata and
+#: lives in ``config``, the password is the profile's ``secret_ref``. So only a
+#: ``basic`` profile fits.
+#:
+#: This is a fact about Snowflake's connection mechanism, not a preference. An
+#: ``api_key_query`` profile describes a key sent as a URL parameter -- there is
+#: no URL here, and offering one as a warehouse credential invites somebody to
+#: select a credential that cannot work and to read the refusal as their
+#: password being wrong.
+USABLE_PROFILE_TYPES: frozenset[str] = frozenset({"basic"})
+
 #: How a load treats what is already in the table.
 APPEND = "append"
 REPLACE = "replace"
@@ -175,6 +187,15 @@ def test_connection(
             destination,
             f"profile {profile.id!r} is declared for the {profile.category!r} side "
             f"and cannot authenticate a destination",
+            profile.id,
+        )
+
+    if profile.type not in USABLE_PROFILE_TYPES:
+        return _blocked(
+            destination,
+            f"profile {profile.id!r} is a {profile.type!r} configuration, and "
+            f"Snowflake authenticates with a user and a password. Types that fit: "
+            f"{sorted(USABLE_PROFILE_TYPES)}",
             profile.id,
         )
 

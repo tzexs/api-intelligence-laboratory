@@ -702,3 +702,38 @@ def test_running_a_plan_that_is_not_ready_is_refused_with_the_reason(client: Tes
     response = client.post(f"/api/projects/{project_id}/plans/{plan['id']}/run")
     assert response.status_code == 400
     assert "no destination selected" in response.json()["error"]
+
+
+def test_a_profile_type_snowflake_cannot_present_is_refused(client: TestClient):
+    """The OCM case: a source API key offered as a warehouse credential.
+
+    Snowflake authenticates a session with a user and a password. The user is
+    connection metadata; the password is the profile's secret_ref. An
+    ``api_key_query`` profile describes a key sent as a URL parameter, and there
+    is no URL here -- so it cannot serve, whatever its category says.
+
+    This matters most for a profile written before categories existed: it loads
+    as ``both``, which makes it eligible on the destination side by category
+    alone. Type is what actually excludes it.
+    """
+    project_id = make_project(client)
+    client.post("/api/profiles", json={
+        "name": "OCM Production", "type": "api_key_query", "parameter": "key",
+        "secret_ref": "ocm/api-key"})
+    legacy = client.get("/api/profiles/ocm-production").json()
+    assert legacy["category"] == "both"  # eligible by side
+
+    created = make_destination(client, project_id, auth_profile_id="ocm-production")
+    assert created["auth"]["state"] == "wrong_side"
+    assert "cannot authenticate a snowflake destination" in created["auth"]["detail"]
+    assert created["ready_to_test"] is False
+
+    result = client.post(f"/api/destinations/{created['id']}/test").json()
+    assert result["status"] == BLOCKED
+    assert "authenticates with a user and a password" in result["detail"]
+
+
+def test_the_interface_is_told_which_profile_types_fit(client: TestClient):
+    """So the picker can offer only credentials that could work."""
+    listing = client.get("/api/destinations").json()
+    assert listing["usable_profile_types"] == {"snowflake": ["basic"]}

@@ -1679,6 +1679,8 @@ class Workbench:
             }
         elif profile is not None:
             usable = profile.usable_for(DESTINATION)
+            if usable and destination.type == SNOWFLAKE:
+                usable = profile.type in snowflake_mod.USABLE_PROFILE_TYPES
             credential = None
             if profile.secret_ref:
                 state = AuthConfig(
@@ -1690,8 +1692,13 @@ class Workbench:
                 "detail": (
                     f"{profile.name}"
                     if usable
-                    else f"{profile.name} is declared for the {profile.category!r} "
-                    f"side and cannot authenticate a destination"
+                    else (
+                        f"{profile.name} is declared for the {profile.category!r} "
+                        f"side and cannot authenticate a destination"
+                        if not profile.usable_for(DESTINATION)
+                        else f"{profile.name} is a {profile.type!r} configuration, "
+                        f"which cannot authenticate a {destination.type} destination"
+                    )
                 ),
                 "profile_name": profile.name,
                 "profile_category": profile.category,
@@ -1722,6 +1729,11 @@ class Workbench:
             "types": sorted(DESTINATION_TYPES),
             "snowflake_keys": sorted(SNOWFLAKE_KEYS),
             "snowflake_required": list(SNOWFLAKE_REQUIRED),
+            # Which profile types each destination type can actually present, so
+            # the interface offers only credentials that could work.
+            "usable_profile_types": {
+                SNOWFLAKE: sorted(snowflake_mod.USABLE_PROFILE_TYPES),
+            },
         }
 
     def destination_detail(self, destination_id: str) -> dict[str, Any]:
