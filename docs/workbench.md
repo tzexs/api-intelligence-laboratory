@@ -435,6 +435,11 @@ source-side API key offered as a warehouse credential is reported as the wrong
 side rather than accepted. Profiles written before this field existed load as
 `both` and keep working everywhere.
 
+Setting Snowflake up — the user, the role, the warehouse, and who grants what —
+is in [snowflake-destination-setup.md](snowflake-destination-setup.md). It also
+covers the group-access question: privileges attach to roles, so adding a person
+is one `GRANT ROLE` and never an object-level grant.
+
 **Test Connection is explicit.** Nothing contacts a destination because one was
 created or edited. The test opens a session, runs `SELECT 1`, closes it, and
 reports one of four outcomes:
