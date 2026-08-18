@@ -477,19 +477,37 @@ def load(
         for record in records
     ]
 
-    statements: list[str] = []
-    if (schema_ddl := create_schema_sql(table)) is not None:
-        statements.append(schema_ddl)
-    statements.append(create_table_sql(table))
+    # Creating the schema is a convenience, and it is attempted separately from
+    # the statements that must succeed. Snowflake raises rather than passing when
+    # a schema exists and the role cannot see it -- IF NOT EXISTS does not cover
+    # that -- and a role with USAGE on a schema but no CREATE SCHEMA on the
+    # database is an ordinary, working setup. Failing the load there would break
+    # exactly the case that needed no help.
+    schema_ddl = create_schema_sql(table)
+
+    statements: list[str] = [create_table_sql(table)]
     if mode == REPLACE:
         statements.append(f"TRUNCATE TABLE {table}")
 
     opener = connect or _default_connect
     connection = opener(**{**destination.config, "password": password})
     written = 0
+    schema_note: str | None = None
     try:
         cursor = connection.cursor()
         try:
+            if schema_ddl is not None:
+                try:
+                    cursor.execute(schema_ddl)
+                except Exception as exc:
+                    # Kept and reported, never raised. If the schema is genuinely
+                    # absent the table statement fails next with its own message,
+                    # which is the accurate one to show.
+                    schema_note = redactor.text(
+                        f"the schema was not created ({type(exc).__name__}: {exc}); "
+                        f"continuing, because a schema that already exists needs no "
+                        f"creating"
+                    )
             for statement in statements:
                 cursor.execute(statement)
             cursor.executemany(insert_sql(table), rows)
@@ -497,13 +515,17 @@ def load(
         finally:
             cursor.close()
     except Exception as exc:
+        detail = redactor.text(f"{type(exc).__name__}: {exc}")
+        if schema_note:
+            detail = f"{detail} — {schema_note}"
         return LoadResult(
             status=FAILED,
-            detail=redactor.text(f"{type(exc).__name__}: {exc}"),
+            detail=detail,
             destination_id=destination.id, table=table, mode=mode,
             rows_loaded=written, rows_offered=len(records), context=context,
             auth_profile_id=probe.auth_profile_id,
-            statements=tuple(statements + [insert_sql(table)]),
+            statements=tuple(([schema_ddl] if schema_ddl else [])
+                             + statements + [insert_sql(table)]),
         )
     finally:
         with contextlib.suppress(Exception):
@@ -511,9 +533,11 @@ def load(
 
     return LoadResult(
         status=OK,
-        detail=(f"{written} row(s) written to {table} in {mode} mode"),
+        detail=(f"{written} row(s) written to {table} in {mode} mode"
+                + (f" — {schema_note}" if schema_note else "")),
         destination_id=destination.id, table=table, mode=mode,
         rows_loaded=written, rows_offered=len(records), context=context,
         auth_profile_id=probe.auth_profile_id,
-        statements=tuple(statements + [insert_sql(table)]),
+        statements=tuple(([schema_ddl] if schema_ddl else [])
+                         + statements + [insert_sql(table)]),
     )

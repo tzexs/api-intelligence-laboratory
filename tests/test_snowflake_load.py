@@ -361,3 +361,60 @@ def test_the_result_reports_what_the_driver_said_not_what_we_sent():
     assert payload["loaded"] is True
     for absent in ("password", "secret", "credential"):
         assert absent not in payload
+
+
+class SchemaRefusingConnection(FakeConnection):
+    """A warehouse where the schema exists and the role cannot create schemas.
+
+    An ordinary, working setup: USAGE on the schema, no CREATE SCHEMA on the
+    database. Snowflake raises 003041 rather than passing, so IF NOT EXISTS does
+    not cover it.
+    """
+
+    def cursor(self) -> FakeCursor:
+        owner = self
+
+        class Cursor(FakeCursor):
+            def execute(self, sql: str) -> None:
+                if sql.startswith("CREATE SCHEMA"):
+                    owner.executed.append(sql)
+                    raise RuntimeError(
+                        "003041 (42710): Schema 'TEST' already exists, but current "
+                        "role has no privileges on it")
+                super().execute(sql)
+
+        return Cursor(self)
+
+
+def test_a_schema_that_cannot_be_created_does_not_fail_the_load():
+    """The regression this guards against was introduced by the fix before it.
+
+    Creating the schema is a convenience. A role with USAGE on an existing schema
+    but no CREATE SCHEMA on the database is a normal setup, and failing there
+    would break precisely the case that needed no help.
+    """
+    connection = SchemaRefusingConnection()
+    result = load(destination(), profile(), RECORDS, table="DB.TEST.T",
+                  resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
+
+    assert result.status == OK and result.rows_loaded == 2
+    assert "the schema was not created" in result.detail
+    # It tried, was refused, and carried on to the statements that matter.
+    assert any(s.startswith("CREATE SCHEMA") for s in connection.executed)
+    assert any(s.startswith("CREATE TABLE") for s in connection.executed)
+
+
+def test_a_genuinely_absent_schema_still_fails_on_the_table():
+    """Tolerating the schema refusal must not hide a real problem.
+
+    When the schema truly is not there, the table statement fails next with the
+    message that describes it, and that is the accurate one to show.
+    """
+    connection = SchemaRefusingConnection(fail_on="CREATE TABLE")
+    result = load(destination(), profile(), RECORDS, table="DB.TEST.T",
+                  resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
+
+    assert result.status == FAILED and result.rows_loaded == 0
+    assert "CREATE TABLE" in result.detail
+    # Both facts are reported: what failed, and that the schema step was refused.
+    assert "the schema was not created" in result.detail
