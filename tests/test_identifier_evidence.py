@@ -57,6 +57,7 @@ from lab.bench.inspect import Structure, inspect_body
 from lab.bench.registry import load_endpoint
 from lab.extract.responses import detect_type
 from tests.conftest import REPO_ROOT
+from tests.evidence_snapshot import snapshot_runs
 
 # ---------------------------------------------------------------------------
 # Ground truth, measured independently of what the mechanism claims
@@ -199,7 +200,7 @@ def _jsonl(path: Path) -> list[dict[str, Any]]:
 def recorded() -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for api_dir in sorted(p for p in (REPO_ROOT / "evidence").iterdir() if p.is_dir()):
-        for run in sorted(p for p in api_dir.iterdir() if p.is_dir()):
+        for run in snapshot_runs(api_dir):
             interactions = {i["id"]: i for i in _jsonl(run / "interactions.jsonl")}
             for observation in _jsonl(run / "observations.jsonl"):
                 endpoint_id = observation.get("endpoint_id")

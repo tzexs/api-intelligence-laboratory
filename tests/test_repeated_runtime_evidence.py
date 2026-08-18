@@ -54,6 +54,7 @@ import pytest
 from lab.bench.inspect import Structure, inspect_body
 from lab.bench.registry import load_endpoint
 from tests.conftest import REPO_ROOT
+from tests.evidence_snapshot import snapshot_runs
 from tests.test_documentation_evidence import CORROBORATED, documentary_evidence
 
 # ---------------------------------------------------------------------------
@@ -88,7 +89,7 @@ def _walk_evidence(api_id: str, endpoint_id: str):
     base = REPO_ROOT / "evidence" / api_id
     if not base.exists():
         return
-    for run in sorted(p for p in base.iterdir() if p.is_dir()):
+    for run in snapshot_runs(base):
         interactions = {i["id"]: i for i in _jsonl(run / "interactions.jsonl")}
         for observation in _jsonl(run / "observations.jsonl"):
             if observation.get("endpoint_id") != endpoint_id:
@@ -299,7 +300,7 @@ def test_no_recorded_page_with_a_body_exists_anywhere_in_the_corpus():
     """
     pagination: list[dict[str, Any]] = []
     for api_dir in sorted(p for p in (REPO_ROOT / "evidence").iterdir() if p.is_dir()):
-        for run in sorted(p for p in api_dir.iterdir() if p.is_dir()):
+        for run in snapshot_runs(api_dir):
             interactions = {i["id"]: i for i in _jsonl(run / "interactions.jsonl")}
             for observation in _jsonl(run / "observations.jsonl"):
                 if observation.get("experiment") != "pagination":
@@ -725,7 +726,7 @@ def test_no_real_endpoint_shows_field_variation_that_is_not_data():
     # One pass over the whole evidence tree: endpoint -> interaction id -> body.
     bodies: dict[str, dict[str, Any]] = {}
     for api_dir in sorted(p for p in (REPO_ROOT / "evidence").iterdir() if p.is_dir()):
-        for run in sorted(p for p in api_dir.iterdir() if p.is_dir()):
+        for run in snapshot_runs(api_dir):
             interactions = {i["id"]: i for i in _jsonl(run / "interactions.jsonl")}
             for observation in _jsonl(run / "observations.jsonl"):
                 endpoint_id = observation.get("endpoint_id")

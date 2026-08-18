@@ -57,6 +57,7 @@ import pytest
 
 from lab.bench.inspect import inspect_body
 from tests.conftest import REPO_ROOT
+from tests.evidence_snapshot import snapshot_runs
 from tests.test_identifier_evidence import measure, records_at
 
 # ---------------------------------------------------------------------------
@@ -123,7 +124,7 @@ def _evidence() -> tuple[dict[str, dict[str, Call]], dict[str, int]]:
     slots: dict[str, int] = defaultdict(int)
 
     for api_dir in sorted(p for p in (REPO_ROOT / "evidence").iterdir() if p.is_dir()):
-        for run in sorted(p for p in api_dir.iterdir() if p.is_dir()):
+        for run in snapshot_runs(api_dir):
             interactions = {i["id"]: i for i in _jsonl(run / "interactions.jsonl")}
             for observation in _jsonl(run / "observations.jsonl"):
                 endpoint_id = observation.get("endpoint_id")
@@ -303,7 +304,7 @@ def test_all_recorded_evidence_is_production_and_uncached():
     """
     environments = set()
     for api_dir in sorted(p for p in (REPO_ROOT / "evidence").iterdir() if p.is_dir()):
-        for run in sorted(p for p in api_dir.iterdir() if p.is_dir()):
+        for run in snapshot_runs(api_dir):
             manifest = run / "manifest.json"
             if manifest.exists():
                 environments.add(json.loads(manifest.read_text("utf-8")).get("environment"))
