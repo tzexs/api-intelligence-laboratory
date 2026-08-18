@@ -329,6 +329,41 @@ class LoadResult:
         }
 
 
+def qualified_parts(table: str) -> tuple[str | None, str | None, str]:
+    """Split ``DB.SCHEMA.NAME`` / ``SCHEMA.NAME`` / ``NAME`` into its parts.
+
+    An unqualified name lands in whatever database and schema the session was
+    opened with, which the destination's own ``config`` already sets. So the
+    parts that are absent here are not missing -- they are being inherited.
+    """
+    pieces = table.split(".")
+    if len(pieces) == 3:
+        return pieces[0], pieces[1], pieces[2]
+    if len(pieces) == 2:
+        return None, pieces[0], pieces[1]
+    return None, None, pieces[0]
+
+
+def create_schema_sql(table: str) -> str | None:
+    """DDL for the schema the table lands in, when the name names one.
+
+    A load that creates the table but not the schema around it makes somebody go
+    and create it by hand, which is the manual step this whole path exists to
+    remove. ``IF NOT EXISTS`` for the same reason the table uses it: an existing
+    schema, with its grants and its other tables, must not be disturbed.
+
+    The database is deliberately NOT created. A schema is a container this load
+    legitimately owns; a database is a governance and billing unit an
+    administrator provisions, and creating one as a side effect of loading 5
+    rows would be reaching well past what was asked.
+    """
+    database, schema, _name = qualified_parts(table)
+    if schema is None:
+        return None
+    target = f"{database}.{schema}" if database else schema
+    return f"CREATE SCHEMA IF NOT EXISTS {target}"
+
+
 def create_table_sql(table: str) -> str:
     """DDL for the landing table. Created if absent, never redefined.
 
@@ -442,7 +477,10 @@ def load(
         for record in records
     ]
 
-    statements: list[str] = [create_table_sql(table)]
+    statements: list[str] = []
+    if (schema_ddl := create_schema_sql(table)) is not None:
+        statements.append(schema_ddl)
+    statements.append(create_table_sql(table))
     if mode == REPLACE:
         statements.append(f"TRUNCATE TABLE {table}")
 

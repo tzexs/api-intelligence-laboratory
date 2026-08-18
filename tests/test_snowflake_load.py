@@ -33,9 +33,11 @@ from lab.destinations.snowflake import (
     RECORD_COLUMN,
     REPLACE,
     UNSUPPORTED,
+    create_schema_sql,
     create_table_sql,
     insert_sql,
     load,
+    qualified_parts,
 )
 from lab.profiles import AuthProfile
 
@@ -198,7 +200,50 @@ def test_replace_truncates_first_so_rerunning_is_idempotent():
     order = [s.split()[0] for s in connection.executed]
     # The probe runs first, before any DDL: a load that cannot reach the
     # warehouse must not have truncated anything on the way to finding out.
-    assert order == ["SELECT", "CREATE", "TRUNCATE", "INSERT"]
+    # Then the schema, then the table, then the truncate, then the rows.
+    assert order == ["SELECT", "CREATE", "CREATE", "TRUNCATE", "INSERT"]
+
+
+@pytest.mark.parametrize(
+    ("table", "expected"),
+    [
+        ("DB.SCH.T", (("DB", "SCH", "T"), "CREATE SCHEMA IF NOT EXISTS DB.SCH")),
+        ("SCH.T", ((None, "SCH", "T"), "CREATE SCHEMA IF NOT EXISTS SCH")),
+        # Unqualified: the session's own database and schema are inherited from
+        # the destination config, so there is nothing here to create.
+        ("T", ((None, None, "T"), None)),
+    ],
+)
+def test_the_schema_is_created_when_the_table_name_names_one(table, expected):
+    parts, ddl = expected
+    assert qualified_parts(table) == parts
+    assert create_schema_sql(table) == ddl
+
+
+def test_a_load_creates_the_schema_before_the_table():
+    """The manual step this removes: a table cannot be created in a schema that
+    is not there, and making somebody go and create it by hand is exactly the
+    work the load exists to do."""
+    connection = FakeConnection()
+    load(destination(), profile(), RECORDS, table="DB.SCH.T",
+         resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
+
+    ddl = [s for s in connection.executed if s.startswith("CREATE")]
+    assert ddl[0] == "CREATE SCHEMA IF NOT EXISTS DB.SCH"
+    assert ddl[1].startswith("CREATE TABLE IF NOT EXISTS DB.SCH.T")
+
+
+def test_the_database_is_never_created():
+    """A schema is a container this load owns; a database is not.
+
+    Provisioning one as a side effect of loading a few rows would reach well past
+    what was asked, and a database is a governance and billing unit somebody
+    else administers.
+    """
+    connection = FakeConnection()
+    load(destination(), profile(), RECORDS, table="DB.SCH.T",
+         resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
+    assert not any("CREATE DATABASE" in s for s in connection.executed)
 
 
 def test_the_record_crosses_unchanged_and_no_schema_is_inferred():
