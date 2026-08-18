@@ -1178,13 +1178,25 @@ async function showDestinationForm(existing = null) {
       el('div', { class: 'actions' },
         el('button', { class: 'btn primary', onclick: () => saveDestination(existing) },
           existing ? 'Save destination' : 'Create Destination'),
+        // Testing needs something to test, and the test route addresses a
+        // destination by id -- so this saves first and then connects, which is
+        // also what somebody means when they press it. The lifecycle stays
+        // create -> configure -> test -> ready; this just puts the third step
+        // where you are when you finish the second.
+        d.type === 'snowflake'
+          ? el('button', {
+            class: 'btn',
+            onclick: () => saveDestination(existing, { thenTest: true }),
+          }, existing ? 'Save and test connection' : 'Create and test connection')
+          : null,
         el('button', { class: 'btn ghost', onclick: leaveDestinationForm }, 'Cancel')),
+      el('div', { id: 'destination-form-test' }),
       el('div', { id: 'destination-error' })));
   };
   render();
 }
 
-async function saveDestination(existing) {
+async function saveDestination(existing, { thenTest = false } = {}) {
   const d = S.destDraft;
   const config = {};
   if (d.type === 'snowflake') {
@@ -1212,6 +1224,15 @@ async function saveDestination(existing) {
         await post(`/api/projects/${S.projectId}/destinations`,
           { destination_id: saved.id });
       }
+    }
+    if (thenTest) {
+      // Stay on the form: a test that sends you to another screen makes you
+      // navigate back to fix whatever it just told you about.
+      if (S.projectId) S.project = await api(`/api/projects/${S.projectId}`);
+      toast(`Destination "${saved.name}" saved. Testing…`);
+      await testDestinationInto('#destination-form-test',
+        { ...saved, destination_id: saved.id });
+      return;
     }
     if (S.projectId) {
       S.project = await api(`/api/projects/${S.projectId}`);
@@ -1255,7 +1276,11 @@ async function showAddDestination() {
 
 /** Contact the destination, once, on an explicit click. */
 async function testDestination(d) {
-  const box = $('#destination-test');
+  return testDestinationInto('#destination-test', d);
+}
+
+async function testDestinationInto(selector, d) {
+  const box = $(selector);
   if (box) {
     box.replaceChildren(el('p', { class: 'muted' },
       `Testing ${d.name}…`));
