@@ -36,8 +36,11 @@ including the whole test suite -- runs without it.
 from __future__ import annotations
 
 import contextlib
+import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from lab.core.redaction import Redactor
@@ -53,6 +56,36 @@ OK = "ok"
 FAILED = "failed"
 BLOCKED = "blocked"
 UNSUPPORTED = "unsupported"
+
+#: How a load treats what is already in the table.
+APPEND = "append"
+REPLACE = "replace"
+WRITE_MODES: frozenset[str] = frozenset({APPEND, REPLACE})
+
+#: The column the record itself lands in. ``VARIANT`` is Snowflake's own
+#: semi-structured type, and using it is the decision *not* to infer a schema:
+#: Phase 3.6 measured that inferring identity and type from a small sample is
+#: wrong often enough to matter, and a load that guesses column types would bake
+#: those errors into a table. The JSON goes in as it came back, and shaping it is
+#: a modelling step downstream with the whole dataset in view.
+RECORD_COLUMN = "RECORD"
+
+#: Provenance, so every row can be traced to the exact recorded interaction it
+#: came from. Underscored to keep them out of the way of the record's own keys.
+PROVENANCE_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("_SOURCE_API", "STRING"),
+    ("_SOURCE_ENDPOINT", "STRING"),
+    ("_RUN_ID", "STRING"),
+    ("_INTERACTION_ID", "STRING"),
+    ("_DATASET_PATH", "STRING"),
+    ("_LOADED_AT", "TIMESTAMP_NTZ"),
+)
+
+#: Refused rather than quoted. A table name reaches this module from a plan a
+#: person wrote, and it is interpolated into DDL -- there is no bind parameter
+#: for an identifier. Restricting it to the shape Snowflake accepts unquoted is
+#: what keeps that interpolation safe.
+IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*){0,2}$")
 
 
 @dataclass(frozen=True)
@@ -228,4 +261,200 @@ def test_connection(
         status=OK,
         detail=f"connected and {PROBE} returned",
         destination_id=destination.id, context=context, auth_profile_id=profile.id,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Loading
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LoadResult:
+    """What a load did. Never carries a credential, and never a record's values.
+
+    ``rows_loaded`` is the count the driver reported, not the count we sent, so
+    a partial write cannot be reported as a whole one.
+    """
+
+    status: str
+    detail: str
+    destination_id: str
+    table: str | None = None
+    rows_loaded: int = 0
+    rows_offered: int = 0
+    mode: str = APPEND
+    context: dict[str, str] = field(default_factory=dict)
+    auth_profile_id: str | None = None
+    statements: tuple[str, ...] = ()
+
+    @property
+    def loaded(self) -> bool:
+        return self.status == OK
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "loaded": self.loaded,
+            "detail": self.detail,
+            "destination_id": self.destination_id,
+            "auth_profile_id": self.auth_profile_id,
+            "table": self.table,
+            "rows_loaded": self.rows_loaded,
+            "rows_offered": self.rows_offered,
+            "mode": self.mode,
+            "context": dict(sorted(self.context.items())),
+            "statements": list(self.statements),
+        }
+
+
+def create_table_sql(table: str) -> str:
+    """DDL for the landing table. Created if absent, never redefined.
+
+    ``CREATE TABLE IF NOT EXISTS`` rather than ``CREATE OR REPLACE``: a table
+    somebody has already granted access to, or built a view on, must not be
+    dropped because a load ran.
+    """
+    columns = ",\n  ".join(
+        [f"{RECORD_COLUMN} VARIANT"] + [f"{name} {type_}" for name, type_ in PROVENANCE_COLUMNS]
+    )
+    return f"CREATE TABLE IF NOT EXISTS {table} (\n  {columns}\n)"
+
+
+def insert_sql(table: str) -> str:
+    """One row per record, with the record parsed into a VARIANT.
+
+    ``INSERT ... SELECT PARSE_JSON(...)`` rather than a plain ``VALUES``: a
+    VARIANT cannot be bound directly, so the JSON crosses as text and Snowflake
+    parses it server-side. The record is still bound, never interpolated.
+    """
+    names = ", ".join([RECORD_COLUMN] + [name for name, _ in PROVENANCE_COLUMNS])
+    placeholders = ", ".join(["PARSE_JSON(%s)"] + ["%s"] * len(PROVENANCE_COLUMNS))
+    return f"INSERT INTO {table} ({names}) SELECT {placeholders}"
+
+
+def load(
+    destination: Destination,
+    profile: AuthProfile | None,
+    records: list[Any],
+    *,
+    table: str,
+    mode: str = APPEND,
+    source_api: str | None = None,
+    source_endpoint: str | None = None,
+    run_id: str | None = None,
+    interaction_id: str | None = None,
+    dataset_path: str | None = None,
+    resolve_secret: Callable[[str], str | None] | None = None,
+    connect: Callable[..., Any] | None = None,
+) -> LoadResult:
+    """Write ``records`` into ``table`` as VARIANT rows, once.
+
+    Deliberately not a pipeline. There is no schedule, no watermark, no state
+    between runs, no retry and no deduplication -- Phases 3.4 to 3.7 measured
+    that the evidence needed to do those *correctly* is not yet available, and
+    an incremental load built on a guessed record identity silently loses or
+    duplicates rows. This is a load you ask for, that either happens or does not.
+
+    ``mode=replace`` truncates first, so re-running is idempotent in the only
+    sense this function can honestly offer: the table ends up holding exactly
+    what this load put there.
+    """
+    context = {k: v for k, v in sorted(destination.config.items())}
+
+    def blocked(detail: str, profile_id: str | None = None) -> LoadResult:
+        return LoadResult(status=BLOCKED, detail=detail, destination_id=destination.id,
+                          table=table, mode=mode, rows_offered=len(records),
+                          context=context, auth_profile_id=profile_id)
+
+    if mode not in WRITE_MODES:
+        return blocked(f"unknown write mode {mode!r}; known: {sorted(WRITE_MODES)}")
+    if not IDENTIFIER.match(table or ""):
+        return blocked(
+            f"{table!r} is not a plain Snowflake identifier. Use NAME, SCHEMA.NAME "
+            f"or DATABASE.SCHEMA.NAME, letters, digits and underscores only"
+        )
+
+    # The same guard chain the connection test uses, and for the same reasons.
+    probe = test_connection(destination, profile,
+                            resolve_secret=resolve_secret, connect=connect)
+    if probe.status != OK:
+        return LoadResult(
+            status=probe.status,
+            detail=(f"the destination did not answer, so nothing was written: "
+                    f"{probe.detail}"),
+            destination_id=destination.id, table=table, mode=mode,
+            rows_offered=len(records), context=context,
+            auth_profile_id=probe.auth_profile_id,
+        )
+
+    if not records:
+        return LoadResult(
+            status=OK,
+            detail="no records to load. The table was left exactly as it was",
+            destination_id=destination.id, table=table, mode=mode,
+            context=context, auth_profile_id=probe.auth_profile_id,
+        )
+
+    # Resolved a second time rather than carried out of the probe: a credential
+    # that has been in a local variable across a network round trip is a
+    # credential with a longer life than it needs.
+    resolver = resolve_secret
+    if resolver is None:  # pragma: no cover - exercised via injection in tests
+        from lab.runtime.secrets import default_resolver
+
+        resolver = default_resolver().resolve
+
+    redactor = Redactor()
+    password = resolver(profile.secret_ref) if profile and profile.secret_ref else None
+    if not password:
+        return blocked("the credential could not be resolved a second time; nothing "
+                       "was written", profile.id if profile else None)
+    redactor.register(password)
+
+    loaded_at = datetime.now(UTC).replace(tzinfo=None)
+    rows = [
+        (
+            json.dumps(record, ensure_ascii=False, default=str),
+            source_api, source_endpoint, run_id, interaction_id, dataset_path, loaded_at,
+        )
+        for record in records
+    ]
+
+    statements: list[str] = [create_table_sql(table)]
+    if mode == REPLACE:
+        statements.append(f"TRUNCATE TABLE {table}")
+
+    opener = connect or _default_connect
+    connection = opener(**{**destination.config, "password": password})
+    written = 0
+    try:
+        cursor = connection.cursor()
+        try:
+            for statement in statements:
+                cursor.execute(statement)
+            cursor.executemany(insert_sql(table), rows)
+            written = cursor.rowcount if cursor.rowcount is not None else 0
+        finally:
+            cursor.close()
+    except Exception as exc:
+        return LoadResult(
+            status=FAILED,
+            detail=redactor.text(f"{type(exc).__name__}: {exc}"),
+            destination_id=destination.id, table=table, mode=mode,
+            rows_loaded=written, rows_offered=len(records), context=context,
+            auth_profile_id=probe.auth_profile_id,
+            statements=tuple(statements + [insert_sql(table)]),
+        )
+    finally:
+        with contextlib.suppress(Exception):
+            connection.close()
+
+    return LoadResult(
+        status=OK,
+        detail=(f"{written} row(s) written to {table} in {mode} mode"),
+        destination_id=destination.id, table=table, mode=mode,
+        rows_loaded=written, rows_offered=len(records), context=context,
+        auth_profile_id=probe.auth_profile_id,
+        statements=tuple(statements + [insert_sql(table)]),
     )

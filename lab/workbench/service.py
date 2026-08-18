@@ -42,6 +42,7 @@ from lab.bench.runner import EvaluationCorpusGuard, RunOutcome, run_endpoints
 from lab.bench.security import AuthCandidate, Match, best_match
 from lab.bench.serialize import dump_endpoint
 from lab.bench.state import api_surface, endpoint_state, read_history
+from lab.core.paths import records_at
 from lab.core.redaction import (
     CREDENTIAL_HEADER_NAMES,
     REDACTED,
@@ -1870,6 +1871,7 @@ class Workbench:
             "saved_request_id": plan.saved_request_id,
             "destination_id": plan.destination_id,
             "dataset_path": plan.dataset_path,
+            "destination_table": plan.destination_table,
             "notes": plan.notes,
             "source": source,
             "destination": destination,
@@ -1942,11 +1944,128 @@ class Workbench:
             "saved_request_id": saved_request_id,
             "destination_id": config.get("destination_id") or None,
             "dataset_path": config.get("dataset_path") or None,
+            "destination_table": config.get("destination_table") or None,
             "notes": config.get("notes") or None,
         }
         if created_at is not None:
             fields["created_at"] = created_at
         return IngestionPlan(**fields)
+
+    def run_plan(
+        self, project_id: str, plan_id: str, *, mode: str = snowflake_mod.APPEND
+    ) -> dict[str, Any]:
+        """Execute a plan's source and load the result into its destination.
+
+        The whole pipeline, in the only shape the evidence so far supports: one
+        request, one extraction, one write, on an explicit request. Every step
+        reuses what already exists -- the source goes through ``execute``, which
+        means budget, host allowlist, redactor and recorder exactly as any other
+        run; the extraction is ``lab.core.paths``; the write is
+        ``lab.destinations.snowflake.load``.
+
+        What it deliberately is not: incremental, scheduled, retried or
+        deduplicated. Phases 3.4-3.7 measured that the evidence needed to do
+        those correctly is not available yet, and a load that guesses record
+        identity silently duplicates or drops rows.
+        """
+        project = self.project(project_id)
+        try:
+            plan = projects_mod.load_plan(self.root, project_id, plan_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+        # Everything the plan needs before anything leaves the machine. Refused
+        # up front rather than after a request has been spent.
+        if not plan.destination_id:
+            raise WorkbenchError(
+                f"plan {plan.id!r} has no destination selected, so there is nowhere "
+                f"to load into"
+            )
+        if not project.has_destination(plan.destination_id):
+            raise WorkbenchError(
+                f"{plan.destination_id!r} is not a destination of project {project_id!r}"
+            )
+        if not plan.dataset_path:
+            raise WorkbenchError(
+                f"plan {plan.id!r} has no dataset path confirmed. Which records to "
+                f"move is your decision, and the laboratory will not guess it"
+            )
+        if not plan.destination_table:
+            raise WorkbenchError(
+                f"plan {plan.id!r} names no destination table"
+            )
+
+        destination = self._destination_model(plan.destination_id)
+        profile = None
+        if destination.auth_profile_id:
+            try:
+                profile = profiles_mod.load_profile(self.root, destination.auth_profile_id)
+            except ProfileError:
+                profile = None
+
+        request = projects_mod.load_request(self.root, project_id, plan.saved_request_id)
+        run = self.execute(request.api_id, request.endpoint_id, RunRequest(
+            parameters=dict(request.parameters),
+            headers=dict(request.headers),
+            accept=request.accept,
+            start=request.date_window.start,
+            end=request.date_window.end,
+            # Only the experiment that fetches the body. A plan is a load, not an
+            # investigation, and spending the budget on probes nobody asked for
+            # would make running one more expensive than it is.
+            experiments=["basic"],
+            target=request.target_id,
+            project=project_id,
+            saved_request=request.id,
+            auth_profile=request.auth_profile_id,
+        ))
+
+        # Read back from interactions.jsonl rather than from the run payload:
+        # that payload is a *display* projection, which carries a formatted
+        # preview string instead of the parsed body. The recorded interaction is
+        # the source of truth for what came back -- the same bytes the evidence
+        # tree holds, already through the redactor.
+        run_dir = self.root / evidence_mod.EVIDENCE_DIRNAME / run["api_id"] / run["run_id"]
+        usable = [
+            i for i in evidence_mod.read_interactions(run_dir)
+            if (i.get("response") or {}).get("json_body") is not None
+        ]
+        if not usable:
+            return {
+                "plan_id": plan.id, "run_id": run["run_id"], "api_id": run["api_id"],
+                "load": {
+                    "status": snowflake_mod.BLOCKED,
+                    "loaded": False,
+                    "detail": (
+                        "the source returned no JSON body, so there was nothing to "
+                        "extract. Nothing was written"
+                    ),
+                    "rows_offered": 0, "rows_loaded": 0,
+                    "table": plan.destination_table, "mode": mode,
+                },
+                "evidence_path": run["evidence_path"],
+            }
+
+        interaction = usable[0]
+        records = records_at(interaction["response"]["json_body"], plan.dataset_path)
+
+        result = snowflake_mod.load(
+            destination, profile, records,
+            table=plan.destination_table,
+            mode=mode,
+            source_api=request.api_id,
+            source_endpoint=request.endpoint_id,
+            run_id=run["run_id"],
+            interaction_id=interaction.get("id"),
+            dataset_path=plan.dataset_path,
+        )
+        return {
+            "plan_id": plan.id,
+            "run_id": run["run_id"],
+            "api_id": run["api_id"],
+            "load": result.to_json(),
+            "evidence_path": run["evidence_path"],
+        }
 
     def add_project_destination(self, project_id: str, destination_id: str) -> dict[str, Any]:
         self.project(project_id)

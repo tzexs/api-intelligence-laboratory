@@ -482,9 +482,14 @@ def test_a_plan_persists_two_references_and_duplicates_neither(
     assert raw["destination_id"] == warehouse["id"]
     assert raw["saved_request_id"] == request_id
     # Acceptance 15: not one byte of either configuration is copied in.
+    #
+    # `destination_table` is on this list and is not an exception to it. The
+    # destination is the warehouse -- account, user, credential; the table is
+    # where *this plan* puts its rows, and two plans filling two tables in one
+    # warehouse would collide if it lived on the destination instead.
     assert set(raw) == {"id", "name", "description", "saved_request_id",
-                        "destination_id", "dataset_path", "notes",
-                        "created_at", "updated_at"}
+                        "destination_id", "dataset_path", "destination_table",
+                        "notes", "created_at", "updated_at"}
     for leaked in ("account", "user", "warehouse", "config", "auth_profile_id",
                    "api_id", "endpoint_id", "secret_ref", "password"):
         assert leaked not in raw

@@ -808,7 +808,7 @@ function showProjectOverview() {
     nodes.push(el('table', { class: 'rows' },
       el('thead', {}, el('tr', {},
         el('th', {}, 'name'), el('th', {}, 'source'), el('th', {}, 'destination'),
-        el('th', {}, 'dataset'), el('th', {}, ''))),
+        el('th', {}, 'dataset'), el('th', {}, 'table'), el('th', {}, ''))),
       el('tbody', {}, plans.map((pl) => el('tr', {},
         el('td', {},
           el('button', {
@@ -828,15 +828,23 @@ function showProjectOverview() {
             : el('span', { class: 'unknown-val' }, pl.destination.detail)),
         el('td', { class: 'mono' },
           pl.dataset_path || el('span', { class: 'unknown-val' }, 'not confirmed')),
-        el('td', {}, el('button', {
-          class: 'btn ghost',
-          onclick: async () => {
-            if (!confirm(`Delete ingestion plan "${pl.name}"?`)) return;
-            S.project = await api(`/api/projects/${S.projectId}/plans/${pl.id}`,
-              { method: 'DELETE' });
-            showProjectOverview();
-          },
-        }, 'delete')))))));
+        el('td', { class: 'mono' },
+          pl.destination_table || el('span', { class: 'unknown-val' }, 'not set')),
+        el('td', {},
+          el('button', {
+            class: 'btn ghost',
+            onclick: () => runPlan(pl),
+          }, 'run'),
+          el('button', {
+            class: 'btn ghost',
+            onclick: async () => {
+              if (!confirm(`Delete ingestion plan "${pl.name}"?`)) return;
+              S.project = await api(`/api/projects/${S.projectId}/plans/${pl.id}`,
+                { method: 'DELETE' });
+              showProjectOverview();
+            },
+          }, 'delete')))))));
+  nodes.push(el('div', { id: 'plan-run' }));
   }
   for (const err of p.plan_errors || []) {
     nodes.push(el('div', { class: 'banner warn' },
@@ -1286,12 +1294,14 @@ function showPlanForm(existing = null) {
       saved_request_id: existing.saved_request_id || '',
       destination_id: existing.destination_id || '',
       dataset_path: existing.dataset_path || '',
+      destination_table: existing.destination_table || '',
     }
     : {
       name: '',
       saved_request_id: (p.saved_requests[0] || {}).id || '',
       destination_id: '',
       dataset_path: '',
+      destination_table: '',
     };
 
   const d = S.planDraft;
@@ -1343,6 +1353,17 @@ function showPlanForm(existing = null) {
         'Which records to move, in $.a[].b notation. Your decision: the '
         + 'laboratory nominates candidates with caveats and does not choose one. '
         + 'Leave blank until you have confirmed it.')),
+    el('label', { for: 'pl-table' }, 'Destination table'),
+    el('div', {},
+      el('input', {
+        type: 'text', id: 'pl-table', value: d.destination_table,
+        placeholder: 'RAW.PUBLIC.CHARGE_POINTS',
+        oninput: (e) => { d.destination_table = e.target.value; },
+      }),
+      el('div', { class: 'field-note' },
+        'NAME, SCHEMA.NAME or DATABASE.SCHEMA.NAME. Created if it does not '
+        + 'exist, with the record in a VARIANT column plus provenance — no '
+        + 'schema is inferred from your data.')),
   );
 
   ws.replaceChildren(el('div', { class: 'workspace' },
@@ -1361,6 +1382,41 @@ function showPlanForm(existing = null) {
     el('div', { id: 'plan-error' })));
 }
 
+/** Run a plan: one request to the source, one write to the destination.
+ *
+ * Confirmed first, because it is the one action in the workbench that both
+ * spends request budget against a provider AND writes to somebody's warehouse.
+ */
+async function runPlan(pl) {
+  const mode = confirm(
+    `Run "${pl.name}"?\n\n`
+    + `This sends a real request to ${pl.source.api_id || 'the source'} and writes `
+    + `the result into ${pl.destination_table || 'the destination table'}.\n\n`
+    + 'OK = replace (truncate the table first)\n'
+    + 'Cancel = append (add to what is there)')
+    ? 'replace' : 'append';
+
+  const box = $('#plan-run');
+  if (box) box.replaceChildren(el('p', { class: 'muted' }, `Running ${pl.name}…`));
+  try {
+    const r = await post(`/api/projects/${S.projectId}/plans/${pl.id}/run`, { mode });
+    const load = r.load;
+    if (box) {
+      box.replaceChildren(el('div', { class: `banner ${load.loaded ? 'ok' : 'warn'}` },
+        el('b', {}, `${pl.name}: ${load.status}`),
+        load.detail,
+        el('div', { class: 'field-note mono' },
+          `${load.rows_offered} record(s) extracted at ${pl.dataset_path} · `
+          + `${load.rows_loaded} written · mode ${load.mode} · run ${r.run_id}`)));
+    }
+  } catch (e) {
+    if (box) {
+      box.replaceChildren(el('div', { class: 'banner warn' },
+        el('b', {}, 'The plan did not run'), e.message));
+    }
+  }
+}
+
 async function savePlan(existing) {
   const d = S.planDraft;
   const body = {
@@ -1368,6 +1424,7 @@ async function savePlan(existing) {
     saved_request_id: d.saved_request_id,
     destination_id: d.destination_id || null,
     dataset_path: d.dataset_path || null,
+    destination_table: d.destination_table || null,
   };
   try {
     if (existing) {

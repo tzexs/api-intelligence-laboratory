@@ -142,6 +142,18 @@ class ProjectDestinationPayload(BaseModel):
     destination_id: str
 
 
+class RunPlanPayload(BaseModel):
+    """How a load should treat what is already in the table.
+
+    ``append`` adds; ``replace`` truncates first, so re-running leaves the table
+    holding exactly what this load put there. Nothing else is offered: an
+    incremental mode would need a record identity the laboratory has measured it
+    cannot yet establish.
+    """
+
+    mode: str = "append"
+
+
 class PlanPayload(BaseModel):
     """An ingestion plan as the browser posts it: two references and a decision.
 
@@ -153,6 +165,7 @@ class PlanPayload(BaseModel):
     saved_request_id: str
     destination_id: str | None = None
     dataset_path: str | None = None
+    destination_table: str | None = None
     description: str | None = None
     notes: str | None = None
 
@@ -470,6 +483,19 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.delete("/api/projects/{project_id}/plans/{plan_id}")
     def delete_plan(project_id: str, plan_id: str) -> dict[str, Any]:
         return workbench.delete_plan(project_id, plan_id)
+
+    @app.post("/api/projects/{project_id}/plans/{plan_id}/run")
+    def run_plan(
+        project_id: str, plan_id: str, payload: RunPlanPayload | None = None
+    ) -> dict[str, Any]:
+        """Execute the plan's source and load the result into its destination.
+
+        A POST because it spends request budget against a provider AND writes to
+        a warehouse. Nothing runs a plan as a side effect of creating or editing
+        one -- the same rule the rest of the workbench follows.
+        """
+        return workbench.run_plan(
+            project_id, plan_id, mode=(payload.mode if payload else "append"))
 
     @app.get("/api/projects/{project_id}/runs")
     def project_runs(project_id: str, limit: int = 50) -> dict[str, Any]:

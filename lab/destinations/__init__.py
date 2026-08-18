@@ -75,21 +75,37 @@ __all__ += [
 ]
 
 from lab.destinations.snowflake import (  # noqa: E402
+    APPEND,
     BLOCKED,
     FAILED,
     OK,
     PROBE,
+    RECORD_COLUMN,
+    REPLACE,
     UNSUPPORTED,
+    WRITE_MODES,
+    LoadResult,
     SnowflakeTestResult,
+    create_table_sql,
+    insert_sql,
+    load,
     test_connection,
 )
 
 __all__ += [
+    "APPEND",
     "BLOCKED",
     "FAILED",
     "OK",
     "PROBE",
+    "RECORD_COLUMN",
+    "REPLACE",
     "UNSUPPORTED",
+    "WRITE_MODES",
+    "LoadResult",
     "SnowflakeTestResult",
+    "create_table_sql",
+    "insert_sql",
+    "load",
     "test_connection",
 ]

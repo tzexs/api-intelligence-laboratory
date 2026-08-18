@@ -338,6 +338,13 @@ class IngestionPlan(BaseModel):
     #: A person's decision, not a derived one. See the class docstring.
     dataset_path: str | None = None
 
+    #: Where the records land in the destination. A property of *this plan*, not
+    #: of the warehouse: two plans writing to one Snowflake account write to two
+    #: different tables, so putting it on the destination would force them to
+    #: collide. Still not destination *configuration* -- no account, no
+    #: credential, just the name of the thing this plan fills.
+    destination_table: str | None = None
+
     notes: str | None = None
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
