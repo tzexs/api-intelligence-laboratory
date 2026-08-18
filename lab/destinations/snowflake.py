@@ -377,16 +377,34 @@ def create_table_sql(table: str) -> str:
     return f"CREATE TABLE IF NOT EXISTS {table} (\n  {columns}\n)"
 
 
-def insert_sql(table: str) -> str:
-    """One row per record, with the record parsed into a VARIANT.
+#: Rows per INSERT. Bounded because the statement carries one placeholder tuple
+#: per row and a single unbounded statement is a way to discover a server limit
+#: in production rather than here.
+INSERT_CHUNK = 500
 
-    ``INSERT ... SELECT PARSE_JSON(...)`` rather than a plain ``VALUES``: a
-    VARIANT cannot be bound directly, so the JSON crosses as text and Snowflake
-    parses it server-side. The record is still bound, never interpolated.
+
+def insert_sql(table: str, rows: int = 1) -> str:
+    """One statement for ``rows`` records, each parsed into a VARIANT.
+
+    ``INSERT ... SELECT ... FROM VALUES`` rather than a plain ``INSERT VALUES``:
+    a VARIANT cannot be bound directly, so the JSON crosses as text and
+    ``PARSE_JSON`` turns it into one server-side. The record is bound, never
+    interpolated.
+
+    The rows are in the statement rather than in ``executemany`` because the
+    driver only rewrites plain ``INSERT ... VALUES`` into a multi-row form, and
+    raises ``252001: Failed to rewrite multi-row insert`` on this shape. Binding
+    them into one ``VALUES`` list does the same job in one round trip and keeps
+    the parse server-side.
     """
     names = ", ".join([RECORD_COLUMN] + [name for name, _ in PROVENANCE_COLUMNS])
-    placeholders = ", ".join(["PARSE_JSON(%s)"] + ["%s"] * len(PROVENANCE_COLUMNS))
-    return f"INSERT INTO {table} ({names}) SELECT {placeholders}"
+    width = 1 + len(PROVENANCE_COLUMNS)
+    selected = ", ".join(
+        ["PARSE_JSON(column1)"] + [f"column{n}" for n in range(2, width + 1)]
+    )
+    tuple_placeholder = "(" + ", ".join(["%s"] * width) + ")"
+    values = ", ".join([tuple_placeholder] * max(rows, 1))
+    return f"INSERT INTO {table} ({names}) SELECT {selected} FROM VALUES {values}"
 
 
 def load(
@@ -510,8 +528,11 @@ def load(
                     )
             for statement in statements:
                 cursor.execute(statement)
-            cursor.executemany(insert_sql(table), rows)
-            written = cursor.rowcount if cursor.rowcount is not None else 0
+            for start in range(0, len(rows), INSERT_CHUNK):
+                batch = rows[start:start + INSERT_CHUNK]
+                flat = [value for row in batch for value in row]
+                cursor.execute(insert_sql(table, len(batch)), flat)
+                written += cursor.rowcount if cursor.rowcount is not None else 0
         finally:
             cursor.close()
     except Exception as exc:

@@ -63,18 +63,20 @@ class FakeCursor:
     def __init__(self, owner: FakeConnection) -> None:
         self.owner, self.closed, self.rowcount = owner, False, None
 
-    def execute(self, sql: str) -> None:
+    def execute(self, sql: str, params: list | None = None) -> None:
         self.owner.executed.append(sql)
+        if sql.startswith("INSERT"):
+            if self.owner.fail_on and self.owner.fail_on in sql:
+                raise RuntimeError(f"insert refused: password {PASSWORD} rejected")
+            width = 7
+            flat = params or []
+            rows = [tuple(flat[i:i + width]) for i in range(0, len(flat), width)]
+            self.owner.rows.extend(rows)
+            self.rowcount = len(rows)
+            return
         if self.owner.fail_on and self.owner.fail_on in sql:
             raise RuntimeError(f"SQL compilation error near {self.owner.fail_on}")
         self.rowcount = 1
-
-    def executemany(self, sql: str, rows: list[tuple]) -> None:
-        self.owner.executed.append(sql)
-        self.owner.rows.extend(rows)
-        if self.owner.fail_on and self.owner.fail_on in sql:
-            raise RuntimeError(f"insert refused: password {PASSWORD} rejected")
-        self.rowcount = len(rows)
 
     def fetchone(self):
         return (1,)
@@ -159,8 +161,30 @@ def test_the_table_holds_the_record_verbatim_plus_provenance():
 def test_the_record_is_bound_and_parsed_server_side_never_interpolated():
     sql = insert_sql(TABLE)
     assert sql.startswith(f"INSERT INTO {TABLE} (")
-    assert "PARSE_JSON(%s)" in sql
+    # PARSE_JSON reads a bound VALUES column, so the JSON crosses as text and
+    # becomes a VARIANT server-side without ever being interpolated.
+    assert "PARSE_JSON(column1)" in sql
+    assert "FROM VALUES" in sql
     assert sql.count("%s") == 7  # the record plus six provenance columns
+
+
+def test_many_records_travel_in_one_bound_statement():
+    """The driver cannot rewrite this shape into a multi-row insert.
+
+    ``executemany`` only handles plain ``INSERT ... VALUES`` and raises
+    ``252001: Failed to rewrite multi-row insert`` on an ``INSERT ... SELECT``.
+    Binding the rows into one VALUES list does the same job in one round trip.
+    """
+    sql = insert_sql(TABLE, 3)
+    assert sql.count("%s") == 21
+    assert sql.count("PARSE_JSON") == 1  # one projection, many rows
+
+    connection = FakeConnection()
+    load(destination(), profile(), RECORDS, table=TABLE,
+         resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
+    inserts = [s for s in connection.executed if s.startswith("INSERT")]
+    assert len(inserts) == 1
+    assert inserts[0].count("%s") == 14  # two records, seven columns each
 
 
 # ---------------------------------------------------------------------------
@@ -375,13 +399,13 @@ class SchemaRefusingConnection(FakeConnection):
         owner = self
 
         class Cursor(FakeCursor):
-            def execute(self, sql: str) -> None:
+            def execute(self, sql: str, params: list | None = None) -> None:
                 if sql.startswith("CREATE SCHEMA"):
                     owner.executed.append(sql)
                     raise RuntimeError(
                         "003041 (42710): Schema 'TEST' already exists, but current "
                         "role has no privileges on it")
-                super().execute(sql)
+                super().execute(sql, params)
 
         return Cursor(self)
 
