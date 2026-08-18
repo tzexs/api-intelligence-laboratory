@@ -1864,6 +1864,27 @@ class Workbench:
                     ),
                 }
 
+        # What a person still has to link before running is worth answering here
+        # rather than after they press the button: the interface can then say
+        # what is missing instead of refusing an action that looked available.
+        missing: list[str] = []
+        if source.get("state") != "ok":
+            missing.append("a source that resolves")
+        if plan.destination_id is None:
+            missing.append("a destination")
+        elif destination.get("state") != "ok":
+            missing.append("a destination that resolves")
+        if not plan.dataset_path:
+            missing.append("a confirmed dataset path")
+        if not plan.destination_table:
+            missing.append("a destination table")
+        # Whether the credential actually resolves is deliberately NOT checked
+        # here. It is a property of this machine rather than of the plan -- and
+        # answering it would mean reading the secret provider on every project
+        # view, which is the one thing the profile view is careful never to do.
+        # A plan with everything linked is ready; a run with no credential
+        # reports `blocked` and sends nothing.
+
         return {
             "id": plan.id,
             "name": plan.name,
@@ -1875,6 +1896,8 @@ class Workbench:
             "notes": plan.notes,
             "source": source,
             "destination": destination,
+            "missing": missing,
+            "ready_to_run": not missing,
             "created_at": plan.created_at.isoformat(),
             "updated_at": plan.updated_at.isoformat(),
         }

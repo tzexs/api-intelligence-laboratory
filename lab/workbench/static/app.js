@@ -831,10 +831,16 @@ function showProjectOverview() {
         el('td', { class: 'mono' },
           pl.destination_table || el('span', { class: 'unknown-val' }, 'not set')),
         el('td', {},
-          el('button', {
-            class: 'btn ghost',
-            onclick: () => runPlan(pl),
-          }, 'run'),
+          // A run button appears when everything it needs is linked. When it is
+          // not, the row says what is missing instead of offering an action
+          // that would only answer with a refusal.
+          pl.ready_to_run
+            ? el('button', {
+              class: 'btn primary',
+              onclick: () => runPlan(pl),
+            }, 'Run')
+            : el('div', { class: 'field-note unknown-val' },
+              'needs ', pl.missing.join(', ')),
           el('button', {
             class: 'btn ghost',
             onclick: async () => {

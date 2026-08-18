@@ -628,3 +628,77 @@ def test_a_plan_has_nowhere_to_put_destination_configuration():
         with pytest.raises(ValueError, match=field):
             IngestionPlan(**{"id": "x", "name": "x", "saved_request_id": "r",
                              field: "value"})
+
+
+# ---------------------------------------------------------------------------
+# Readiness: a run button that only appears when it would work
+# ---------------------------------------------------------------------------
+
+
+def test_a_plan_reports_what_it_still_needs_before_it_can_run(client: TestClient):
+    """Answered on the plan, not after the button is pressed.
+
+    An action offered and then refused teaches nothing. Each gap is named as it
+    is closed, so the interface can say what is left instead.
+    """
+    project_id = make_project(client)
+    request_id = make_saved_request(client, project_id)
+
+    plan = client.post(f"/api/projects/{project_id}/plans", json={
+        "name": "Bare", "saved_request_id": request_id}).json()
+    assert plan["ready_to_run"] is False
+    assert plan["missing"] == ["a destination", "a confirmed dataset path",
+                               "a destination table"]
+
+    make_destination_profile(client)
+    warehouse = make_destination(client, project_id, auth_profile_id="warehouse-login")
+
+    def update(**fields):
+        return client.put(f"/api/projects/{project_id}/plans/{plan['id']}", json={
+            "name": "Bare", "saved_request_id": request_id, **fields}).json()
+
+    # Each field closes exactly one gap.
+    assert update(destination_id=warehouse["id"])["missing"] == [
+        "a confirmed dataset path", "a destination table"]
+    assert update(destination_id=warehouse["id"], dataset_path="$.data")["missing"] == [
+        "a destination table"]
+
+    complete = update(destination_id=warehouse["id"], dataset_path="$.data",
+                      destination_table="RAW.PUBLIC.THINGS")
+    assert complete["missing"] == []
+    assert complete["ready_to_run"] is True
+
+    # Readiness is about what is LINKED. Whether the credential resolves is a
+    # property of the machine, and answering it here would mean reading the
+    # secret provider on every project view -- which the profile view is careful
+    # never to do. A run with no credential reports `blocked` and sends nothing.
+
+
+def test_a_missing_destination_is_reported_as_a_gap_not_a_crash(client: TestClient):
+    """A reference that stopped resolving makes the plan unready, and says so."""
+    project_id = make_project(client)
+    request_id = make_saved_request(client, project_id)
+    make_destination_profile(client)
+    warehouse = make_destination(client, project_id, auth_profile_id="warehouse-login")
+    client.post(f"/api/projects/{project_id}/plans", json={
+        "name": "Nightly", "saved_request_id": request_id,
+        "destination_id": warehouse["id"], "dataset_path": "$.data",
+        "destination_table": "RAW.PUBLIC.THINGS"})
+
+    client.delete(f"/api/destinations/{warehouse['id']}")
+    plan = client.get(f"/api/projects/{project_id}").json()["plans"][0]
+
+    assert plan["ready_to_run"] is False
+    assert "a destination that resolves" in plan["missing"]
+
+
+def test_running_a_plan_that_is_not_ready_is_refused_with_the_reason(client: TestClient):
+    """The server refuses too. The button is a courtesy, not the guard."""
+    project_id = make_project(client)
+    request_id = make_saved_request(client, project_id)
+    plan = client.post(f"/api/projects/{project_id}/plans", json={
+        "name": "Bare", "saved_request_id": request_id}).json()
+
+    response = client.post(f"/api/projects/{project_id}/plans/{plan['id']}/run")
+    assert response.status_code == 400
+    assert "no destination selected" in response.json()["error"]
