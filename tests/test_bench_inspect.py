@@ -184,3 +184,28 @@ def test_a_204_is_an_answer_and_an_empty_200_is_not():
 
     empty_ok = inspect_interaction(interaction_with(status=200, body=b""))
     assert any("promised content and sent none" in note for note in empty_ok.notes)
+
+
+def test_valid_json_dropped_for_size_is_not_reported_as_non_json():
+    """"We chose not to store it" is not "we could not understand it"."""
+    from lab.bench.inspect import ParseState, inspect_interaction
+    from tests.test_bench_inspect_helpers import interaction_with
+
+    big = b'[' + b','.join(b'{"id":%d}' % i for i in range(200_000)) + b']'
+    structure = inspect_interaction(interaction_with(status=200, body=big))
+
+    assert structure.parse_state == ParseState.OVERSIZED
+    assert structure.empty_verdict()["verdict"] == "not_inspected"
+    assert "laboratory limit" in " ".join(structure.notes)
+    # And it must not be confused with a provider that returned nothing.
+    assert structure.empty_verdict()["verdict"] != "provider_returned_no_records"
+
+
+def test_a_genuinely_non_json_body_still_reports_as_such():
+    from lab.bench.inspect import ParseState, inspect_interaction
+    from tests.test_bench_inspect_helpers import interaction_with
+
+    s = inspect_interaction(
+        interaction_with(status=403, body=b"API key required", content_type="text/plain"))
+    assert s.parse_state == ParseState.NOT_JSON
+    assert s.empty_verdict()["verdict"] == "not_applicable"

@@ -27,6 +27,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from lab.acquire.registry import AuthSpec
+
 #: The one sentinel for "no source told us". A string rather than ``None`` so it
 #: survives a YAML round-trip visibly, and so a reader scanning a definition
 #: sees the gaps rather than having to notice missing keys.
@@ -228,6 +230,255 @@ class Declared(BaseModel):
     response_shape: Interpreted = Field(default_factory=Interpreted)
 
 
+#: Cross-parameter rules the bench knows how to check. A closed set, because a
+#: free-form rule language would become a query engine, and because every
+#: member here was forced by a real HTTP 400 from a real provider rather than
+#: imagined in advance.
+CONSTRAINT_KINDS: frozenset[str] = frozenset(
+    {
+        # Sending more than one of these together is rejected. Open-Meteo:
+        # "Parameter 'forecast_days' is mutually exclusive with 'start_date'
+        # and 'end_date'".
+        "mutually_exclusive",
+        # Sending one without the other is rejected. Elexon: "The
+        # MeasurementDateTimeTo field must be set if the
+        # MeasurementDateTimeFrom field is set".
+        "required_together",
+        # Two dates whose span the provider caps. Elexon: "The date range
+        # between SnapshotAt and Until inclusive must not exceed 31 days".
+        "max_range_days",
+    }
+)
+
+
+#: A constraint may rest on something we *saw*, which ``declared`` may not.
+#:
+#: ``BASES`` deliberately excludes ``observed`` so that a runtime fact can never
+#: be written into the ``declared`` block — that separation is the point of the
+#: whole file. A constraint is the opposite case: the strongest reason to
+#: believe "these two parameters cannot be sent together" is a recorded 400
+#: saying so, and refusing to express that would push the best evidence into a
+#: free-text note where nothing can check it.
+CONSTRAINT_BASES: frozenset[str] = BASES | {"observed"}
+
+
+class Constraint(BaseModel):
+    """A rule relating two or more parameters to each other.
+
+    OpenAPI cannot express any of these, so every one of them is either an
+    operator's assertion or something a recorded 400 taught us. ``basis`` says
+    which, and ``evidence`` points at the run that established it -- so a
+    constraint can be re-checked against the response that produced it rather
+    than believed because it is written down.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: str
+    parameters: tuple[str, ...]
+    #: For ``max_range_days``, the cap. Unused by the other kinds.
+    value: Any = UNKNOWN
+    basis: str = "operator"
+    note: str | None = None
+    #: Path of the evidence run that demonstrated this, when one did.
+    evidence: str | None = None
+
+    @field_validator("kind")
+    @classmethod
+    def _known_kind(cls, v: str) -> str:
+        if v not in CONSTRAINT_KINDS:
+            raise ValueError(f"unknown constraint kind {v!r}; known: {sorted(CONSTRAINT_KINDS)}")
+        return v
+
+    @field_validator("basis")
+    @classmethod
+    def _known_basis(cls, v: str) -> str:
+        if v not in CONSTRAINT_BASES:
+            raise ValueError(f"unknown basis {v!r}; known: {sorted(CONSTRAINT_BASES)}")
+        return v
+
+
+# ---------------------------------------------------------------------------
+# What an endpoint requires in order to be called
+# ---------------------------------------------------------------------------
+
+
+#: Scheme types this model can represent. Wider than what the transport can
+#: *attach* on purpose: discovery and execution are different problems, and an
+#: OAuth2 requirement the runtime cannot satisfy is still a requirement. It must
+#: never be recorded as ``none``, which would say the endpoint is open.
+SCHEME_TYPES: frozenset[str] = frozenset(
+    {"apiKey", "http", "oauth2", "openIdConnect", "mutualTLS", "unknown"}
+)
+
+#: Whether this build can attach a credential for a scheme. Three values, never
+#: a boolean: "we cannot do this" and "we cannot tell what this is" send an
+#: operator to two different places.
+SUPPORT_SUPPORTED = "supported"
+SUPPORT_UNSUPPORTED = "unsupported"
+SUPPORT_AMBIGUOUS = "ambiguous"
+SUPPORT_LEVELS: frozenset[str] = frozenset(
+    {SUPPORT_SUPPORTED, SUPPORT_UNSUPPORTED, SUPPORT_AMBIGUOUS}
+)
+
+#: A security requirement may rest on something we *saw*, which ``declared`` may
+#: not -- the same exception, for the same reason, that ``CONSTRAINT_BASES``
+#: makes. A 401 carrying ``WWW-Authenticate: Bearer`` is the strongest evidence
+#: there is about what an endpoint wants, and refusing to express it would push
+#: the best source into a free-text note where nothing can check it.
+SECURITY_BASES: frozenset[str] = BASES | {"observed"}
+
+
+class SchemeRequirement(BaseModel):
+    """One security scheme an endpoint requires, as a source described it.
+
+    Fields are present when they *apply to the type* and carry ``unknown`` when
+    they apply and the source was silent; they are absent when the type gives
+    them no meaning. ``location`` on an ``oauth2`` scheme is not unknown, it is
+    not a question -- and rendering it as ``unknown`` would invent a gap.
+
+    ``id`` is the name the document gave the scheme. It is kept because losing
+    it makes two ``apiKey`` requirements indistinguishable, and because a
+    requirement naming a scheme the document never defines -- which happens in
+    this corpus -- is only reportable if the name survives.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    type: str = "unknown"
+    #: ``header`` / ``query`` / ``cookie`` for apiKey. ``None`` for other types.
+    location: str | None = None
+    #: The header, query or cookie name. ``None`` for non-apiKey types.
+    parameter: str | None = None
+    #: ``bearer`` / ``basic`` / … for ``http``. ``None`` otherwise.
+    http_scheme: str | None = None
+    bearer_format: str | None = None
+    #: Exactly the scopes the requirement named, in document order. Empty is
+    #: meaningful: OpenAPI writes ``{oauth2: []}`` for "this scheme, no scopes".
+    scopes: tuple[str, ...] = ()
+    flows: tuple[str, ...] = ()
+    openid_connect_url: str | None = None
+    support: str = SUPPORT_AMBIGUOUS
+    detail: str | None = None
+
+    @field_validator("support")
+    @classmethod
+    def _known_support(cls, v: str) -> str:
+        if v not in SUPPORT_LEVELS:
+            raise ValueError(f"unknown support {v!r}; known: {sorted(SUPPORT_LEVELS)}")
+        return v
+
+    def render(self) -> str:
+        """One line, for a terminal or a tooltip."""
+        bits = [self.type if self.type != "unknown" else f"{self.id} (undefined)"]
+        if self.location and self.parameter:
+            bits.append(f"{self.parameter} in {self.location}")
+        if self.http_scheme:
+            bits.append(self.http_scheme)
+        if self.scopes:
+            bits.append(" ".join(self.scopes))
+        return " · ".join(bits)
+
+
+class SecurityAlternative(BaseModel):
+    """Schemes that must ALL be presented together.
+
+    OpenAPI writes this as one object with several keys, and the corpus holds
+    real examples: one API requires ``DB-Client-ID`` *and* ``DB-Api-Key`` on the
+    same request. Flattening that into a list of schemes would turn "both" into
+    "either", which is the difference between a working request and a 401.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    schemes: tuple[SchemeRequirement, ...] = ()
+
+
+class SecurityRequirement(BaseModel):
+    """What one source says is needed to call this endpoint.
+
+    A *list* of these hangs off an endpoint, not a single one, so a requirement
+    read from a specification and a requirement learned from a 401 can sit side
+    by side. Neither overwrites the other; the interface shows the divergence.
+    That is the same shape as ``constraints``, and for the same reason.
+
+    Two emptinesses that must never be confused:
+
+    ``alternatives: ()``   the source said, explicitly, that nothing is required
+                           (OpenAPI's ``security: []``).
+    no requirement at all  nobody said anything. On the endpoint that is
+                           ``security: ()`` -- an empty list of records.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    #: Any ONE of these satisfies the endpoint. Empty means "explicitly none".
+    alternatives: tuple[SecurityAlternative, ...] = ()
+    basis: str = "spec"
+    note: str | None = None
+    #: JSON Pointer into the source document. For an inherited requirement this
+    #: addresses ``#/security``, which is how a reader tells a global
+    #: requirement from one the operation declared for itself.
+    pointer: str | None = None
+    #: Path of the evidence run that established this, when one did.
+    evidence: str | None = None
+
+    @field_validator("basis")
+    @classmethod
+    def _known_basis(cls, v: str) -> str:
+        if v not in SECURITY_BASES:
+            raise ValueError(f"unknown basis {v!r}; known: {sorted(SECURITY_BASES)}")
+        return v
+
+    @property
+    def requires_nothing(self) -> bool:
+        """The source positively said no credential is needed.
+
+        Only ever true for a requirement that exists. An endpoint with no
+        requirements at all is not "requires nothing" -- it is unknown.
+        """
+        return not self.alternatives
+
+    @property
+    def schemes(self) -> tuple[SchemeRequirement, ...]:
+        """Every scheme named, across every alternative. For display only.
+
+        Deliberately *not* how anything decides whether a request can be built:
+        that needs the OR/AND structure, and this flattening is exactly the loss
+        this model exists to repair.
+        """
+        return tuple(s for alt in self.alternatives for s in alt.schemes)
+
+
+class Dependency(BaseModel):
+    """A parameter whose legal values only exist in another endpoint's response.
+
+    Recorded, never resolved automatically. SMARD's series endpoints embed a
+    timestamp that appears only in the index endpoint's ``timestamps`` array;
+    guessing one produces a 404 that looks like a broken endpoint. Declaring the
+    dependency turns that into a stated blocker with an obvious next action, and
+    the engineer supplies the value.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    parameter: str
+    #: Endpoint id that produces legal values, when one is known.
+    source_endpoint: str | None = None
+    #: Where in that endpoint's response the values are, in ``$.a[].b`` notation.
+    source_path: str | None = None
+    basis: str = "operator"
+    note: str | None = None
+
+    @field_validator("basis")
+    @classmethod
+    def _known_basis(cls, v: str) -> str:
+        if v not in BASES:
+            raise ValueError(f"unknown basis {v!r}; known: {sorted(BASES)}")
+        return v
+
+
 class EndpointRuntime(BaseModel):
     """The engineer's half of the file: how to actually call this thing.
 
@@ -239,6 +490,15 @@ class EndpointRuntime(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     enabled: bool = True
+    #: Base URL for this operation when the specification's is wrong or absent.
+    #:
+    #: Open-Meteo forced this: its nine specifications declare no ``servers`` at
+    #: all, so every operation fell back to the API's ``base_url`` and six of
+    #: nine returned 404 because they are served from their own subdomains
+    #: (``marine-api.open-meteo.com`` and so on). The document is silent, the
+    #: corpus default is wrong, and only an operator can say so — which makes
+    #: this runtime configuration rather than anything documentary.
+    server: str | None = None
     #: Values to send. Path parameters that have no value here make the endpoint
     #: unresolvable, which is reported rather than guessed around.
     parameters: dict[str, Any] = Field(default_factory=dict)
@@ -265,9 +525,26 @@ class EndpointDefinition(BaseModel):
     body: RequestBody | Unknown = UNKNOWN
     responses: tuple[ResponseSpec, ...] = ()
     declared: Declared = Field(default_factory=Declared)
+    #: What this endpoint requires in order to be called, per source. Sits
+    #: beside ``declared`` rather than inside it because a requirement may rest
+    #: on an observation, and ``Declared`` structurally cannot: ``BASES``
+    #: excludes ``observed`` so a runtime fact can never be written back into
+    #: what a document claimed.
+    security: tuple[SecurityRequirement, ...] = ()
+    #: Cross-parameter rules. Never inferred from a schema -- each was either
+    #: asserted by an operator or forced by an observed rejection.
+    constraints: tuple[Constraint, ...] = ()
+    #: Parameters whose values come from another endpoint. Stated, not resolved.
+    dependencies: tuple[Dependency, ...] = ()
     runtime: EndpointRuntime = Field(default_factory=EndpointRuntime)
 
     # -- convenience -------------------------------------------------------
+
+    def dependency_for(self, name: str) -> Dependency | None:
+        for d in self.dependencies:
+            if d.parameter == name:
+                return d
+        return None
 
     @property
     def ref(self) -> str:
@@ -331,6 +608,63 @@ class BenchConfig(BaseModel):
     disabled: tuple[str, ...] = ()
     #: Per-experiment defaults, same shape as ``EndpointRuntime.experiments``.
     experiments: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    #: Cross-parameter rules that hold across this whole API.
+    #:
+    #: Open-Meteo forced this: the same ``forecast_days`` / ``start_date``
+    #: exclusion was rejected by five different operations on five different
+    #: hosts. Declaring it nine times would be nine places to keep in step.
+    #: Applied only to endpoints that actually declare the named parameters, so
+    #: an API-wide rule cannot leak onto an operation it does not concern.
+    constraints: tuple[Constraint, ...] = ()
+    #: How many operations the provider documents in total, when that is known
+    #: to be more than the corpus acquired. The laboratory cannot discover this
+    #: -- it can only count what it holds -- so an operator records it here and
+    #: the surface audit reports the gap instead of silently understating the
+    #: denominator. Findings 0006 §3: Open-Meteo publishes nine, we held one.
+    expected_documented: int | None = None
+    #: What is missing and how to get it. Shown beside the gap.
+    acquisition_note: str | None = None
+    notes: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Targets: one API, several concrete connections
+# ---------------------------------------------------------------------------
+
+
+class TargetSpec(BaseModel):
+    """One concrete way to reach an API. ``corpus/<api>/targets.yaml``.
+
+    An API is not a URL. OCPI is the case that forces this: peers exchange
+    endpoints at runtime, every peer has its own root and its own token, and the
+    *documented surface is identical for all of them*. Duplicating sixteen
+    endpoint definitions per peer would make the corpus a copy of itself, and
+    the copies would drift.
+
+    So a target carries only what differs between connections -- where to send
+    the request, which credential to use, what to send on every call -- and the
+    endpoint definitions stay single. Nothing here is a conclusion about the
+    API, and nothing here is a semantic layer: a target is configuration, in the
+    same sense that ``bench.yaml`` is configuration.
+
+    **No secret ever appears here.** ``auth.secret_ref`` names a reference, and
+    the reference is resolved by ``lab.runtime.secrets`` at request time.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    #: Root for this connection. Consulted below ``runtime.server`` and above
+    #: the specification's own ``servers`` -- see ``lab.bench.plan``. Optional:
+    #: a target may exist purely to carry a different credential.
+    base_url: str | None = None
+    #: This connection's credential. Replaces the API's ``auth`` block whole
+    #: rather than merging with it: a partner declares its own mode, scheme and
+    #: reference, and "which fields inherit?" is a question with no good answer.
+    auth: AuthSpec | None = None
+    #: Sent on every request through this target.
+    default_headers: dict[str, str] = Field(default_factory=dict)
+    default_parameters: dict[str, Any] = Field(default_factory=dict)
     notes: str | None = None
 
 

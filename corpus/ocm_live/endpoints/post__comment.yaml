@@ -1,0 +1,98 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   security         what it takes to be allowed to call this. An EMPTY LIST
+#                    means no source said anything; a record whose
+#                    `alternatives` is empty means a source said, explicitly,
+#                    that nothing is required. `support: unsupported` means this
+#                    build cannot attach the credential — never that there is none.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: post__comment
+source:
+  kind: openapi
+  artifact_id: src_b8a18cb73e98f686de43a99916640dd7
+  uri: https://raw.githubusercontent.com/openchargemap/ocm-docs/refs/heads/master/Model/schema/ocm-openapi-spec.yaml
+  pointer: '#/paths/~1comment/post'
+  importer: openapi/v1
+operation:
+  method: POST
+  path: /comment
+  server: https://api.openchargemap.io/v3
+  operation_id: post-comment
+  summary: Submit Comment or Checkin
+  description: Submit a user comment or checkin for a specific charging location
+parameters: []
+body:
+  required: unknown
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1comment/post/requestBody/content/application~1json/schema'
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1comment/post/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.status
+  - $.description
+- status: '400'
+  description: Bad Request
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value:
+      UserAuthentication:
+        type: http
+        in: unknown
+        name: unknown
+        scheme: bearer
+    basis: spec
+    note: operation requires security scheme(s) ['UserAuthentication']
+    pointer: '#/paths/~1comment/post/security'
+  error_statuses:
+    value:
+    - '400'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1comment/post/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 2 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1comment/post/responses/200/content/application~1json/schema'
+security:
+- alternatives:
+  - schemes:
+    - id: UserAuthentication
+      type: http
+      http_scheme: bearer
+      support: supported
+  basis: spec
+  note: 1 alternative(s) over 1 scheme(s), declared by the operation
+  pointer: '#/paths/~1comment/post/security'
+constraints: []
+dependencies: []
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

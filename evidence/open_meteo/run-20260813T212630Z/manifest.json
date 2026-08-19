@@ -1,0 +1,63 @@
+{
+  "run_id": "run-20260813T212630Z",
+  "api_id": "open_meteo",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": "8c72029240468bd38ce7f66dff4b60c77758eb0d",
+  "code_dirty": true,
+  "started_at": "2026-08-13T21:26:30.968432Z",
+  "finished_at": "2026-08-13T21:26:31.109031Z",
+  "budget": {
+    "max_requests": 20,
+    "spent": 1,
+    "allowed_hosts": [
+      "air-quality-api.open-meteo.com",
+      "api.open-meteo.com",
+      "archive-api.open-meteo.com",
+      "climate-api.open-meteo.com",
+      "ensemble-api.open-meteo.com",
+      "flood-api.open-meteo.com",
+      "marine-api.open-meteo.com",
+      "open-meteo.com",
+      "raw.githubusercontent.com",
+      "seasonal-api.open-meteo.com"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 1.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "basic",
+    "shape"
+  ],
+  "request_count": 1,
+  "notes": null,
+  "bench": {
+    "endpoints": [
+      "get__v1_air_quality"
+    ],
+    "experiments": [
+      "basic",
+      "shape"
+    ],
+    "overrides": {
+      "latitude": "-33.49",
+      "longitude": "-70.67"
+    },
+    "date_window": {
+      "start": null,
+      "end": null
+    },
+    "accept": "application/json",
+    "extra_header_names": [],
+    "experiment_config": {},
+    "credentials": "no credential is required",
+    "dry_run": false,
+    "written_at": "2026-08-13T21:26:31.109650+00:00"
+  }
+}

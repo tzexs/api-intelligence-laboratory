@@ -21,7 +21,9 @@ is the research output. [Discovery 01](docs/discovery/01-knowledge-sources-to-kn
 is the founding document; [Proposal 0001](docs/proposals/0001-laboratory-design.md)
 is the design that responds to it.
 [Findings 0005](docs/findings/0005-experimental-bench.md) covers the experimental
-bench — the instrument for investigating a whole documented API surface.
+bench; [Findings 0006](docs/findings/0006-executable-surface-audit.md) audits what
+the corpus can actually call; [Findings 0007](docs/findings/0007-workbench-execution-states.md)
+replaces the "executable" boolean with eleven separately-answered states.
 
 ---
 

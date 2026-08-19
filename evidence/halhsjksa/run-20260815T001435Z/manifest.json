@@ -1,0 +1,60 @@
+{
+  "run_id": "run-20260815T001435Z",
+  "api_id": "halhsjksa",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": "8c72029240468bd38ce7f66dff4b60c77758eb0d",
+  "code_dirty": true,
+  "started_at": "2026-08-15T00:14:35.620410Z",
+  "finished_at": "2026-08-15T00:14:35.904731Z",
+  "budget": {
+    "max_requests": 20,
+    "spent": 1,
+    "allowed_hosts": [
+      "apis.deutschebahn.com"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 1.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "basic",
+    "shape"
+  ],
+  "request_count": 1,
+  "notes": null,
+  "bench": {
+    "endpoints": [
+      "get__fchg_evaNo"
+    ],
+    "experiments": [
+      "basic",
+      "shape"
+    ],
+    "overrides": {
+      "evaNo": "8000105"
+    },
+    "date_window": {
+      "start": null,
+      "end": null
+    },
+    "accept": "application/json",
+    "target": null,
+    "target_base_url": null,
+    "extra_header_names": [],
+    "experiment_config": {},
+    "credentials": "authentication is optional for this API; no credential at halhsjksa/api-key",
+    "dry_run": false,
+    "written_at": "2026-08-15T00:14:35.905964+00:00",
+    "origin": {
+      "kind": "ad_hoc",
+      "project": "test-4",
+      "saved_request": null
+    }
+  }
+}

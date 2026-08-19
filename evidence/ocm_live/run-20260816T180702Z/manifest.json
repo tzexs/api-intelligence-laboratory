@@ -1,0 +1,59 @@
+{
+  "run_id": "run-20260816T180702Z",
+  "api_id": "ocm_live",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": "8c72029240468bd38ce7f66dff4b60c77758eb0d",
+  "code_dirty": true,
+  "started_at": "2026-08-16T18:07:02.242891Z",
+  "finished_at": "2026-08-16T18:07:02.379188Z",
+  "budget": {
+    "max_requests": 20,
+    "spent": 1,
+    "allowed_hosts": [
+      "api.openchargemap.io"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 1.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "basic",
+    "shape"
+  ],
+  "request_count": 1,
+  "notes": null,
+  "bench": {
+    "endpoints": [
+      "get__poi"
+    ],
+    "experiments": [
+      "basic",
+      "shape"
+    ],
+    "overrides": {},
+    "date_window": {
+      "start": null,
+      "end": null
+    },
+    "accept": "application/json",
+    "target": null,
+    "target_base_url": null,
+    "extra_header_names": [],
+    "experiment_config": {},
+    "credentials": "authentication is optional for this API; no credential at ocm_live/api-key",
+    "auth_profile": null,
+    "dry_run": false,
+    "written_at": "2026-08-16T18:07:02.379624+00:00",
+    "origin": {
+      "kind": "ad_hoc",
+      "project": "ocm-do-zero",
+      "saved_request": null
+    }
+  }
+}

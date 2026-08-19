@@ -1,0 +1,52 @@
+{
+  "run_id": "run-20260813T125820Z",
+  "api_id": "open_charge_map",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": "8c72029240468bd38ce7f66dff4b60c77758eb0d",
+  "code_dirty": true,
+  "started_at": "2026-08-13T12:58:20.299048Z",
+  "finished_at": "2026-08-13T12:58:20.903621Z",
+  "budget": {
+    "max_requests": 20,
+    "spent": 1,
+    "allowed_hosts": [
+      "api.openchargemap.io",
+      "raw.githubusercontent.com"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 3.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "basic",
+    "shape"
+  ],
+  "request_count": 1,
+  "notes": null,
+  "bench": {
+    "endpoints": [
+      "get__poi"
+    ],
+    "experiments": [
+      "basic",
+      "shape"
+    ],
+    "overrides": {},
+    "date_window": {
+      "start": null,
+      "end": null
+    },
+    "accept": "application/json",
+    "extra_header_names": [],
+    "experiment_config": {},
+    "credentials": "credential present in $OCM_API_KEY (value never recorded)",
+    "dry_run": false,
+    "written_at": "2026-08-13T12:58:20.904443+00:00"
+  }
+}

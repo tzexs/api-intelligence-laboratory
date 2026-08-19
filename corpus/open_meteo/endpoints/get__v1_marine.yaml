@@ -1,0 +1,402 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   security         what it takes to be allowed to call this. An EMPTY LIST
+#                    means no source said anything; a record whose
+#                    `alternatives` is empty means a source said, explicitly,
+#                    that nothing is required. `support: unsupported` means this
+#                    build cannot attach the credential — never that there is none.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__v1_marine
+source:
+  kind: openapi
+  artifact_id: src_f9a37d3fd580592a056c7265804a1b01
+  uri: https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/marine.yml
+  pointer: '#/paths/~1v1~1marine/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /v1/marine
+  server: https://api.open-meteo.com
+  operation_id: unknown
+  summary: Hourly marine weather forecast
+  description: Marine weather forecasts with wave conditions, ocean currents, and sea surface temperature.
+  tags:
+  - Marine Weather APIs
+parameters:
+- name: latitude
+  in: query
+  required: true
+  type: string
+  pointer: '#/paths/~1v1~1marine/get/parameters/0'
+- name: longitude
+  in: query
+  required: true
+  type: string
+  pointer: '#/paths/~1v1~1marine/get/parameters/1'
+- name: hourly
+  in: query
+  required: unknown
+  type: array
+  explode: false
+  description: A list of marine weather variables.
+  pointer: '#/paths/~1v1~1marine/get/parameters/2'
+- name: daily
+  in: query
+  required: unknown
+  type: array
+  explode: false
+  description: A list of daily marine weather variables.
+  pointer: '#/paths/~1v1~1marine/get/parameters/3'
+- name: current
+  in: query
+  required: unknown
+  type: array
+  explode: false
+  description: A list of variables for the current marine conditions.
+  pointer: '#/paths/~1v1~1marine/get/parameters/4'
+- name: minutely_15
+  in: query
+  required: unknown
+  type: array
+  explode: false
+  description: A list of marine variables at 15-minute intervals.
+  pointer: '#/paths/~1v1~1marine/get/parameters/5'
+- name: temperature_unit
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - celsius
+  - fahrenheit
+  default: celsius
+  pointer: '#/paths/~1v1~1marine/get/parameters/6'
+- name: wind_speed_unit
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - kmh
+  - ms
+  - mph
+  - kn
+  default: kmh
+  pointer: '#/paths/~1v1~1marine/get/parameters/7'
+- name: length_unit
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - metric
+  - imperial
+  default: metric
+  description: Wave height and sea level unit.
+  pointer: '#/paths/~1v1~1marine/get/parameters/8'
+- name: timeformat
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - iso8601
+  - unixtime
+  default: iso8601
+  pointer: '#/paths/~1v1~1marine/get/parameters/9'
+- name: timezone
+  in: query
+  required: unknown
+  type: string
+  pointer: '#/paths/~1v1~1marine/get/parameters/10'
+- name: past_days
+  in: query
+  required: unknown
+  type: integer
+  default: 0
+  pointer: '#/paths/~1v1~1marine/get/parameters/11'
+- name: forecast_days
+  in: query
+  required: unknown
+  type: integer
+  default: 7
+  pointer: '#/paths/~1v1~1marine/get/parameters/12'
+- name: start_date
+  in: query
+  required: unknown
+  type: string
+  format: date
+  description: Start date in ISO 8601 format.
+  pointer: '#/paths/~1v1~1marine/get/parameters/13'
+- name: end_date
+  in: query
+  required: unknown
+  type: string
+  format: date
+  description: End date in ISO 8601 format.
+  pointer: '#/paths/~1v1~1marine/get/parameters/14'
+- name: cell_selection
+  in: query
+  required: unknown
+  type: string
+  enum:
+  - land
+  - sea
+  - nearest
+  pointer: '#/paths/~1v1~1marine/get/parameters/15'
+- name: models
+  in: query
+  required: unknown
+  type: array
+  explode: false
+  description: Manually select one or more weather models.
+  pointer: '#/paths/~1v1~1marine/get/parameters/16'
+- name: apikey
+  in: query
+  required: unknown
+  type: string
+  description: Only required for commercial subscriptions.
+  pointer: '#/paths/~1v1~1marine/get/parameters/17'
+body: unknown
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1v1~1marine/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.latitude
+  - $.longitude
+  - $.elevation
+  - $.generationtime_ms
+  - $.utc_offset_seconds
+  - $.timezone
+  - $.timezone_abbreviation
+  - $.hourly
+  - $.hourly.time
+  - $.hourly.time[]
+  - $.hourly.wave_height
+  - $.hourly.wave_height[]
+  - $.hourly.wave_direction
+  - $.hourly.wave_direction[]
+  - $.hourly.wave_period
+  - $.hourly.wave_period[]
+  - $.hourly.wave_peak_period
+  - $.hourly.wave_peak_period[]
+  - $.hourly.wind_wave_height
+  - $.hourly.wind_wave_height[]
+  - $.hourly.wind_wave_direction
+  - $.hourly.wind_wave_direction[]
+  - $.hourly.wind_wave_period
+  - $.hourly.wind_wave_period[]
+  - $.hourly.wind_wave_peak_period
+  - $.hourly.wind_wave_peak_period[]
+  - $.hourly.swell_wave_height
+  - $.hourly.swell_wave_height[]
+  - $.hourly.swell_wave_direction
+  - $.hourly.swell_wave_direction[]
+  - $.hourly.swell_wave_period
+  - $.hourly.swell_wave_period[]
+  - $.hourly.swell_wave_peak_period
+  - $.hourly.swell_wave_peak_period[]
+  - $.hourly.secondary_swell_wave_height
+  - $.hourly.secondary_swell_wave_height[]
+  - $.hourly.secondary_swell_wave_period
+  - $.hourly.secondary_swell_wave_period[]
+  - $.hourly.secondary_swell_wave_direction
+  - $.hourly.secondary_swell_wave_direction[]
+  - $.hourly.tertiary_swell_wave_height
+  - $.hourly.tertiary_swell_wave_height[]
+  - $.hourly.tertiary_swell_wave_period
+  - $.hourly.tertiary_swell_wave_period[]
+  - $.hourly.tertiary_swell_wave_direction
+  - $.hourly.tertiary_swell_wave_direction[]
+  - $.hourly.sea_level_height_msl
+  - $.hourly.sea_level_height_msl[]
+  - $.hourly.sea_surface_temperature
+  - $.hourly.sea_surface_temperature[]
+  - $.hourly.ocean_current_velocity
+  - $.hourly.ocean_current_velocity[]
+  - $.hourly.ocean_current_direction
+  - $.hourly.ocean_current_direction[]
+  - $.hourly_units
+  - $.hourly_units.time
+  - $.hourly_units.wave_height
+  - $.hourly_units.wave_direction
+  - $.hourly_units.wave_period
+  - $.hourly_units.wave_peak_period
+  - $.hourly_units.wind_wave_height
+  - $.hourly_units.wind_wave_direction
+  - $.hourly_units.wind_wave_period
+  - $.hourly_units.wind_wave_peak_period
+  - $.hourly_units.swell_wave_height
+  - $.hourly_units.swell_wave_direction
+  - $.hourly_units.swell_wave_period
+  - $.hourly_units.swell_wave_peak_period
+  - $.hourly_units.secondary_swell_wave_height
+  - $.hourly_units.secondary_swell_wave_period
+  - $.hourly_units.secondary_swell_wave_direction
+  - $.hourly_units.tertiary_swell_wave_height
+  - $.hourly_units.tertiary_swell_wave_period
+  - $.hourly_units.tertiary_swell_wave_direction
+  - $.hourly_units.sea_level_height_msl
+  - $.hourly_units.sea_surface_temperature
+  - $.hourly_units.ocean_current_velocity
+  - $.hourly_units.ocean_current_direction
+  - $.daily
+  - $.daily.time
+  - $.daily.time[]
+  - $.daily.wave_height_max
+  - $.daily.wave_height_max[]
+  - $.daily.wave_direction_dominant
+  - $.daily.wave_direction_dominant[]
+  - $.daily.wave_period_max
+  - $.daily.wave_period_max[]
+  - $.daily.wind_wave_height_max
+  - $.daily.wind_wave_height_max[]
+  - $.daily.wind_wave_direction_dominant
+  - $.daily.wind_wave_direction_dominant[]
+  - $.daily.wind_wave_period_max
+  - $.daily.wind_wave_period_max[]
+  - $.daily.wind_wave_peak_period_max
+  - $.daily.wind_wave_peak_period_max[]
+  - $.daily.swell_wave_height_max
+  - $.daily.swell_wave_height_max[]
+  - $.daily.swell_wave_direction_dominant
+  - $.daily.swell_wave_direction_dominant[]
+  - $.daily.swell_wave_period_max
+  - $.daily.swell_wave_period_max[]
+  - $.daily.swell_wave_peak_period_max
+  - $.daily.swell_wave_peak_period_max[]
+  - $.daily_units
+  - $.daily_units.time
+  - $.daily_units.wave_height_max
+  - $.daily_units.wave_direction_dominant
+  - $.daily_units.wave_period_max
+  - $.daily_units.wind_wave_height_max
+  - $.daily_units.wind_wave_direction_dominant
+  - $.daily_units.wind_wave_period_max
+  - $.daily_units.wind_wave_peak_period_max
+  - $.daily_units.swell_wave_height_max
+  - $.daily_units.swell_wave_direction_dominant
+  - $.daily_units.swell_wave_period_max
+  - $.daily_units.swell_wave_peak_period_max
+  - $.current
+  - $.current.time
+  - $.current.interval
+  - $.current.wave_height
+  - $.current.wave_direction
+  - $.current.wave_period
+  - $.current.wind_wave_height
+  - $.current.wind_wave_direction
+  - $.current.wind_wave_period
+  - $.current.wind_wave_peak_period
+  - $.current.swell_wave_height
+  - $.current.swell_wave_direction
+  - $.current.swell_wave_period
+  - $.current.swell_wave_peak_period
+  - $.current.sea_surface_temperature
+  - $.current.ocean_current_velocity
+  - $.current.ocean_current_direction
+  - $.current_units
+  - $.current_units.time
+  - $.current_units.wave_height
+  - $.current_units.wave_direction
+  - $.current_units.wave_period
+  - $.current_units.wind_wave_height
+  - $.current_units.wind_wave_direction
+  - $.current_units.wind_wave_period
+  - $.current_units.wind_wave_peak_period
+  - $.current_units.swell_wave_height
+  - $.current_units.swell_wave_direction
+  - $.current_units.swell_wave_period
+  - $.current_units.swell_wave_peak_period
+  - $.current_units.sea_surface_temperature
+  - $.current_units.ocean_current_velocity
+  - $.current_units.ocean_current_direction
+  - $.minutely_15
+  - $.minutely_15.time
+  - $.minutely_15.time[]
+  - $.minutely_15.ocean_current_velocity
+  - $.minutely_15.ocean_current_velocity[]
+  - $.minutely_15.ocean_current_direction
+  - $.minutely_15.ocean_current_direction[]
+  - $.minutely_15.sea_level_height_msl
+  - $.minutely_15.sea_level_height_msl[]
+  - $.minutely_15_units
+  - $.minutely_15_units.time
+  - $.minutely_15_units.ocean_current_velocity
+  - $.minutely_15_units.ocean_current_direction
+  - $.minutely_15_units.sea_level_height_msl
+- status: '400'
+  description: Bad Request
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1v1~1marine/get/responses/400/content/application~1json/schema'
+  schema_paths:
+  - $.error
+  - $.reason
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - apikey
+    - cell_selection
+    - current
+    - daily
+    - end_date
+    - forecast_days
+    - hourly
+    - latitude
+    - length_unit
+    - longitude
+    - minutely_15
+    - models
+    - past_days
+    - start_date
+    - temperature_unit
+    - timeformat
+    - timezone
+    - wind_speed_unit
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1v1~1marine/get/parameters'
+  date_params:
+    value:
+    - end_date
+    - start_date
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1v1~1marine/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1v1~1marine/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 163 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1v1~1marine/get/responses/200/content/application~1json/schema'
+security: []
+constraints: []
+dependencies: []
+runtime:
+  enabled: true
+  parameters:
+    hourly: wave_height
+    latitude: 54.0
+    longitude: 8.0
+  accept: application/json

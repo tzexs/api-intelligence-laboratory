@@ -1,0 +1,41 @@
+# Created through the workbench's "Add API → New API" flow.
+#
+# This file is configuration: how to call the API, never what we conclude about
+# it. Two fields decide what may happen at runtime and are worth reading before
+# anything else:
+#
+#   allowed_hosts   the only hosts a request may be sent to. Derived from the
+#                   servers the specification declared and confirmed by a
+#                   person. The host the specification itself was downloaded
+#                   from is deliberately NOT here: fetching a description of an
+#                   API is not permission to call one.
+#   budget          a hard cap. The runtime aborts rather than throttles.
+#
+# auth names a credential by REFERENCE. No secret value belongs in this file,
+# and there is no field one could occupy.
+#
+# curation: user means this API was added to be used rather than selected for
+# the research corpus. It therefore declares no `coverage`: nobody has
+# investigated its behaviour, and a guessed cell would be a fabricated finding.
+id: ocm_live
+provider: Open Charge Map API
+name: OCM Live
+tier: B
+role: development
+curation: user
+environment: production
+base_url: https://api.openchargemap.io/v3
+allowed_hosts:
+- api.openchargemap.io
+auth:
+  mode: api_key_query
+  required: false
+  secret_ref: ocm_live/api-key
+  query_param: key
+budget:
+  max_requests: 20
+  min_interval_seconds: 1.0
+sources:
+- kind: openapi
+  uri: https://raw.githubusercontent.com/openchargemap/ocm-docs/refs/heads/master/Model/schema/ocm-openapi-spec.yaml
+api_version: '3.1'

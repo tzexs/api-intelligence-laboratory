@@ -19,6 +19,28 @@
 'use strict';
 
 const S = {
+  // What the left column is showing: the list of projects, one project's APIs,
+  // or the whole corpus (reachable from Add API, and the pre-project behaviour).
+  view: 'projects',
+  projects: [],
+  projectId: null,
+  project: null,
+  // The saved request currently loaded into the workspace, if any. A saved
+  // request is not a different screen — it is this workspace with the caller
+  // layer filled in from a file instead of from typing.
+  savedRequestId: null,
+  savedRequestName: null,
+  // An analysed specification awaiting confirmation. Lives here and on the
+  // server only until the API is created or the draft is discarded.
+  draft: null,
+  // A chosen file, held in the browser until Analyze posts its bytes. Its name
+  // is shown here and goes nowhere else.
+  specFile: null,
+  // Which profile answers this endpoint, for this request. Explicit: nothing
+  // fills it in, and leaving it null is the pre-profile behaviour.
+  authProfileId: null,
+  profileDraft: null,
+
   apis: [],
   apiId: null,
   api: null,
@@ -30,6 +52,7 @@ const S = {
   query: '',
   methods: new Set(),
   endpointId: null,
+  targetId: null,      // selected connection, or null for the API's own config
   detail: null,
   tab: 'request',
   values: {},          // parameter name -> string typed by the engineer
@@ -43,6 +66,15 @@ const S = {
 };
 
 const $ = (sel, el = document) => el.querySelector(sel);
+
+/** `Element.append(null)` inserts the literal string "null". Always use this. */
+const append = (node, ...kids) => {
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    node.append(kid);
+  }
+  return node;
+};
 const el = (tag, attrs = {}, ...kids) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -90,7 +122,10 @@ const post = (path, body) => api(path, {
 let toastTimer;
 function toast(message, { sticky = false } = {}) {
   const node = $('#toast');
-  node.replaceChildren(
+  // `replaceChildren(null)` inserts the literal string "null" — the same trap
+  // `append` exists to avoid, so go through it rather than around it.
+  node.replaceChildren();
+  append(node,
     document.createTextNode(message),
     sticky ? el('button', {
       class: 'btn ghost', style: 'margin-left:12px;padding:2px 8px',
@@ -116,6 +151,16 @@ function val(v) {
   return el('code', {}, String(v));
 }
 
+/** How each value source maps onto a basis badge. Spec-published values read as
+ *  `spec`; anything a person chose reads as `operator`; anything we generated
+ *  reads as `heuristic`. Conflating the three is the failure this UI exists to
+ *  avoid. */
+const SOURCE_BASIS = {
+  caller: 'operator', endpoint: 'operator', 'bench.yaml': 'operator',
+  spec_default: 'spec', spec_example: 'spec', spec_enum: 'spec',
+  date_window: 'heuristic', generated: 'heuristic', unresolved: 'absent',
+};
+
 /** The basis badge. The only place colour carries meaning. */
 function basis(b, title) {
   return el('span', { class: `basis ${b || 'absent'}`, title: title || '' },
@@ -138,11 +183,1832 @@ function interpreted(name, o) {
 const statusClass = (s) =>
   s === null || s === undefined ? 's-none' : `s-${Math.floor(s / 100)}xx`;
 
+/** The execution-state ladder. Eleven answers, never collapsed into one. */
+function ladder(state) {
+  const cls = { yes: 'a-yes', no: 'a-no', unknown: 'a-unknown' };
+  return el('table', { class: 'rows ladder' },
+    el('tbody', {}, state.rungs.map((r) => el('tr', {},
+      el('td', { class: 'lad-stage' }, r.stage.replace(/_/g, ' ')),
+      el('td', {}, el('span', { class: `answer ${cls[r.answer]}` }, r.answer)),
+      el('td', {},
+        el('div', { class: 'dim' }, r.meaning),
+        r.detail ? el('div', { class: 'field-note' }, r.detail) : null)))));
+}
+
+/** A funnel row: label, count, and what the count is of. */
+function funnelRow(label, value, note, tone) {
+  return el('tr', {},
+    el('td', { class: 'lad-stage' }, label),
+    el('td', { style: `text-align:right;font-weight:600;${tone ? `color:var(--${tone})` : ''}` },
+      String(value)),
+    el('td', { class: 'dim' }, note));
+}
+
 const bytes = (n) =>
   n === null || n === undefined ? 'unknown'
     : n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`;
 
 /* ── API catalog ───────────────────────────────────────────── */
+
+/* ── projects ──────────────────────────────────────────────────
+ *
+ * The entry point of the product. A project references APIs and owns saved
+ * requests; it never owns an endpoint, a target, a credential or a run. The
+ * left column shows projects until one is open, then that project's APIs — and
+ * the corpus itself is reachable only through Add API, so "which API from the
+ * corpus?" is never the first question anybody is asked.
+ */
+
+const MEMBER_STATE = {
+  available: { tone: '', note: null },
+  not_imported: { tone: 'unknown-val', note: 'no endpoints imported yet' },
+  missing: { tone: 'cred-missing', note: 'not in this laboratory' },
+  invalid: { tone: 'cred-missing', note: 'the corpus entry does not load' },
+};
+
+const WORKSPACE_VIEWS = new Set(['projects', 'workspace-profiles', 'workspace-destinations']);
+
+function navHead() {
+  const head = $('#nav-head');
+  if (WORKSPACE_VIEWS.has(S.view)) {
+    // Three workspace-level areas, side by side. Neither a profile nor a
+    // destination is reached *through* a project, because neither is owned by
+    // one — a project references them, and several projects reference the same.
+    const create = {
+      'projects': ['+ Create Project', createProject],
+      'workspace-profiles': ['+ Create Profile', () => showProfileForm()],
+      'workspace-destinations': ['+ Create Destination', () => showDestinationForm()],
+    }[S.view];
+
+    head.replaceChildren(
+      el('h2', {}, 'Workspace'),
+      el('button', {
+        class: 'btn ghost wide' + (S.view === 'projects' ? ' on' : ''),
+        onclick: () => backToProjects(),
+      }, 'Projects'),
+      el('button', {
+        class: 'btn ghost wide' + (S.view === 'workspace-profiles' ? ' on' : ''),
+        onclick: () => showWorkspaceProfiles(),
+      }, 'Authentication Profiles'),
+      el('button', {
+        class: 'btn ghost wide' + (S.view === 'workspace-destinations' ? ' on' : ''),
+        onclick: () => showWorkspaceDestinations(),
+      }, 'Destinations'),
+      el('button', { class: 'btn ghost wide', onclick: create[1] }, create[0]));
+    return;
+  }
+  if (S.view === 'library') {
+    head.replaceChildren(
+      el('button', { class: 'crumb-back', onclick: () => backToProjects() }, '← Projects'),
+      el('h2', {}, 'Library'));
+    return;
+  }
+  head.replaceChildren(
+    el('button', { class: 'crumb-back', onclick: () => backToProjects() }, '← Projects'),
+    el('h2', {}, S.project ? S.project.name : S.projectId),
+    el('button', { class: 'btn ghost wide', onclick: showAddApi }, '+ Add API'));
+}
+
+async function backToProjects() {
+  S.view = 'projects';
+  S.projectId = null; S.project = null;
+  S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
+  S.savedRequestId = null; S.savedRequestName = null;
+  $('#endpoint-pane').hidden = true;
+  $('#workspace').hidden = true;
+  $('#welcome').hidden = false;
+  location.hash = '#/';
+  await loadProjects();
+  crumbs();
+}
+
+/** The workspace's profiles, reached without going through a project. */
+async function showWorkspaceProfiles() {
+  S.view = 'workspace-profiles';
+  S.projectId = null; S.project = null;
+  S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
+  $('#endpoint-pane').hidden = true;
+  location.hash = '#/profiles';
+  navHead();
+
+  const data = await api('/api/profiles');
+  const list = $('#api-list');
+  list.replaceChildren();
+  if (!data.profiles.length) {
+    list.append(el('p', { class: 'muted', style: 'padding:0 6px' },
+      'No profiles yet.'));
+  }
+  for (const p of data.profiles) {
+    list.append(el('button', {
+      class: 'api-item', onclick: () => showProfile(p.id),
+    },
+      el('span', { class: 'name' }, p.name),
+      el('span', { class: 'meta' + (p.executable ? '' : ' cred-missing') },
+        p.type, p.executable ? '' : ' · unsupported')));
+  }
+
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, 'Authentication Profiles'),
+      el('div', { class: 'ws-sub' }, 'workspace level · shared by every project')),
+    el('p', { class: 'muted' },
+      'How you authenticate, described once. A profile is owned by nobody: not by '
+      + 'an API, whose requirement says what the provider demands, and not by a '
+      + 'project, because the same key answers endpoints across several. It names a '
+      + 'credential by reference and never holds one.'),
+    data.profiles.length
+      ? el('table', { class: 'rows' },
+        el('thead', {}, el('tr', {},
+          el('th', {}, 'name'), el('th', {}, 'type'), el('th', {}, 'sends'),
+          el('th', {}, 'credential'), el('th', {}, ''))),
+        el('tbody', {}, data.profiles.map((pr) => el('tr', {},
+          el('td', {}, el('button', {
+            class: 'btn ghost', style: 'padding:1px 8px',
+            onclick: () => showProfile(pr.id),
+          }, pr.name),
+            !pr.executable
+              ? el('div', { class: 'field-note unknown-val' },
+                'configured · unsupported for execution')
+              : null),
+          el('td', { class: 'mono' }, pr.type),
+          el('td', { class: 'mono' }, profileSends(pr)),
+          el('td', {}, credentialPill(pr.credential)),
+          el('td', {}, el('button', {
+            class: 'btn ghost',
+            onclick: async () => {
+              if (!confirm(`Delete profile "${pr.name}"?\n\n`
+                + 'Saved requests in ANY project that selected it keep the selection '
+                + 'and report it as missing — nothing is silently sent '
+                + 'unauthenticated.')) return;
+              await api(`/api/profiles/${pr.id}`, { method: 'DELETE' });
+              showWorkspaceProfiles();
+            },
+          }, 'delete'))))))
+      : el('p', { class: 'muted' }, 'None yet.'),
+    ...(data.errors || []).map((e) => el('div', { class: 'banner warn' },
+      el('b', {}, 'A profile file could not be read'), e)),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: () => showProfileForm() },
+        '+ Create Authentication Profile'))));
+  crumbs();
+}
+
+/** The workspace's destinations, reached without going through a project.
+ *
+ * Same standing as the profiles screen, and for the same reason: a destination
+ * is stored once for the whole workspace and referenced from projects, so there
+ * has to be somewhere to see and edit one that no project has adopted yet. What
+ * this screen deliberately does NOT do is associate anything — adding a
+ * destination to a project stays inside that project, which is where the
+ * decision belongs.
+ */
+async function showWorkspaceDestinations() {
+  S.view = 'workspace-destinations';
+  S.projectId = null; S.project = null;
+  S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
+  $('#endpoint-pane').hidden = true;
+  location.hash = '#/destinations';
+  navHead();
+
+  const data = await api('/api/destinations');
+  const list = $('#api-list');
+  list.replaceChildren();
+  if (!data.destinations.length) {
+    list.append(el('p', { class: 'muted', style: 'padding:0 6px' },
+      'No destinations yet.'));
+  }
+  for (const d of data.destinations) {
+    list.append(el('button', {
+      class: 'api-item', onclick: () => showDestinationForm(d),
+    },
+      el('span', { class: 'name' }, d.name),
+      el('span', { class: 'meta' + (d.missing_config.length ? ' cred-missing' : '') },
+        d.type,
+        d.missing_config.length ? ` · needs ${d.missing_config.join(', ')}` : '')));
+  }
+
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, 'Destinations'),
+      el('div', { class: 'ws-sub' }, 'workspace level · referenced by projects')),
+    el('p', { class: 'muted' },
+      'Where ingested data is meant to land, described once. A destination is '
+      + 'owned by nobody: two projects writing to one warehouse reference the same '
+      + 'definition, so neither can hold a version the other does not know about. '
+      + 'It names a credential by reference and never holds one. To use one, open a '
+      + 'project and add it there.'),
+    data.destinations.length
+      ? el('table', { class: 'rows' },
+        el('thead', {}, el('tr', {},
+          el('th', {}, 'name'), el('th', {}, 'type'), el('th', {}, 'connection'),
+          el('th', {}, 'credential'), el('th', {}, ''))),
+        el('tbody', {}, data.destinations.map((d) => el('tr', {},
+          el('td', {},
+            el('button', {
+              class: 'btn ghost', style: 'padding:1px 8px',
+              onclick: () => showDestinationForm(d),
+            }, d.name),
+            d.missing_config.length
+              ? el('div', { class: 'field-note cred-missing' },
+                `not configured yet: ${d.missing_config.join(', ')}`)
+              : null),
+          el('td', { class: 'mono' }, d.type),
+          el('td', { class: 'mono' },
+            Object.entries(d.config || {}).length
+              ? Object.entries(d.config).map(([k, v]) => el('div', {}, `${k}=${v}`))
+              : el('span', { class: 'unknown-val' }, 'nothing configured')),
+          el('td', {},
+            d.auth && d.auth.state === 'ok'
+              ? credentialPill(d.auth.credential)
+              : el('span', { class: 'unknown-val' },
+                (d.auth && d.auth.detail) || 'no profile')),
+          el('td', {},
+            d.type === 'snowflake'
+              ? el('button', {
+                class: 'btn ghost',
+                onclick: () => testDestination({ ...d, destination_id: d.id }),
+              }, 'test')
+              : null,
+            el('button', {
+              class: 'btn ghost',
+              onclick: async () => {
+                if (!confirm(`Delete destination "${d.name}"?\n\n`
+                  + 'Projects and ingestion plans in ANY project that reference it '
+                  + 'keep the reference and report it as missing — nothing silently '
+                  + 'loses its destination.')) return;
+                await api(`/api/destinations/${d.id}`, { method: 'DELETE' });
+                showWorkspaceDestinations();
+              },
+            }, 'delete'))))))
+      : el('p', { class: 'muted' }, 'None yet.'),
+    el('div', { id: 'destination-test' }),
+    ...(data.errors || []).map((e) => el('div', { class: 'banner warn' },
+      el('b', {}, 'A destination file could not be read'), e)),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: () => showDestinationForm() },
+        '+ Create Destination Connection'))));
+  crumbs();
+}
+
+async function loadProjects() {
+  navHead();
+  const list = $('#api-list');
+  let data;
+  try {
+    data = await api('/api/projects');
+  } catch (e) {
+    list.replaceChildren(el('div', { class: 'banner blocked', style: 'margin:8px' },
+      el('b', {}, 'Cannot reach the workbench backend'), e.message));
+    throw e;
+  }
+  S.projects = data.projects;
+  list.replaceChildren();
+
+  if (!S.projects.length) {
+    list.append(el('p', { class: 'muted', style: 'padding:0 6px' },
+      'No projects yet. Create one, then add an API to it.'));
+    return;
+  }
+  for (const p of S.projects) {
+    list.append(el('button', {
+      class: 'api-item' + (p.id === S.projectId ? ' active' : ''),
+      'aria-label': `${p.name}, ${p.api_count} APIs`,
+      onclick: () => openProject(p.id),
+    },
+      el('span', { class: 'name' }, p.name),
+      p.error
+        ? el('span', { class: 'meta cred-missing' }, p.error)
+        : el('span', { class: 'meta' },
+          `${p.api_count} API${p.api_count === 1 ? '' : 's'}`,
+          ` · ${p.endpoint_count} endpoints`,
+          p.saved_request_count ? ` · ${p.saved_request_count} saved` : '',
+          p.run_count ? ` · ${p.run_count} runs` : '')));
+  }
+}
+
+async function createProject() {
+  const name = prompt('Project name');
+  if (name === null) return;
+  if (!name.trim()) { toast('A project needs a name.'); return; }
+  try {
+    const created = await post('/api/projects', { name });
+    await loadProjects();
+    await openProject(created.id);
+    toast(`Project "${created.name}" created.`);
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+async function openProject(projectId) {
+  S.projectId = projectId;
+  S.view = 'project';
+  S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
+  S.savedRequestId = null; S.savedRequestName = null;
+  S.project = await api(`/api/projects/${projectId}`);
+  $('#endpoint-pane').hidden = true;
+  location.hash = `#/p/${projectId}`;
+  renderProjectNav();
+  showProjectOverview();
+  crumbs();
+}
+
+/** The project's APIs, in the left column. Members, not the corpus. */
+function renderProjectNav() {
+  navHead();
+  const list = $('#api-list');
+  list.replaceChildren();
+  const members = S.project ? S.project.members : [];
+
+  if (!members.length) {
+    list.append(el('p', { class: 'muted', style: 'padding:0 6px' },
+      'No APIs in this project yet.'));
+    return;
+  }
+  for (const m of members) {
+    const shape = MEMBER_STATE[m.state] || MEMBER_STATE.invalid;
+    list.append(el('button', {
+      class: 'api-item' + (m.api_id === S.apiId ? ' active' : ''),
+      'aria-label': `${m.api_id}, ${m.endpoint_count} endpoints`,
+      onclick: () => {
+        if (m.state === 'missing') { toast(m.detail); return; }
+        selectApi(m.api_id);
+      },
+    },
+      el('span', { class: 'name' }, m.api_id),
+      el('span', { class: `meta ${shape.tone}` },
+        shape.note || `${m.endpoint_count} ep`,
+        m.state === 'available' && m.run_count ? ` · ${m.run_count} runs` : '')));
+  }
+}
+
+function showProjectOverview() {
+  const p = S.project;
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+
+  const nodes = [
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, p.name),
+      el('div', { class: 'ws-sub' },
+        `${p.members.length} API${p.members.length === 1 ? '' : 's'} · `
+        + `${p.saved_requests.length} saved request${p.saved_requests.length === 1 ? '' : 's'}`),
+      p.notes ? el('div', { class: 'ws-sub' }, p.notes) : null),
+  ];
+
+  // -- source connections -------------------------------------------------
+  nodes.push(el('h3', {}, 'Source Connections'));
+  nodes.push(el('p', { class: 'muted' },
+    'Where this project reads from. Each is a reference to an API the laboratory '
+    + 'already knows — the base URL, host allowlist, budget and endpoints stay in '
+    + 'the corpus, so the same API can serve any number of projects. Which '
+    + 'credential a request presents is chosen per saved request, from the '
+    + 'authentication profiles below.'));
+  if (!p.members.length) {
+    nodes.push(el('p', { class: 'muted' },
+      'This project has no APIs yet. Add API picks one the laboratory already '
+      + 'knows; the project stores a reference to it and nothing else.'));
+    nodes.push(el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: showAddApi }, 'Add API')));
+  } else {
+    nodes.push(el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'API'), el('th', {}, 'endpoints'), el('th', {}, 'runs'),
+        el('th', {}, 'credential'), el('th', {}, ''))),
+      el('tbody', {}, p.members.map((m) => el('tr', {},
+        el('td', {},
+          m.state === 'missing' || m.state === 'invalid'
+            ? el('span', { class: 'unknown-val' }, m.api_id)
+            : el('button', {
+              class: 'btn ghost', style: 'padding:1px 8px',
+              onclick: () => selectApi(m.api_id),
+            }, m.api_id),
+          m.state !== 'available'
+            ? el('div', { class: 'field-note' }, m.detail || m.state)
+            : el('div', { class: 'field-note' }, m.name)),
+        el('td', {}, String(m.endpoint_count)),
+        el('td', {}, String(m.run_count)),
+        el('td', {}, m.auth ? credCell(m.auth) : el('span', { class: 'unknown-val' }, 'unknown')),
+        el('td', {}, el('button', {
+          class: 'btn ghost',
+          onclick: async () => {
+            if (!confirm(`Remove ${m.api_id} from this project?\n\n`
+              + 'The API, its endpoints and its recorded runs are not touched — '
+              + 'only this project\'s reference to it.')) return;
+            S.project = await api(`/api/projects/${S.projectId}/apis/${m.api_id}`,
+              { method: 'DELETE' });
+            renderProjectNav();
+            showProjectOverview();
+          },
+        }, 'remove')))))));
+  }
+
+  // -- saved requests -----------------------------------------------------
+  nodes.push(el('h3', {}, 'Saved Requests'));
+  nodes.push(el('p', { class: 'muted' },
+    'A saved request is the top of the planner\'s precedence stack, persisted: '
+    + 'only what you overrode. Everything below it — the specification\'s defaults, '
+    + 'bench.yaml, the endpoint file — is still resolved fresh on every preview, '
+    + 'so a default corrected in the corpus corrects these too.'));
+
+  if (!p.saved_requests.length) {
+    nodes.push(el('p', { class: 'muted' },
+      'None yet. Open an endpoint, fill it in, and use Save Request.'));
+  } else {
+    nodes.push(el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'name'), el('th', {}, 'endpoint'), el('th', {}, 'overrides'),
+        el('th', {}, 'target'), el('th', {}, ''))),
+      el('tbody', {}, p.saved_requests.map((r) => {
+        const overrides = Object.entries(r.parameters || {});
+        return el('tr', {},
+          el('td', {},
+            el('button', {
+              class: 'btn ghost', style: 'padding:1px 8px',
+              onclick: () => openSavedRequest(r.id),
+            }, r.name),
+            r.state !== 'ok'
+              ? el('div', { class: 'field-note cred-missing' }, r.detail)
+              : null),
+          el('td', { class: 'mono' },
+            r.endpoint_ref || el('span', { class: 'unknown-val' }, r.endpoint_id),
+            el('div', { class: 'field-note' }, r.api_id)),
+          el('td', { class: 'mono' },
+            overrides.length
+              ? overrides.map(([k, v]) => el('div', {}, `${k}=${v}`))
+              // Not a defect: inheriting every layer below is the common case.
+              : el('span', { class: 'unknown-val' }, 'none — inherits everything')),
+          el('td', { class: 'mono' },
+            r.target_id || el('span', { class: 'unknown-val' }, 'the API\'s own')),
+          el('td', {}, el('button', {
+            class: 'btn ghost',
+            onclick: async () => {
+              if (!confirm(`Delete saved request "${r.name}"?\n\n`
+                + 'Recorded runs are not affected: a run stores what it actually '
+                + 'sent, and never points back at this file for its content.')) return;
+              S.project = await api(`/api/projects/${S.projectId}/requests/${r.id}`,
+                { method: 'DELETE' });
+              showProjectOverview();
+            },
+          }, 'delete')));
+      }))));
+  }
+
+  for (const err of p.saved_request_errors || []) {
+    nodes.push(el('div', { class: 'banner warn' },
+      el('b', {}, 'A saved request file could not be read'), err));
+  }
+
+  // -- authentication profiles --------------------------------------------
+  nodes.push(el('h3', {}, 'Authentication Profiles'));
+  nodes.push(el('p', { class: 'muted' },
+    'Workspace-level, shown here because this is where they get used — this same '
+    + 'list appears in every project, and editing one here edits it everywhere. ',
+    el('button', {
+      class: 'btn ghost', style: 'padding:1px 8px',
+      onclick: showWorkspaceProfiles,
+    }, 'manage profiles')));
+
+  if (!(p.profiles || []).length) {
+    nodes.push(el('p', { class: 'muted' }, 'None yet.'));
+  } else {
+    nodes.push(el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'name'), el('th', {}, 'type'), el('th', {}, 'sends'),
+        el('th', {}, 'credential'), el('th', {}, ''))),
+      el('tbody', {}, p.profiles.map((pr) => el('tr', {},
+        el('td', {},
+          el('button', {
+            class: 'btn ghost', style: 'padding:1px 8px',
+            onclick: () => showProfile(pr.id),
+          }, pr.name),
+          !pr.executable
+            ? el('div', { class: 'field-note unknown-val' },
+              'configured · unsupported for execution')
+            : null),
+        el('td', { class: 'mono' }, pr.type),
+        el('td', { class: 'mono' }, profileSends(pr)),
+        el('td', {}, credentialPill(pr.credential)),
+        el('td', {}, el('button', {
+          class: 'btn ghost',
+          onclick: async () => {
+            if (!confirm(`Delete profile "${pr.name}"?\n\n`
+              + 'Saved requests that selected it keep the selection and report it '
+              + 'as missing — nothing is silently sent unauthenticated.')) return;
+            await api(`/api/profiles/${pr.id}`,
+              { method: 'DELETE' });
+            S.project = await api(`/api/projects/${S.projectId}`);
+            showProjectOverview();
+          },
+        }, 'delete')))))));
+  }
+  for (const err of p.profile_errors || []) {
+    nodes.push(el('div', { class: 'banner warn' },
+      el('b', {}, 'A profile file could not be read'), err));
+  }
+  nodes.push(el('div', { class: 'actions' },
+    el('button', { class: 'btn', onclick: () => showProfileForm() },
+      '+ Create Authentication Profile')));
+
+  // -- destination connections --------------------------------------------
+  nodes.push(el('h3', {}, 'Destination Connections'));
+  nodes.push(el('p', { class: 'muted' },
+    'Where this project writes to. A destination is defined once for the whole '
+    + 'workspace and referenced here, so two projects pointing at one warehouse '
+    + 'cannot hold two versions of it. Its credential is a reference to a '
+    + 'destination-side authentication profile — no password is stored in the '
+    + 'destination, and none is shown here.'));
+
+  const dests = p.destinations || [];
+  if (!dests.length) {
+    nodes.push(el('p', { class: 'muted' },
+      'None yet. Create one, or add a destination that already exists in the '
+      + 'workspace.'));
+  } else {
+    nodes.push(el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'name'), el('th', {}, 'type'), el('th', {}, 'connection'),
+        el('th', {}, 'credential'), el('th', {}, ''))),
+      el('tbody', {}, dests.map((d) => el('tr', {},
+        el('td', {},
+          d.state === 'missing'
+            ? el('span', { class: 'unknown-val' }, d.destination_id)
+            : el('button', {
+              class: 'btn ghost', style: 'padding:1px 8px',
+              onclick: () => showDestinationForm(d),
+            }, d.name),
+          d.state === 'missing'
+            ? el('div', { class: 'field-note cred-missing' }, d.detail)
+            : null,
+          (d.missing_config || []).length
+            ? el('div', { class: 'field-note cred-missing' },
+              `not configured yet: ${d.missing_config.join(', ')}`)
+            : null),
+        el('td', { class: 'mono' }, d.type || el('span', { class: 'unknown-val' }, '—')),
+        el('td', { class: 'mono' },
+          Object.entries(d.config || {}).length
+            ? Object.entries(d.config).map(([k, v]) => el('div', {}, `${k}=${v}`))
+            : el('span', { class: 'unknown-val' }, 'nothing configured')),
+        el('td', {},
+          d.auth && d.auth.state === 'ok'
+            ? credentialPill(d.auth.credential)
+            : el('span', { class: 'unknown-val' },
+              (d.auth && d.auth.detail) || 'no profile')),
+        el('td', {},
+          d.state !== 'missing' && d.type === 'snowflake'
+            ? el('button', {
+              class: 'btn ghost',
+              onclick: () => testDestination(d),
+            }, 'test')
+            : null,
+          el('button', {
+            class: 'btn ghost',
+            onclick: async () => {
+              if (!confirm(`Remove "${d.name || d.destination_id}" from this project?\n\n`
+                + 'The destination itself stays in the workspace and any other '
+                + 'project keeps using it — only this project\'s reference goes.')) return;
+              S.project = await api(
+                `/api/projects/${S.projectId}/destinations/${d.destination_id}`,
+                { method: 'DELETE' });
+              showProjectOverview();
+            },
+          }, 'remove')))))));
+  }
+  nodes.push(el('div', { id: 'destination-test' }));
+  nodes.push(el('div', { class: 'actions' },
+    el('button', { class: 'btn', onclick: () => showDestinationForm() },
+      '+ Create Destination Connection'),
+    el('button', { class: 'btn ghost', onclick: showAddDestination },
+      'Add existing destination'),
+    el('button', { class: 'btn ghost', onclick: showWorkspaceDestinations },
+      'manage destinations')));
+
+  // -- ingestion plans ----------------------------------------------------
+  nodes.push(el('h3', {}, 'Ingestion Plans'));
+  nodes.push(el('p', { class: 'muted' },
+    'A plan points at one saved request and one of this project\'s destinations. '
+    + 'Neither configuration is copied into it. The dataset is what you confirm — '
+    + 'the laboratory nominates record candidates and deliberately does not pick '
+    + 'one for you. Plans are not executable yet.'));
+
+  const plans = p.plans || [];
+  if (!plans.length) {
+    nodes.push(el('p', { class: 'muted' },
+      p.saved_requests.length
+        ? 'None yet.'
+        : 'None yet — a plan needs a saved request to use as its source.'));
+  } else {
+    nodes.push(el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'name'), el('th', {}, 'source'), el('th', {}, 'destination'),
+        el('th', {}, 'dataset'), el('th', {}, 'table'), el('th', {}, ''))),
+      el('tbody', {}, plans.map((pl) => el('tr', {},
+        el('td', {},
+          el('button', {
+            class: 'btn ghost', style: 'padding:1px 8px',
+            onclick: () => showPlanForm(pl),
+          }, pl.name)),
+        el('td', { class: 'mono' },
+          pl.source.state === 'ok'
+            ? el('div', {}, pl.source.name,
+              el('div', { class: 'field-note' },
+                `${pl.source.api_id} · ${pl.source.endpoint_id}`))
+            : el('span', { class: 'unknown-val cred-missing' }, pl.source.detail)),
+        el('td', { class: 'mono' },
+          pl.destination.state === 'ok'
+            ? el('div', {}, pl.destination.name,
+              el('div', { class: 'field-note' }, pl.destination.type))
+            : el('span', { class: 'unknown-val' }, pl.destination.detail)),
+        el('td', { class: 'mono' },
+          pl.dataset_path || el('span', { class: 'unknown-val' }, 'not confirmed')),
+        el('td', { class: 'mono' },
+          pl.destination_table || el('span', { class: 'unknown-val' }, 'not set')),
+        el('td', {},
+          // A run button appears when everything it needs is linked. When it is
+          // not, the row says what is missing instead of offering an action
+          // that would only answer with a refusal.
+          pl.ready_to_run
+            ? el('button', {
+              class: 'btn primary',
+              onclick: () => runPlan(pl),
+            }, 'Run')
+            : el('div', { class: 'field-note unknown-val' },
+              'needs ', pl.missing.join(', ')),
+          el('button', {
+            class: 'btn ghost',
+            onclick: async () => {
+              if (!confirm(`Delete ingestion plan "${pl.name}"?`)) return;
+              S.project = await api(`/api/projects/${S.projectId}/plans/${pl.id}`,
+                { method: 'DELETE' });
+              showProjectOverview();
+            },
+          }, 'delete')))))));
+  nodes.push(el('div', { id: 'plan-run' }));
+  }
+  for (const err of p.plan_errors || []) {
+    nodes.push(el('div', { class: 'banner warn' },
+      el('b', {}, 'An ingestion plan file could not be read'), err));
+  }
+  if (p.saved_requests.length) {
+    nodes.push(el('div', { class: 'actions' },
+      el('button', { class: 'btn', onclick: () => showPlanForm() },
+        '+ Create Ingestion Plan')));
+  }
+
+  // -- activity -----------------------------------------------------------
+  nodes.push(el('h3', {}, 'Activity'));
+  nodes.push(el('div', { id: 'project-activity' },
+    el('p', { class: 'muted' }, 'Loading…')));
+
+  ws.replaceChildren(el('div', { class: 'workspace' }, ...nodes.filter(Boolean)));
+  loadProjectActivity();
+}
+
+async function loadProjectActivity() {
+  const box = $('#project-activity');
+  if (!box) return;
+  let runs;
+  try {
+    runs = (await api(`/api/projects/${S.projectId}/runs?limit=25`)).runs;
+  } catch (e) {
+    box.replaceChildren(el('p', { class: 'muted' }, e.message));
+    return;
+  }
+  box.replaceChildren();
+  box.append(el('p', { class: 'muted' },
+    'Runs this project asked for, read out of the evidence tree by the origin each '
+    + 'run recorded. Evidence stays partitioned by API — a run observed an API, and '
+    + 'the project is only who asked. A run that recorded no origin is unattributed, '
+    + 'which is unknown rather than "no project", and is not listed here.'));
+
+  if (!runs.length) {
+    box.append(el('p', { class: 'muted' }, 'Nothing executed from this project yet.'));
+    return;
+  }
+  box.append(el('table', { class: 'rows' },
+    el('thead', {}, el('tr', {},
+      el('th', {}, 'run'), el('th', {}, 'api'), el('th', {}, 'endpoint'),
+      el('th', {}, 'origin'), el('th', {}, 'req'), el('th', {}, 'outcomes'))),
+    el('tbody', {}, runs.map((r) => el('tr', {},
+      el('td', { class: 'mono' }, r.run_id.replace('run-', '')),
+      el('td', {}, r.api_id),
+      el('td', { class: 'mono' }, r.endpoints.join(', ') || '—'),
+      el('td', {}, r.origin.kind === 'saved_request'
+        ? el('span', {}, r.origin.saved_request)
+        : el('span', { class: 'unknown-val' }, r.origin.kind)),
+      el('td', {}, String(r.request_count)),
+      el('td', {}, Object.entries(r.outcomes).map(([k, v]) =>
+        el('span', { class: `outcome o-${k}`, style: 'margin-right:4px' }, `${k} ${v}`))))))));
+}
+
+/* ── authentication profiles ───────────────────────────────────
+ *
+ * A profile is how the *user* authenticates; an endpoint's requirement is what
+ * the *provider* demands. The screens below never merge those two, and nothing
+ * here selects a profile on anybody's behalf: a selection is an act, recorded
+ * on the saved request.
+ */
+
+/** Which fields a type gives meaning to. The form shows only these. */
+const PROFILE_FIELDS = {
+  none: [],
+  api_key_header: ['parameter', 'secret_ref'],
+  api_key_query: ['parameter', 'secret_ref'],
+  bearer: ['scheme', 'secret_ref'],
+  basic: ['secret_ref'],
+  oauth2: ['scopes', 'secret_ref'],
+  openid_connect: ['scopes', 'secret_ref'],
+  mtls: [],
+};
+
+const PROFILE_LABELS = {
+  none: 'None', api_key_header: 'API Key · header', api_key_query: 'API Key · query',
+  bearer: 'Bearer Token', basic: 'Basic Auth', oauth2: 'OAuth2',
+  openid_connect: 'OpenID Connect', mtls: 'mTLS',
+};
+
+const EXECUTABLE_TYPES = new Set(['none', 'api_key_header', 'api_key_query', 'bearer']);
+
+const FIELD_LABELS = {
+  parameter: 'Parameter',
+  scheme: 'Scheme word',
+  scopes: 'Scopes',
+  secret_ref: 'Secret reference',
+};
+
+const FIELD_HELP = {
+  parameter: 'The header or query parameter the key travels in.',
+  scheme: 'The word before the token. Usually Bearer; OCPI sends Token.',
+  scopes: 'Space separated. Leave blank if undeclared — that is not the same as none, '
+    + 'and a requirement naming scopes will read it as unknown rather than satisfied.',
+  secret_ref: 'A reference, never a value. Resolved at the transport, behind the '
+    + 'redactor, and never stored here.',
+};
+
+function profileSends(p) {
+  if (p.type === 'api_key_header') return `${p.parameter} header`;
+  if (p.type === 'api_key_query') return `${p.parameter} query`;
+  if (p.type === 'bearer') return `Authorization: ${p.scheme}`;
+  return '—';
+}
+
+/** The credential, tri-state, never a value. */
+function credentialPill(c) {
+  if (!c) return el('span', { class: 'unknown-val' }, 'unknown');
+  const shape = { present: ['will-send', '✓ available'],
+    absent: ['cred-missing', '○ absent'],
+    unresolved: ['unknown-val', '? unresolved'],
+    not_required: ['dim', 'none needed'] }[c.status] || ['unknown-val', c.status];
+  return el('span', {},
+    el('span', { class: shape[0] }, shape[1]),
+    c.ref ? el('div', { class: 'field-note mono' }, c.ref) : null);
+}
+
+/** Step 1: the type. Step 2: only the fields that type gives meaning to. */
+function showProfileForm(existing = null) {
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+  S.profileDraft = existing
+    ? { category: 'both', ...existing, scopes: (existing.scopes || []).join(' ') }
+    : {
+      name: '', type: 'none', category: 'both', parameter: '', scheme: 'Bearer',
+      scopes: '', secret_ref: '',
+    };
+
+  const render = () => {
+    const d = S.profileDraft;
+    const fields = PROFILE_FIELDS[d.type] || [];
+    const grid = el('div', { class: 'grid' },
+      el('label', { for: 'pf-name' }, 'Name'),
+      el('div', {},
+        el('input', {
+          type: 'text', id: 'pf-name', value: d.name,
+          placeholder: 'OCM Production',
+          oninput: (e) => { d.name = e.target.value; },
+        }),
+        el('div', { class: 'field-note' },
+          'Yours to recognise. A filesystem-safe id is derived from it.')),
+      el('label', {}, 'Used for'),
+      el('div', {},
+        el('select', {
+          id: 'pf-category',
+          onchange: (e) => { d.category = e.target.value; },
+        }, [
+          ['both', 'Either side'],
+          ['source', 'Source connections'],
+          ['destination', 'Destination connections'],
+        ].map(([v, label]) => el('option', {
+          value: v, selected: v === d.category ? '' : null,
+        }, label))),
+        el('div', { class: 'field-note' },
+          'A warehouse password and an API key are both credentials and are not '
+          + 'interchangeable. A destination will only offer profiles usable on its '
+          + 'side, so a source key cannot be selected as a warehouse credential.')),
+      el('label', {}, 'Authentication type'),
+      el('div', {},
+        el('select', {
+          id: 'pf-type',
+          onchange: (e) => { d.type = e.target.value; render(); },
+        }, Object.keys(PROFILE_FIELDS).map((t) => el('option', {
+          value: t, selected: t === d.type ? '' : null,
+        }, PROFILE_LABELS[t]))),
+        !EXECUTABLE_TYPES.has(d.type)
+          ? el('div', { class: 'banner warn', style: 'margin-top:8px' },
+            el('b', {}, 'Configured, unsupported for execution'),
+            `${PROFILE_LABELS[d.type]} can be described and kept here, and it will take `
+            + 'part in matching. This build\'s transport cannot present it, so a request '
+            + 'selecting it is refused rather than sent unauthenticated. That is not the '
+            + 'same as the profile being invalid.')
+          : null),
+    );
+
+    for (const f of fields) {
+      grid.append(el('label', { for: `pf-${f}` }, FIELD_LABELS[f]));
+      grid.append(el('div', {},
+        el('input', {
+          type: 'text', id: `pf-${f}`, value: d[f] || '',
+          placeholder: f === 'secret_ref' ? 'ocm/prod-key' : '',
+          oninput: (e) => { d[f] = e.target.value; },
+        }),
+        el('div', { class: 'field-note' }, FIELD_HELP[f])));
+    }
+
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'ws-head' },
+        el('div', { class: 'ws-title' },
+          existing ? `Edit ${existing.name}` : 'Create Authentication Profile'),
+        el('div', { class: 'ws-sub' }, S.project ? S.project.name : S.projectId)),
+      el('p', { class: 'muted' },
+        'A profile describes what you can present. Which endpoints it satisfies is '
+        + 'worked out by matching it against what each endpoint requires — you do not '
+        + 'attach it to an API here.'),
+      grid,
+      el('div', { class: 'actions' },
+        el('button', { class: 'btn primary', onclick: () => saveProfile(existing) },
+          existing ? 'Save profile' : 'Create Profile'),
+        el('button', { class: 'btn ghost', onclick: showProjectOverview }, 'Cancel')),
+      el('div', { id: 'profile-error' })));
+  };
+  render();
+}
+
+/* ---------------------------------------------------------------------------
+ * Destination connections
+ *
+ * A destination is workspace-level and reached through a project, so these
+ * forms create/edit the shared definition and the project holds a reference.
+ * `config` is connection metadata only — the model has no field a credential
+ * could occupy, and the password is reached through the selected profile.
+ * ------------------------------------------------------------------------- */
+
+const SNOWFLAKE_FIELDS = ['account', 'user', 'warehouse', 'database', 'schema', 'role'];
+
+const SNOWFLAKE_HELP = {
+  account: 'Account identifier, e.g. ab12345.eu-west-1. Not a URL.',
+  user: 'The Snowflake login name. Its password comes from the profile below.',
+  warehouse: 'Optional. Not needed to test the connection.',
+  database: 'Optional.',
+  schema: 'Optional.',
+  role: 'Optional.',
+};
+
+/** Return to wherever the form was opened from. */
+function leaveDestinationForm() {
+  if (S.projectId) showProjectOverview(); else showWorkspaceDestinations();
+}
+
+async function showDestinationForm(existing = null) {
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+  // Read from the workspace rather than the open project's payload: this form
+  // is reachable with no project at all, and /api/profiles is the one source
+  // either way.
+  let allProfiles = [];
+  let usableTypes = {};
+  try {
+    allProfiles = (await api('/api/profiles')).profiles;
+    usableTypes = (await api('/api/destinations')).usable_profile_types || {};
+  } catch (e) {
+    toast(e.message);
+  }
+  S.destDraft = existing
+    ? {
+      name: existing.name || '', type: existing.type || 'snowflake',
+      auth_profile_id: existing.auth_profile_id || '',
+      ...Object.fromEntries(SNOWFLAKE_FIELDS.map((f) => [f, (existing.config || {})[f] || ''])),
+    }
+    : {
+      name: '', type: 'snowflake', auth_profile_id: '',
+      ...Object.fromEntries(SNOWFLAKE_FIELDS.map((f) => [f, ''])),
+    };
+
+  const render = () => {
+    const d = S.destDraft;
+    // Two filters, and the second is the one that matters. A profile has to be
+    // for this side, AND its type has to be something the destination can
+    // actually present: Snowflake authenticates with a user and a password, so
+    // an api_key_query profile cannot serve it however it is categorised.
+    // Offering one invites somebody to pick a credential that cannot work and
+    // read the refusal as their password being wrong.
+    const fits = usableTypes[d.type] || null;
+    const usable = allProfiles
+      .filter((pr) => pr.category === 'destination' || pr.category === 'both')
+      .filter((pr) => !fits || fits.includes(pr.type));
+
+    const grid = el('div', { class: 'grid' },
+      el('label', { for: 'df-name' }, 'Name'),
+      el('div', {},
+        el('input', {
+          type: 'text', id: 'df-name', value: d.name, placeholder: 'Analytics Warehouse',
+          oninput: (e) => { d.name = e.target.value; },
+        }),
+        el('div', { class: 'field-note' },
+          'Yours to recognise. A filesystem-safe id is derived from it.')),
+      el('label', {}, 'Type'),
+      el('div', {},
+        el('select', {
+          id: 'df-type', onchange: (e) => { d.type = e.target.value; render(); },
+        }, ['snowflake', 'http'].map((t) => el('option', {
+          value: t, selected: t === d.type ? '' : null,
+        }, t))),
+        el('div', { class: 'field-note' },
+          'Snowflake is the first warehouse this build can contact. Other '
+          + 'destinations are added when an integration needs one.')),
+    );
+
+    if (d.type === 'snowflake') {
+      for (const f of SNOWFLAKE_FIELDS) {
+        grid.append(el('label', { for: `df-${f}` }, f));
+        grid.append(el('div', {},
+          el('input', {
+            type: 'text', id: `df-${f}`, value: d[f] || '',
+            oninput: (e) => { d[f] = e.target.value; },
+          }),
+          el('div', { class: 'field-note' }, SNOWFLAKE_HELP[f])));
+      }
+    }
+
+    grid.append(el('label', {}, 'Authentication profile'));
+    grid.append(el('div', {},
+      el('select', {
+        id: 'df-profile',
+        onchange: (e) => { d.auth_profile_id = e.target.value; },
+      },
+      el('option', { value: '', selected: d.auth_profile_id ? null : '' }, '— none —'),
+      usable.map((pr) => el('option', {
+        value: pr.id, selected: pr.id === d.auth_profile_id ? '' : null,
+      }, `${pr.name} (${pr.type} · ${pr.category})`))),
+      el('div', { class: 'field-note' },
+        usable.length
+          ? `Destination-side profiles of type ${(fits || ['any']).join(' or ')}. `
+            + 'The password itself lives behind the profile\'s secret reference '
+            + 'and never in this destination.'
+          : `No profile fits yet. ${d.type} authenticates with `
+            + `${(fits || ['a credential']).join(' or ')}, so create one of that `
+            + 'type with category "destination" and it will appear here.')));
+
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'ws-head' },
+        el('div', { class: 'ws-title' },
+          existing ? `Edit ${existing.name}` : 'Create Destination Connection'),
+        el('div', { class: 'ws-sub' },
+          S.project ? S.project.name : 'workspace level')),
+      el('p', { class: 'muted' },
+        'Connection metadata here, credentials behind a profile reference. '
+        + 'Creating a destination contacts nothing — use Test Connection when you '
+        + 'want to find out whether it answers.',
+        S.projectId
+          ? ' A new destination is added to this project as well as the workspace.'
+          : ' Created at the workspace level; open a project to use it there.'),
+      grid,
+      el('div', { class: 'actions' },
+        el('button', { class: 'btn primary', onclick: () => saveDestination(existing) },
+          existing ? 'Save destination' : 'Create Destination'),
+        // Testing needs something to test, and the test route addresses a
+        // destination by id -- so this saves first and then connects, which is
+        // also what somebody means when they press it. The lifecycle stays
+        // create -> configure -> test -> ready; this just puts the third step
+        // where you are when you finish the second.
+        d.type === 'snowflake'
+          ? el('button', {
+            class: 'btn',
+            onclick: () => saveDestination(existing, { thenTest: true }),
+          }, existing ? 'Save and test connection' : 'Create and test connection')
+          : null,
+        el('button', { class: 'btn ghost', onclick: leaveDestinationForm }, 'Cancel')),
+      el('div', { id: 'destination-form-test' }),
+      el('div', { id: 'destination-error' })));
+  };
+  render();
+}
+
+async function saveDestination(existing, { thenTest = false } = {}) {
+  const d = S.destDraft;
+  const config = {};
+  if (d.type === 'snowflake') {
+    for (const f of SNOWFLAKE_FIELDS) if ((d[f] || '').trim()) config[f] = d[f].trim();
+  }
+  const body = {
+    name: d.name, type: d.type, config,
+    auth_profile_id: d.auth_profile_id || null,
+  };
+  try {
+    let saved;
+    // A destination reached from a project carries `destination_id`; one reached
+    // from the workspace list carries `id`. Either identifies the same file.
+    const editing = existing && (existing.destination_id || existing.id);
+    if (editing) {
+      saved = await api(`/api/destinations/${editing}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } else {
+      saved = await post('/api/destinations', body);
+      // Created inside a project, it is associated with that project too. The
+      // definition stays workspace-level; this is only the reference.
+      if (S.projectId) {
+        await post(`/api/projects/${S.projectId}/destinations`,
+          { destination_id: saved.id });
+      }
+    }
+    if (thenTest) {
+      // Stay on the form: a test that sends you to another screen makes you
+      // navigate back to fix whatever it just told you about.
+      if (S.projectId) S.project = await api(`/api/projects/${S.projectId}`);
+      toast(`Destination "${saved.name}" saved. Testing…`);
+      await testDestinationInto('#destination-form-test',
+        { ...saved, destination_id: saved.id });
+      return;
+    }
+    if (S.projectId) {
+      S.project = await api(`/api/projects/${S.projectId}`);
+      showProjectOverview();
+    } else {
+      await showWorkspaceDestinations();
+    }
+    toast(`Destination "${saved.name}" saved.`);
+  } catch (e) {
+    $('#destination-error').replaceChildren(
+      el('div', { class: 'banner warn' }, el('b', {}, 'Not saved'), e.message));
+  }
+}
+
+/** Associate a destination that already exists in the workspace. */
+async function showAddDestination() {
+  let listed;
+  try {
+    listed = (await api('/api/destinations')).destinations;
+  } catch (e) { toast(e.message); return; }
+
+  const already = new Set((S.project.destinations || []).map((d) => d.destination_id));
+  const free = listed.filter((d) => !already.has(d.id));
+  if (!free.length) {
+    toast(listed.length
+      ? 'Every workspace destination is already in this project.'
+      : 'No destinations exist yet. Create one first.');
+    return;
+  }
+  const choice = prompt(
+    'Destination id to add:\n\n'
+    + free.map((d) => `  ${d.id}  (${d.type})`).join('\n'));
+  if (!choice) return;
+  try {
+    S.project = await post(`/api/projects/${S.projectId}/destinations`,
+      { destination_id: choice.trim() });
+    showProjectOverview();
+    toast(`Added "${choice.trim()}" to this project.`);
+  } catch (e) { toast(e.message); }
+}
+
+/** Contact the destination, once, on an explicit click. */
+async function testDestination(d) {
+  return testDestinationInto('#destination-test', d);
+}
+
+async function testDestinationInto(selector, d) {
+  const box = $(selector);
+  if (box) {
+    box.replaceChildren(el('p', { class: 'muted' },
+      `Testing ${d.name}…`));
+  }
+  try {
+    const result = await post(`/api/destinations/${d.destination_id}/test`, {});
+    const tone = result.status === 'ok' ? 'ok' : 'warn';
+    if (box) {
+      box.replaceChildren(el('div', { class: `banner ${tone}` },
+        el('b', {}, `${d.name}: ${result.status}`),
+        result.detail,
+        el('div', { class: 'field-note mono' },
+          `probe ${result.probe} · `
+          + Object.entries(result.context || {}).map(([k, v]) => `${k}=${v}`).join(' '))));
+    }
+  } catch (e) {
+    if (box) {
+      box.replaceChildren(el('div', { class: 'banner warn' },
+        el('b', {}, 'Test failed to run'), e.message));
+    }
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Ingestion plans
+ * ------------------------------------------------------------------------- */
+
+function showPlanForm(existing = null) {
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+  const p = S.project;
+  S.planDraft = existing
+    ? {
+      name: existing.name || '',
+      saved_request_id: existing.saved_request_id || '',
+      destination_id: existing.destination_id || '',
+      dataset_path: existing.dataset_path || '',
+      destination_table: existing.destination_table || '',
+    }
+    : {
+      name: '',
+      saved_request_id: (p.saved_requests[0] || {}).id || '',
+      destination_id: '',
+      dataset_path: '',
+      destination_table: '',
+    };
+
+  const d = S.planDraft;
+  // Only this project's destinations. Choosing another project's warehouse is
+  // refused by the service too; not offering it is the honest interface.
+  const choices = (p.destinations || []).filter((x) => x.state !== 'missing');
+
+  const grid = el('div', { class: 'grid' },
+    el('label', { for: 'pl-name' }, 'Name'),
+    el('div', {},
+      el('input', {
+        type: 'text', id: 'pl-name', value: d.name, placeholder: 'Charge points nightly',
+        oninput: (e) => { d.name = e.target.value; },
+      })),
+    el('label', {}, 'Source'),
+    el('div', {},
+      el('select', {
+        id: 'pl-source',
+        onchange: (e) => { d.saved_request_id = e.target.value; },
+      }, p.saved_requests.map((r) => el('option', {
+        value: r.id, selected: r.id === d.saved_request_id ? '' : null,
+      }, `${r.name} — ${r.api_id}/${r.endpoint_id}`))),
+      el('div', { class: 'field-note' },
+        'A saved request in this project. The API, endpoint, target and '
+        + 'credential all resolve through it rather than being repeated here.')),
+    el('label', {}, 'Destination'),
+    el('div', {},
+      el('select', {
+        id: 'pl-dest',
+        onchange: (e) => { d.destination_id = e.target.value; },
+      },
+      el('option', { value: '', selected: d.destination_id ? null : '' },
+        '— choose later —'),
+      choices.map((x) => el('option', {
+        value: x.destination_id, selected: x.destination_id === d.destination_id ? '' : null,
+      }, `${x.name} (${x.type})`))),
+      el('div', { class: 'field-note' },
+        choices.length
+          ? 'One of this project\'s destination connections. The plan stores the '
+            + 'reference; no account, warehouse or credential is copied into it.'
+          : 'This project has no destinations yet. Add one and it will appear here.')),
+    el('label', { for: 'pl-dataset' }, 'Dataset path'),
+    el('div', {},
+      el('input', {
+        type: 'text', id: 'pl-dataset', value: d.dataset_path, placeholder: '$.data',
+        oninput: (e) => { d.dataset_path = e.target.value; },
+      }),
+      el('div', { class: 'field-note' },
+        'Which records to move, in $.a[].b notation. Your decision: the '
+        + 'laboratory nominates candidates with caveats and does not choose one. '
+        + 'Leave blank until you have confirmed it.')),
+    el('label', { for: 'pl-table' }, 'Destination table'),
+    el('div', {},
+      el('input', {
+        type: 'text', id: 'pl-table', value: d.destination_table,
+        placeholder: 'RAW.PUBLIC.CHARGE_POINTS',
+        oninput: (e) => { d.destination_table = e.target.value; },
+      }),
+      el('div', { class: 'field-note' },
+        'NAME, SCHEMA.NAME or DATABASE.SCHEMA.NAME. Created if it does not '
+        + 'exist, with the record in a VARIANT column plus provenance — no '
+        + 'schema is inferred from your data.')),
+  );
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' },
+        existing ? `Edit ${existing.name}` : 'Create Ingestion Plan'),
+      el('div', { class: 'ws-sub' }, p.name)),
+    el('p', { class: 'muted' },
+      'Two references and one decision. This plan is not executable — it records '
+      + 'what would move, from where, to where.'),
+    grid,
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: () => savePlan(existing) },
+        existing ? 'Save plan' : 'Create Plan'),
+      el('button', { class: 'btn ghost', onclick: showProjectOverview }, 'Cancel')),
+    el('div', { id: 'plan-error' })));
+}
+
+/** Run a plan: one request to the source, one write to the destination.
+ *
+ * Confirmed first, because it is the one action in the workbench that both
+ * spends request budget against a provider AND writes to somebody's warehouse.
+ */
+async function runPlan(pl) {
+  const mode = confirm(
+    `Run "${pl.name}"?\n\n`
+    + `This sends a real request to ${pl.source.api_id || 'the source'} and writes `
+    + `the result into ${pl.destination_table || 'the destination table'}.\n\n`
+    + 'OK = replace (truncate the table first)\n'
+    + 'Cancel = append (add to what is there)')
+    ? 'replace' : 'append';
+
+  const box = $('#plan-run');
+  if (box) box.replaceChildren(el('p', { class: 'muted' }, `Running ${pl.name}…`));
+  try {
+    const r = await post(`/api/projects/${S.projectId}/plans/${pl.id}/run`, { mode });
+    const load = r.load;
+    if (box) {
+      box.replaceChildren(el('div', { class: `banner ${load.loaded ? 'ok' : 'warn'}` },
+        el('b', {}, `${pl.name}: ${load.status}`),
+        load.detail,
+        el('div', { class: 'field-note mono' },
+          `${load.rows_offered} record(s) extracted at ${pl.dataset_path} · `
+          + `${load.rows_loaded} written · mode ${load.mode} · run ${r.run_id}`)));
+    }
+  } catch (e) {
+    if (box) {
+      box.replaceChildren(el('div', { class: 'banner warn' },
+        el('b', {}, 'The plan did not run'), e.message));
+    }
+  }
+}
+
+async function savePlan(existing) {
+  const d = S.planDraft;
+  const body = {
+    name: d.name,
+    saved_request_id: d.saved_request_id,
+    destination_id: d.destination_id || null,
+    dataset_path: d.dataset_path || null,
+    destination_table: d.destination_table || null,
+  };
+  try {
+    if (existing) {
+      await api(`/api/projects/${S.projectId}/plans/${existing.id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } else {
+      await post(`/api/projects/${S.projectId}/plans`, body);
+    }
+    S.project = await api(`/api/projects/${S.projectId}`);
+    showProjectOverview();
+    toast(`Plan "${d.name}" saved.`);
+  } catch (e) {
+    $('#plan-error').replaceChildren(
+      el('div', { class: 'banner warn' }, el('b', {}, 'Not saved'), e.message));
+  }
+}
+
+async function saveProfile(existing) {
+  const d = S.profileDraft;
+  const body = {
+    name: d.name,
+    type: d.type,
+    category: d.category || 'both',
+    parameter: d.parameter || null,
+    scheme: d.scheme || null,
+    scopes: (d.scopes || '').split(/\s+/).filter(Boolean),
+    secret_ref: d.secret_ref || null,
+  };
+  try {
+    if (existing) {
+      await api(`/api/profiles/${existing.id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } else {
+      await post('/api/profiles', body);
+    }
+    if (S.projectId) {
+      S.project = await api(`/api/projects/${S.projectId}`);
+      showProjectOverview();
+    } else {
+      await showWorkspaceProfiles();
+    }
+    toast(`Profile "${d.name}" saved.`);
+  } catch (e) {
+    $('#profile-error').replaceChildren(
+      el('div', { class: 'banner blocked' },
+        el('b', {}, 'The profile was not saved'), String(e.message)));
+  }
+}
+
+async function showProfile(profileId) {
+  const p = await api(`/api/profiles/${profileId}`);
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, p.name),
+      el('div', { class: 'ws-sub' }, PROFILE_LABELS[p.type] || p.type)),
+    !p.executable
+      ? el('div', { class: 'banner warn' },
+        el('b', {}, 'Configured, unsupported for execution'), p.unsupported_detail)
+      : null,
+    el('dl', { class: 'kv' },
+      el('dt', {}, 'Authentication'), el('dd', {}, PROFILE_LABELS[p.type] || p.type),
+      p.parameter ? el('dt', {}, 'Parameter') : null,
+      p.parameter ? el('dd', {}, p.parameter) : null,
+      p.type === 'bearer' ? el('dt', {}, 'Scheme') : null,
+      p.type === 'bearer' ? el('dd', {}, p.scheme) : null,
+      p.scopes.length ? el('dt', {}, 'Scopes') : null,
+      p.scopes.length ? el('dd', {}, p.scopes.join(' ')) : null,
+      el('dt', {}, 'Credential'), el('dd', {}, credentialPill(p.credential)),
+      el('dt', {}, 'Used by'), el('dd', {},
+        p.used_by
+          ? `${p.used_by.endpoints} endpoint(s) across ${p.used_by.apis} API(s)`
+          : 'unknown')),
+    el('p', { class: 'muted' },
+      'Used by is worked out now, by matching this profile against every endpoint '
+      + 'in this project. It is not stored — a second record of which endpoints a '
+      + 'profile fits would be a second thing that can be wrong.'),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn', onclick: () => showProfileForm(p) }, 'Edit'),
+      el('button', {
+        class: 'btn ghost',
+        onclick: () => (S.projectId ? showProjectOverview() : showWorkspaceProfiles()),
+      }, S.projectId ? '← back to project' : '← back to profiles'))));
+}
+
+/* ── Add API ───────────────────────────────────────────────────
+ *
+ * Two paths. From Library adds a reference to an API the laboratory already
+ * holds. New API reads a specification it does not, proposes a configuration
+ * from it, and creates the API once a person has confirmed it.
+ *
+ * The second path never silently widens what may be called at runtime: the
+ * hosts come from the servers the document declares, and they have to be
+ * approved before anything is written.
+ */
+
+function addApiTabs(active) {
+  return el('div', { class: 'tabs' },
+    el('button', {
+      class: 'tab' + (active === 'library' ? ' on' : ''),
+      onclick: () => showAddApi(),
+    }, 'From Library'),
+    el('button', {
+      class: 'tab' + (active === 'new' ? ' on' : ''),
+      onclick: () => showNewApi(),
+    }, 'New API'));
+}
+
+/** Add an API the laboratory already holds. A reference; nothing is copied. */
+async function showAddApi() {
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('p', { class: 'muted' }, 'Loading the library…')));
+
+  const apis = (await api('/api/apis')).apis;
+  const members = new Set((S.project?.members || []).map((m) => m.api_id));
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, 'Add API'),
+      el('div', { class: 'ws-sub' },
+        `to ${S.project ? S.project.name : S.projectId}`)),
+    addApiTabs('library'),
+    el('p', { class: 'muted' },
+      'Every API this laboratory already holds. Adding one stores a reference to it '
+      + 'in the project — its base URL, host allowlist, budget, credential reference, '
+      + 'endpoints and targets stay where they are defined and are not copied.'),
+    el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'API'), el('th', {}, 'provider'), el('th', {}, 'endpoints'),
+        el('th', {}, 'credential'), el('th', {}, ''))),
+      el('tbody', {}, apis.map((a) => el('tr', {},
+        el('td', {}, a.id, a.name ? el('div', { class: 'field-note' }, a.name) : null),
+        el('td', {}, a.provider || el('span', { class: 'unknown-val' }, 'unknown')),
+        el('td', {},
+          a.error
+            ? el('span', { class: 'cred-missing' }, 'entry does not load')
+            : String(a.endpoint_count),
+          !a.error && !a.endpoint_count
+            ? el('div', { class: 'field-note' },
+              'no endpoints imported; bench import first')
+            : null),
+        el('td', {}, a.auth ? credCell(a.auth) : ''),
+        el('td', {}, members.has(a.id)
+          ? el('span', { class: 'muted' }, 'in this project')
+          : el('button', {
+            class: 'btn', disabled: a.error ? true : null,
+            onclick: async () => {
+              try {
+                S.project = await post(
+                  `/api/projects/${S.projectId}/apis`, { api_id: a.id });
+                renderProjectNav();
+                showProjectOverview();
+                toast(`${a.id} added to ${S.project.name}.`);
+              } catch (e) { toast(e.message); }
+            },
+          }, 'add')))))),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn ghost', onclick: showProjectOverview }, '← back to project')),
+  ));
+}
+
+/** Step 1 of New API: what to read. */
+function showNewApi() {
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, 'Add API'),
+      el('div', { class: 'ws-sub' },
+        `to ${S.project ? S.project.name : S.projectId}`)),
+    addApiTabs('new'),
+    el('p', { class: 'muted' },
+      'Point this at an OpenAPI description. The laboratory reads it, shows you what '
+      + 'it found, and proposes a configuration — nothing is created until you confirm it.'),
+
+    el('div', { class: 'grid' },
+      el('label', { for: 'new-api-name' }, 'API name'),
+      el('div', {},
+        el('input', { type: 'text', id: 'new-api-name',
+          placeholder: 'left blank, the specification\'s own title is used' }),
+        el('div', { class: 'field-note' },
+          'The display name. A filesystem-safe id is derived from it and shown for '
+          + 'you to correct before anything is written.')),
+
+      el('label', { for: 'new-api-url' }, 'OpenAPI specification'),
+      el('div', {},
+        el('input', { type: 'text', id: 'new-api-url',
+          placeholder: 'https://example.com/openapi.json',
+          oninput: renderSpecSource }),
+        el('div', { class: 'or-rule' }, el('span', {}, 'or')),
+        el('div', { class: 'file-pick' },
+          // A real button rather than a styled <label for>: every button rule
+          // in the stylesheet is scoped `button.btn`, so a label wearing the
+          // class renders as bare text — which is exactly what it did.
+          el('button', {
+            class: 'btn', type: 'button',
+            onclick: () => $('#new-api-file').click(),
+          }, 'Choose JSON/YAML file'),
+          el('input', {
+            type: 'file', id: 'new-api-file', accept: '.json,.yaml,.yml',
+            style: 'display:none',
+            onchange: (e) => { S.specFile = e.target.files[0] || null; renderSpecSource(); },
+          }),
+          el('span', { id: 'spec-file-name', class: 'muted' })),
+        el('div', { class: 'field-note' },
+          'JSON or YAML, OpenAPI 3.x or Swagger 2.0. Use one source, not both. '
+          + 'A file is read from its contents, so its name and where it sits on your '
+          + 'machine are never sent and never recorded.'),
+        el('div', { class: 'field-note' },
+          'A specification is frequently served from a different host than the API '
+          + 'itself, which is fine either way — reading a description of an API is not '
+          + 'permission to call one.'),
+        el('div', { id: 'spec-source-note' })),
+    ),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', id: 'analyze-btn', onclick: doAnalyze },
+        'Analyze API'),
+      el('button', { class: 'btn ghost', onclick: showProjectOverview }, 'Cancel')),
+    el('div', { id: 'analyze-box' }),
+  ));
+  renderSpecSource();
+}
+
+const bytesLabel = (n) =>
+  n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB`
+    : `${(n / 1024 / 1024).toFixed(1)} MB`;
+
+/** Which source is selected, and whether that is a usable answer.
+ *
+ * Two sources filled is not resolved by preferring one: which one was meant is
+ * genuinely unknown, and silently analysing the URL while a file sits selected
+ * is how somebody creates an API from a document they did not intend.
+ */
+function specSource() {
+  const url = ($('#new-api-url')?.value || '').trim();
+  if (url && S.specFile) return { state: 'both' };
+  if (url) return { state: 'url', url };
+  if (S.specFile) return { state: 'file' };
+  return { state: 'none' };
+}
+
+function renderSpecSource() {
+  const name = $('#spec-file-name');
+  if (name) {
+    name.replaceChildren();
+    if (S.specFile) {
+      append(name,
+        el('code', {}, S.specFile.name), ` · ${bytesLabel(S.specFile.size)} `,
+        el('button', {
+          class: 'btn ghost', style: 'padding:1px 8px;margin-left:6px',
+          onclick: () => {
+            S.specFile = null;
+            const input = $('#new-api-file');
+            if (input) input.value = '';
+            renderSpecSource();
+          },
+        }, 'clear'));
+    }
+  }
+
+  const source = specSource();
+  const note = $('#spec-source-note');
+  if (note) {
+    note.replaceChildren();
+    if (source.state === 'both') {
+      note.append(el('div', { class: 'banner warn' },
+        el('b', {}, 'Two sources given'),
+        'Use a URL or a file, not both. Clear one of them — the laboratory will not '
+        + 'pick for you, because which document you meant is not something it can know.'));
+    }
+  }
+  const button = $('#analyze-btn');
+  if (button) button.disabled = source.state === 'none' || source.state === 'both';
+}
+
+async function doAnalyze() {
+  const source = specSource();
+  if (source.state === 'none') {
+    toast('Give a specification URL, or choose a JSON/YAML file.');
+    return;
+  }
+  if (source.state === 'both') {
+    toast('Use one source, not both. Clear the URL or the file.');
+    return;
+  }
+  const name = $('#new-api-name').value.trim();
+  const box = $('#analyze-box');
+  box.replaceChildren(el('p', { class: 'muted' },
+    el('span', { class: 'spinner' }),
+    source.state === 'url'
+      ? ' Fetching and reading the specification…'
+      : ' Reading the specification…'));
+
+  try {
+    // Both branches end at the same handler, because from the bytes onward the
+    // backend runs one implementation.
+    S.draft = source.state === 'url'
+      ? await post('/api/apis/analyze', { url: source.url, name: name || null })
+      : await api(
+        `/api/apis/analyze/upload${name ? `?name=${encodeURIComponent(name)}` : ''}`,
+        { method: 'POST', body: S.specFile });
+    box.replaceChildren(reviewCard(S.draft));
+  } catch (e) {
+    box.replaceChildren(el('div', { class: 'banner blocked' },
+      el('b', {}, 'The specification could not be used'), String(e.message)));
+  }
+}
+
+/** How a proposed value was arrived at. Defaults must look like defaults. */
+const ORIGIN_LABEL = {
+  detected: { cls: 'spec', title: 'read straight out of the specification' },
+  proposed: { cls: 'heuristic', title: 'derived from what the specification declared' },
+  default: { cls: 'operator', title: 'the laboratory\'s default — the document said nothing' },
+  user: { cls: 'operator', title: 'you supplied it' },
+};
+
+function origin(o) {
+  const shape = ORIGIN_LABEL[o] || ORIGIN_LABEL.default;
+  return el('span', { class: `basis ${shape.cls}`, title: shape.title }, o);
+}
+
+/** Step 2 of New API: what was found, what is proposed, and the boundary. */
+function reviewCard(draft) {
+  const a = draft.analysis;
+  const p = draft.proposal;
+  const card = el('div', {});
+
+  // -- what the document says --------------------------------------------
+  card.append(el('h3', {}, 'Detected'));
+  card.append(el('p', { class: 'muted' },
+    draft.spec_uri
+      ? ['fetched from ', el('code', {}, draft.spec_uri)]
+      // No filename: it never left the browser, so there is none to show.
+      : ['uploaded document · ', bytesLabel(draft.byte_length), ' · ',
+        el('code', {}, draft.media_type)]));
+  if (a.warnings.length) {
+    for (const w of a.warnings) {
+      card.append(el('div', { class: 'banner warn' }, w));
+    }
+  }
+  card.append(el('dl', { class: 'kv' },
+    el('dt', {}, 'OpenAPI version'), el('dd', {}, a.openapi_version),
+    el('dt', {}, 'title'), el('dd', {}, a.title || el('span', { class: 'unknown-val' }, 'not declared')),
+    el('dt', {}, 'API version'), el('dd', {}, a.api_version || el('span', { class: 'unknown-val' }, 'not declared')),
+    el('dt', {}, 'operations'), el('dd', {},
+      `${a.operation_count} across ${a.path_count} path(s)`
+      + (Object.keys(a.methods).length
+        ? ` · ${Object.entries(a.methods).map(([m, n]) => `${m} ${n}`).join(', ')}` : '')),
+    el('dt', {}, 'servers'), el('dd', {},
+      a.servers.length
+        ? a.servers.map((s) => el('div', {}, s))
+        : el('span', { class: 'unknown-val' }, 'none declared')),
+    el('dt', {}, 'security'), el('dd', {},
+      a.security_schemes.length
+        ? a.security_schemes.map((s) => el('div', {},
+          `${s.name}: ${s.type}${s.scheme ? ` (${s.scheme})` : ''} — `,
+          el('span', { class: s.support === 'supported' ? '' : 'unknown-val' }, s.support)))
+        : el('span', { class: 'unknown-val' }, 'none declared')),
+  ));
+
+  // -- the proposal -------------------------------------------------------
+  card.append(el('h3', {}, 'Proposed configuration'));
+  card.append(el('p', { class: 'muted' },
+    'Every value below says how it was arrived at. Anything marked ',
+    origin('default'), ' is the laboratory\'s choice, not the provider\'s.'));
+
+  const grid = el('div', { class: 'grid' });
+  const row = (label, node, note) => {
+    grid.append(el('label', {}, label));
+    grid.append(el('div', {}, node, note ? el('div', { class: 'field-note' }, note) : null));
+  };
+
+  row('Display name',
+    el('input', { type: 'text', id: 'cfg-name', value: p.name.value }),
+    [origin(p.name.origin), ' ', p.name.note || '']);
+  row('API id',
+    el('input', { type: 'text', id: 'cfg-api-id', value: p.api_id.value }),
+    [origin(p.api_id.origin),
+      ' the directory and URL name. Lowercase, digits and underscores; an id already '
+      + 'in the laboratory is refused rather than overwritten.']);
+
+  // Server choice. It reaches every endpoint's `operation.server`, which
+  // outranks base_url in the planner — so choosing here actually decides where
+  // requests go, rather than being contradicted by the endpoint files.
+  if (p.servers.length > 1) {
+    const sel = el('select', { id: 'cfg-server' },
+      p.servers.map((s, i) => el('option',
+        { value: s, selected: i === 0 ? '' : null }, s)));
+    row('Server', sel,
+      [origin('detected'),
+        ` the document declares ${p.servers.length} servers. The one you pick becomes `
+        + 'the base URL and the root of every imported endpoint.']);
+  } else {
+    row('Base URL',
+      el('input', { type: 'text', id: 'cfg-base-url', value: p.base_url.value }),
+      [origin(p.base_url.origin), ' ', p.base_url.note || '']);
+  }
+
+  const auth = p.auth;
+  row('Authentication',
+    el('div', { class: 'mono' }, auth.mode.value),
+    [origin(auth.mode.origin), ' ', auth.mode.note || '']);
+  if (auth.secret_ref.value) {
+    row('Credential reference',
+      el('div', { class: 'mono' }, auth.secret_ref.value),
+      [origin(auth.secret_ref.origin), ' ', auth.secret_ref.note || '']);
+  }
+
+  row('Request budget',
+    el('div', {},
+      el('input', { type: 'text', id: 'cfg-max-requests',
+        value: String(p.budget.max_requests.value), style: 'width:80px' }),
+      ' requests, minimum ',
+      el('input', { type: 'text', id: 'cfg-interval',
+        value: String(p.budget.min_interval_seconds.value), style: 'width:80px' }),
+      ' s apart'),
+    [origin('default'),
+      ' a hard cap. The runtime aborts rather than throttles when it is reached.']);
+
+  card.append(grid);
+
+  if (!auth.executable) {
+    card.append(el('div', { class: 'banner warn' },
+      el('b', {}, 'Authentication detected, not supported for execution'),
+      auth.note));
+  } else if (auth.secret_ref.value) {
+    card.append(el('div', { class: 'banner info' },
+      el('b', {}, `Credential required: ${auth.secret_ref.value}`),
+      auth.note,
+      auth.env_var
+        ? el('div', { class: 'field-note' },
+          `Export $${auth.env_var} before starting the workbench. Until then requests `
+          + 'go out unauthenticated and whatever comes back is the observation.')
+        : null));
+  }
+
+  // -- the security boundary ---------------------------------------------
+  card.append(el('h3', {}, 'Security boundary'));
+  card.append(el('p', { class: 'muted' },
+    'The only hosts a request may be sent to. Read from the servers the document '
+    + 'declares — not from where the specification itself was downloaded, because '
+    + 'fetching a description of an API grants nothing at runtime. A request to any '
+    + 'other host fails closed.'));
+  card.append(el('div', { class: 'grid' },
+    el('label', { for: 'cfg-hosts' }, 'Allowed hosts'),
+    el('div', {},
+      el('input', { type: 'text', id: 'cfg-hosts',
+        value: (p.allowed_hosts.value || []).join(', ') }),
+      el('div', { class: 'field-note' },
+        origin(p.allowed_hosts.origin), ' ', p.allowed_hosts.note || '',
+        ' Comma separated; edit deliberately.'))));
+  card.append(el('label', { class: 'approve' },
+    el('input', { type: 'checkbox', id: 'cfg-approve' }),
+    ' I have read the hosts above and approve them for runtime execution'));
+
+  card.append(el('div', { class: 'actions' },
+    el('button', { class: 'btn primary', onclick: doCreateApi }, 'Create API'),
+    el('button', {
+      class: 'btn ghost',
+      onclick: async () => {
+        await post(`/api/apis/analyze/${draft.draft_id}/discard`, {});
+        S.draft = null;
+        showNewApi();
+      },
+    }, 'Cancel')));
+  return card;
+}
+
+async function doCreateApi() {
+  const draft = S.draft;
+  if (!draft) { toast('Analyze a specification first.'); return; }
+  const value = (id) => ($(`#${id}`) ? $(`#${id}`).value.trim() : '');
+
+  const server = $('#cfg-server') ? $('#cfg-server').value : value('cfg-base-url');
+  const config = {
+    api_id: value('cfg-api-id'),
+    name: value('cfg-name'),
+    provider: draft.proposal.provider.value,
+    base_url: server,
+    server,
+    tier: draft.proposal.tier.value,
+    allowed_hosts: value('cfg-hosts').split(',').map((h) => h.trim()).filter(Boolean),
+    auth_mode: draft.proposal.auth.mode.value,
+    auth_secret_ref: draft.proposal.auth.secret_ref.value,
+    auth_header_name: draft.proposal.auth.header_name.value,
+    auth_query_param: draft.proposal.auth.query_param.value,
+    auth_required: draft.proposal.auth.required.value,
+    max_requests: Number(value('cfg-max-requests')),
+    min_interval_seconds: Number(value('cfg-interval')),
+    approved_hosts: $('#cfg-approve').checked,
+  };
+
+  const box = $('#analyze-box');
+  const busy = el('p', { class: 'muted' },
+    el('span', { class: 'spinner' }), ' Creating the API and importing its endpoints…');
+  box.append(busy);
+  try {
+    const created = await post('/api/apis', {
+      draft_id: draft.draft_id, config, project: S.projectId,
+    });
+    S.draft = null;
+    S.project = await api(`/api/projects/${S.projectId}`);
+    renderProjectNav();
+
+    box.replaceChildren(el('div', { class: 'card' },
+      el('h4', {}, 'API created'),
+      el('dl', { class: 'kv' },
+        el('dt', {}, 'name'), el('dd', {}, created.name),
+        el('dt', {}, 'id'), el('dd', {}, created.api_id),
+        el('dt', {}, 'endpoints'), el('dd', {}, `${created.endpoint_count} imported`),
+        el('dt', {}, 'specification'), el('dd', {},
+          created.spec_uri
+            || 'uploaded document, stored content-addressed in the corpus'),
+        el('dt', {}, 'artifact'), el('dd', {}, created.artifact_id)),
+      el('p', { class: 'muted' },
+        'It is now an API like any other: the same loader reads it, the same planner '
+        + 'builds its requests and the same evidence tree records them.'),
+      el('div', { class: 'actions' },
+        el('button', {
+          class: 'btn primary', onclick: () => selectApi(created.api_id),
+        }, 'Open API'),
+        el('button', { class: 'btn ghost', onclick: showProjectOverview },
+          '← back to project'))));
+    toast(`${created.name} created — ${created.endpoint_count} endpoints imported.`);
+  } catch (e) {
+    busy.remove();
+    box.append(el('div', { class: 'banner blocked' },
+      el('b', {}, 'The API was not created'), String(e.message),
+      el('div', { class: 'field-note' },
+        'Nothing was kept: a failure part-way through removes whatever it had written.')));
+  }
+}
+
+/* ── the corpus, as a browsable list ───────────────────────── */
 
 async function loadApis() {
   const list = $('#api-list');
@@ -170,22 +2036,24 @@ async function loadApis() {
         el('span', { class: 'meta cred-missing' }, 'invalid: ' + a.error)));
       continue;
     }
-    const credMissing = a.auth.env_var && !a.auth.credential_present;
+    // Three states, never two. `no key` and `key state unknown` send an
+    // operator to two different places, and a boolean can only say one of them.
+    const cred = credState(a.auth);
     list.append(el('button', {
       class: 'api-item' + (a.id === S.apiId ? ' active' : ''),
       // The visible label lives in nested spans, so the button needs its own
       // name: without one it is anonymous to a screen reader.
       'aria-label': `${a.id}, ${a.endpoint_count} endpoints`
-        + (credMissing ? ', credential missing' : ''),
+        + (cred.flag ? `, credential ${cred.status}` : ''),
       'aria-current': a.id === S.apiId ? 'true' : null,
       onclick: () => selectApi(a.id),
     },
       el('span', { class: 'name' }, a.id),
-      el('span', { class: 'meta' + (credMissing ? ' cred-missing' : '') },
+      el('span', { class: 'meta' + (cred.flag ? ' cred-missing' : '') },
         `${a.endpoint_count} ep`,
         a.specifications.length > 1 ? ` · ${a.specifications.length} specs` : '',
         a.run_count ? ` · ${a.run_count} runs` : '',
-        credMissing ? ' · no key' : ''),
+        cred.flag ? ` · ${cred.short}` : ''),
     ));
   }
 }
@@ -193,7 +2061,10 @@ async function loadApis() {
 async function selectApi(apiId) {
   S.apiId = apiId;
   S.endpointId = null;
+  S.targetId = null;
   S.detail = null;
+  S.savedRequestId = null;
+  S.savedRequestName = null;
   S.offset = 0;
   S.query = '';
   S.methods = new Set();
@@ -201,22 +2072,32 @@ async function selectApi(apiId) {
   $('#endpoint-search').value = '';
   $('#endpoint-pane').hidden = false;
   $('#endpoint-pane-title').textContent = `${apiId} · endpoints`;
-  await loadApis();
+  // The left column keeps showing whatever context we came in through: a
+  // project's members, or the library. Re-deriving it from the corpus here
+  // would silently drop the user out of their project.
+  if (S.view === 'project') renderProjectNav(); else await loadApis();
   await loadEndpoints();
   renderMethodFilters();
   await showApiOverview();
-  location.hash = `#/${apiId}`;
+  location.hash = S.projectId ? `#/p/${S.projectId}/a/${apiId}` : `#/${apiId}`;
   crumbs();
 }
 
 function crumbs() {
   const c = $('#crumbs');
   c.replaceChildren();
+  if (S.projectId) {
+    c.append(el('b', {}, S.project ? S.project.name : S.projectId));
+    if (S.apiId) c.append(' / ');
+  }
   if (!S.apiId) return;
   c.append(el('b', {}, S.apiId));
   if (S.detail) {
     c.append(' / ', el('span', { class: `method ${S.detail.operation.method}` },
       S.detail.operation.method), ' ', S.detail.operation.path);
+  }
+  if (S.savedRequestName) {
+    c.append(' / ', el('span', { class: 'saved-chip' }, S.savedRequestName));
   }
 }
 
@@ -272,7 +2153,14 @@ function renderEndpoints() {
       el('span', { class: `method ${e.method}` }, e.method),
       el('span', {},
         el('span', { class: 'path' }, e.path),
-        e.summary ? el('span', { class: 'sum' }, e.summary) : null),
+        e.summary ? el('span', { class: 'sum' }, e.summary) : null,
+        // A compact signal so 318 endpoints can be scanned for the ones whose
+        // authentication needs attention. `unknown` is left blank rather than
+        // marked: it is the common state and a badge on every row is noise.
+        e.security_state && e.security_state !== 'unknown'
+          ? el('span', { class: `sec-tag ${e.security_state}` },
+            (SECURITY_STATE[e.security_state] || {}).label || e.security_state)
+          : null),
     ));
   }
 
@@ -298,8 +2186,66 @@ $('#endpoint-search').addEventListener('input', (ev) => {
 
 /* ── API overview ──────────────────────────────────────────── */
 
+/** The funnel. Its whole job is keeping five reasons for "no data" apart. */
+function surfaceCard(s) {
+  const rows = [
+    funnelRow('documented', s.documented, s.documented_basis),
+    funnelRow('acquired', s.acquired,
+      `${s.acquired_artifacts} specification artifact(s) in the corpus`),
+    funnelRow('imported', s.imported, 'endpoint definitions on disk'),
+    funnelRow('constructible', s.constructible, 'the planner can build a full request'),
+    funnelRow('blocked', s.blocked,
+      Object.entries(s.blocked_by_reason).map(([k, v]) => `${k} ${v}`).join(' · ')
+      || 'nothing blocked', s.blocked ? 'warn' : null),
+    funnelRow('requested', s.requested, `${s.never_requested} never tried`),
+    funnelRow('http success', s.http_success, 'some request returned 2xx'),
+    funnelRow('returned data', s.returned_data, 'a 2xx payload held record candidates',
+      s.returned_data ? 'ok' : null),
+    funnelRow('returned empty', s.returned_empty,
+      'answered 2xx with a payload containing no records — a fact about the data'),
+    funnelRow('not counted', s.data_uncounted,
+      'answered 2xx and nobody inspected the payload. NOT the same as "no data"',
+      s.data_uncounted ? 'warn' : null),
+    funnelRow('structurally understood', s.structurally_understood,
+      'the inspector characterised the body'),
+    funnelRow('unresolved', s.unresolved, 'something is unaccounted for',
+      s.unresolved ? 'bad' : null),
+  ];
+
+  const card = el('div', { class: 'card' },
+    el('h4', {}, 'Surface funnel'),
+    el('table', { class: 'rows ladder' }, el('tbody', {}, rows)));
+
+  if (s.acquisition_gap > 0) {
+    card.append(el('div', { class: 'banner warn' },
+      el('b', {}, `Acquisition gap: ${s.acquisition_gap} operation(s) documented but not acquired`),
+      s.acquisition_gap_note
+      || 'The provider documents more than the corpus holds. This is not "the endpoint '
+      + 'does not work" — it is "we never fetched the specification".'));
+  }
+  const cred = credState(s.credential);
+  if (cred.flag) {
+    card.append(el('div', { class: `banner ${cred.tone}` },
+      el('b', {}, `Credential ${cred.label}: ${credRef(s.credential)}`),
+      cred.status === 'unresolved'
+        ? 'The secret provider could not answer. Whether a credential exists is UNKNOWN — '
+          + 'the funnel below cannot be read as "we have no key".'
+        : s.credential.authentication.required
+          ? 'Runtime is blocked for this API. Nothing below the "requested" row can move '
+            + 'until it is set.'
+          : 'This API is configured to proceed without one. Note that a provider may still '
+            + 'refuse — check the observed statuses rather than this flag.',
+      el('br', {}), el('span', { class: 'dim' }, s.credential.credential.detail)));
+  }
+  return card;
+}
+
 async function showApiOverview() {
-  const o = await api(`/api/apis/${S.apiId}/overview`);
+  const [o, surface] = await Promise.all([
+    api(`/api/apis/${S.apiId}/overview`),
+    api(`/api/apis/${S.apiId}/surface`),
+  ]);
+  S.surface = surface;
   const a = S.api;
   $('#welcome').hidden = true;
   const ws = $('#workspace');
@@ -312,6 +2258,8 @@ async function showApiOverview() {
 
     a.notes ? el('div', { class: 'banner info' }, a.notes) : null,
 
+    surfaceCard(surface),
+
     el('div', { class: 'split' },
       el('div', { class: 'card' },
         el('h4', {}, 'Surface'),
@@ -322,15 +2270,16 @@ async function showApiOverview() {
           el('dt', {}, 'Requests recorded'), el('dd', {}, String(o.request_count)),
           el('dt', {}, 'Last run'), el('dd', {}, o.last_run || 'never'),
         )),
+      targetsCard(a),
       el('div', { class: 'card' },
         el('h4', {}, 'Access'),
         el('dl', { class: 'kv' },
-          el('dt', {}, 'Auth mode'), el('dd', {}, a.auth.mode),
-          el('dt', {}, 'Credential'), el('dd', {},
-            a.auth.env_var
-              ? el('span', { class: a.auth.credential_present ? '' : 'unknown-val' },
-                `$${a.auth.env_var} ${a.auth.credential_present ? 'present' : 'ABSENT'}`)
-              : 'none required'),
+          el('dt', {}, 'Authentication'), el('dd', {},
+            a.auth.authentication.configured
+              ? `${a.auth.authentication.mode}, `
+                + (a.auth.authentication.required ? 'required' : 'optional')
+              : 'not configured for this API'),
+          el('dt', {}, 'Credential'), el('dd', {}, credCell(a.auth)),
           el('dt', {}, 'Methods allowed'), el('dd', {}, a.allowed_methods.join(', ')),
           el('dt', {}, 'Hosts allowed'), el('dd', {}, a.allowed_hosts.join(', ')),
           el('dt', {}, 'Budget'), el('dd', {},
@@ -393,21 +2342,59 @@ function countTable(obj, empty) {
 
 /* ── endpoint workspace ────────────────────────────────────── */
 
-async function openEndpoint(endpointId) {
+async function openEndpoint(endpointId, saved = null) {
   S.endpointId = endpointId;
-  S.detail = await api(`/api/apis/${S.apiId}/endpoints/${endpointId}`);
-  S.values = {};
-  S.headers = [];
-  S.accept = S.detail.runtime.accept;
-  S.experiments = new Set(['basic', 'shape']);
-  S.expSettings = {};
+  if (saved) S.targetId = saved.target_id || null;
+  const q = new URLSearchParams();
+  if (S.targetId) q.set('target', S.targetId);
+  // The project is context, not identity: a query parameter, so the endpoint
+  // keeps one URL whichever project you reached it through.
+  if (S.projectId) q.set('project', S.projectId);
+  S.detail = await api(`/api/apis/${S.apiId}/endpoints/${endpointId}`
+    + (q.toString() ? `?${q}` : ''));
+
+  // A saved request fills the caller layer and nothing else. Every value it
+  // does not mention is still resolved by the planner from the layers below,
+  // which is why an empty override set is a perfectly ordinary saved request.
+  S.savedRequestId = saved ? saved.id : null;
+  S.savedRequestName = saved ? saved.name : null;
+  S.authProfileId = saved ? (saved.auth_profile_id || null) : null;
+  S.values = saved ? { ...saved.parameters } : {};
+  S.headers = saved
+    ? Object.entries(saved.headers || {}).map(([name, value]) => ({ name, value }))
+    : [];
+  S.accept = (saved && saved.accept) || S.detail.runtime.accept;
+  S.experiments = new Set(saved && saved.experiments && saved.experiments.length
+    ? saved.experiments : ['basic', 'shape']);
+  S.expSettings = saved ? { ...(saved.experiment_config || {}) } : {};
   S.lastRun = null;
   S.compareWith = null;
   S.tab = 'request';
-  location.hash = `#/${S.apiId}/${endpointId}`;
+  location.hash = S.projectId
+    ? (saved ? `#/p/${S.projectId}/r/${saved.id}`
+      : `#/p/${S.projectId}/a/${S.apiId}/${endpointId}`)
+    : `#/${S.apiId}/${endpointId}`;
   renderEndpoints();
   renderWorkspace();
   crumbs();
+}
+
+/** Reopen a saved request: the same workspace, with the caller layer restored. */
+async function openSavedRequest(requestId) {
+  let saved;
+  try {
+    saved = await api(`/api/projects/${S.projectId}/requests/${requestId}`);
+  } catch (e) { toast(e.message); return; }
+
+  if (saved.state === 'api_missing' || saved.state === 'endpoint_missing') {
+    // The intent survives; what it points at does not. Say so rather than
+    // opening an empty workspace or quietly dropping the saved request.
+    toast(saved.detail, { sticky: true });
+    return;
+  }
+  if (S.apiId !== saved.api_id) await selectApi(saved.api_id);
+  await openEndpoint(saved.endpoint_id, saved);
+  if (saved.state === 'target_missing') toast(saved.detail, { sticky: true });
 }
 
 function renderWorkspace() {
@@ -418,6 +2405,7 @@ function renderWorkspace() {
 
   const tabs = [
     ['request', 'Request'],
+    ['state', 'State'],
     ['documentation', 'Documentation'],
     ['experiments', `Experiments`],
     ['response', 'Result'],
@@ -432,8 +2420,16 @@ function renderWorkspace() {
       el('div', { class: 'ws-sub' },
         d.operation.summary || 'no summary in the specification'),
       el('div', { class: 'ws-sub mono' },
-        isUnknown(d.operation.server) ? d.api.base_url : d.operation.server),
+        d.target.base_url,
+        el('span', { class: 'dim' }, `  ← ${d.target.server_source}`)),
     ),
+    targetSelector(d.api.targets, async (id) => {
+      S.targetId = id;
+      // Re-fetch: the credential state, the effective root and every value the
+      // planner would send can all differ per connection, and showing a stale
+      // one is how a preview stops matching the request it describes.
+      await openEndpoint(S.endpointId);
+    }),
     credentialBanner(d),
     d.disabled ? el('div', { class: 'banner warn' },
       el('b', {}, 'Disabled for batch runs'),
@@ -451,30 +2447,299 @@ function renderWorkspace() {
 
   const body = $('#tab-body');
   if (S.tab === 'request') body.replaceChildren(...requestTab(d));
+  else if (S.tab === 'state') body.replaceChildren(...stateTab(d));
   else if (S.tab === 'documentation') body.replaceChildren(...docTab(d));
   else if (S.tab === 'experiments') body.replaceChildren(...experimentsTab(d));
   else if (S.tab === 'response') body.replaceChildren(...resultTab());
   else if (S.tab === 'history') { body.replaceChildren(el('p', { class: 'muted' }, 'Loading…')); loadHistory(); }
 }
 
+/* ── credentials ───────────────────────────────────────────────
+ *
+ * A credential has three states and the UI renders three. `absent` and
+ * `unresolved` are different problems with different next actions — "export the
+ * variable" versus "the secret provider could not answer" — and merging them
+ * would send an operator to add a key that may already be there. The value
+ * itself never arrives here: the API hands over a status, a reason and a
+ * reference, and there is nowhere in that payload for a secret to sit.
+ */
+
+const CRED = {
+  present: { tone: 'info', label: 'available', short: 'key set', flag: false },
+  absent: { tone: 'blocked', label: 'missing', short: 'no key', flag: true },
+  unresolved: { tone: 'warn', label: 'state unknown', short: 'key unknown', flag: true },
+};
+
+function credState(auth) {
+  const status = (auth.credential && auth.credential.status) || 'absent';
+  const shape = CRED[status] || CRED.absent;
+  // An API that declares no authentication has no credential problem to report.
+  const flag = shape.flag && auth.authentication.configured;
+  return { status, ...shape, flag };
+}
+
+/** The reference, never the value. */
+function credRef(auth) {
+  const c = auth.credential || {};
+  return c.secret_ref || (c.env_var ? `env:${c.env_var}` : 'no reference declared');
+}
+
+function credCell(auth) {
+  if (!auth.authentication.configured) return 'none required';
+  const c = credState(auth);
+  return el('span', { class: c.status === 'present' ? '' : 'unknown-val' },
+    `${credRef(auth)} — ${c.status}`);
+}
+
+/** Pick a connection. Absent for an API that declares none. */
+function targetSelector(targets, onchange) {
+  if (!targets || !targets.length) return null;
+  return el('div', { class: 'grid' },
+    el('label', { for: 'target-select' }, 'Target'),
+    el('div', {},
+      el('select', {
+        id: 'target-select',
+        onchange: (e) => onchange(e.target.value || null),
+      },
+        el('option', { value: '', selected: !S.targetId ? '' : null },
+          '— the API\'s own configuration —'),
+        targets.map((t) => el('option', {
+          value: t.id, selected: S.targetId === t.id ? '' : null,
+        }, `${t.id}${t.base_url ? ` · ${t.base_url}` : ''}`))),
+      el('div', { class: 'field-note' },
+        'A target is one concrete connection: a base URL, a credential reference '
+        + 'and defaults. The endpoint definitions are the same for every target — '
+        + 'nothing is duplicated per connection.')));
+}
+
+/** One row per connection: where it points, and the state of its credential. */
+function targetsCard(a) {
+  if (!a.targets.length) return null;
+  return el('div', { class: 'card' },
+    el('h4', {}, `Targets (${a.targets.length})`),
+    el('p', { class: 'muted' },
+      'Concrete connections to this API. Each names a secret by reference; no value '
+      + 'is stored here, shown here, or resolved to draw this list.'),
+    el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'target'), el('th', {}, 'base URL'),
+        el('th', {}, 'secret reference'), el('th', {}, 'credential'))),
+      el('tbody', {}, a.targets.map((t) => {
+        const c = credState(t.auth);
+        return el('tr', { class: S.targetId === t.id ? 'sel' : '' },
+          el('td', {}, el('button', {
+            class: 'btn ghost', style: 'padding:1px 8px',
+            onclick: () => { S.targetId = (S.targetId === t.id) ? null : t.id; showApiOverview(); },
+          }, S.targetId === t.id ? `${t.id} ✓` : t.id)),
+          el('td', { class: 'mono' }, t.base_url || el('span', { class: 'unknown-val' }, 'inherits')),
+          el('td', { class: 'mono' }, credRef(t.auth)),
+          el('td', {}, el('span', { class: c.status === 'present' ? '' : 'unknown-val' },
+            c.status)));
+      }))));
+}
+
 function credentialBanner(d) {
-  const a = d.api.auth;
-  if (!a.env_var) return null;
-  if (a.credential_present) {
+  const auth = d.api.auth;
+  if (!auth.authentication.configured) return null;
+  const c = credState(auth);
+  const detail = (auth.credential && auth.credential.detail) || '';
+
+  if (c.status === 'present') {
     return el('div', { class: 'banner info' },
-      el('b', {}, `Credential available: $${a.env_var}`),
-      'It is applied at the transport and never displayed, logged or recorded.');
+      el('b', {}, `Credential available: ${credRef(auth)}`),
+      'It is resolved at the transport, and never displayed, logged or recorded. ',
+      auth.credential.redaction_risk
+        ? el('span', { class: 'unknown-val' },
+          'Warning: this value is too short for the redactor to register, so it would be '
+          + 'written into evidence verbatim if the API echoed it back.')
+        : null);
   }
+
+  if (c.status === 'unresolved') {
+    return el('div', { class: 'banner warn' },
+      el('b', {}, `Credential state unknown: ${credRef(auth)}`),
+      'The secret provider could not answer, so whether a credential exists is '
+      + 'UNKNOWN — not absent. ',
+      el('br', {}), el('span', { class: 'dim' }, detail));
+  }
+
   return el('div', { class: 'banner blocked' },
-    el('b', {}, `Credential missing: $${a.env_var}`),
-    a.required
+    el('b', {}, `Credential missing: ${credRef(auth)}`),
+    auth.authentication.required
       ? 'Runtime is blocked. Documentation, parameters, preview and dry run all still work — '
         + 'a missing credential is a recorded result, not a broken endpoint. '
       : 'This API is configured to proceed without one, so requests will be sent '
         + 'unauthenticated and whatever comes back is the observation. ',
-    el('br', {}),
-    el('span', { class: 'dim' },
-      `Set it in the environment before starting the workbench: export ${a.env_var}=…`));
+    el('br', {}), el('span', { class: 'dim' }, detail));
+}
+
+/* ── authentication requirements ───────────────────────────────
+ *
+ * What an endpoint needs in order to be called, per source, with the basis it
+ * rests on. Read-only in this phase: nothing here selects a credential, and the
+ * planner does not consult it.
+ *
+ * Six states, never a boolean. "nobody said" and "the document said none" are
+ * different research states with different next actions, and `unsupported` is
+ * never rendered as "no authentication" — that would say the endpoint is open.
+ */
+
+const SECURITY_STATE = {
+  unknown: { tone: 'unknown-val', label: 'unknown',
+    note: 'no source has said anything about authentication for this endpoint' },
+  none_declared: { tone: '', label: 'none required',
+    note: 'a source states, explicitly, that no credential is needed' },
+  satisfiable: { tone: 'will-send', label: 'satisfiable',
+    note: "the API's configured authentication fits this requirement" },
+  unsupported: { tone: 'cred-missing', label: 'unsupported',
+    note: 'the mechanism is documented and this build cannot attach it' },
+  unsatisfied: { tone: 'cred-missing', label: 'no match',
+    note: "the API's configured authentication does not fit this requirement" },
+  ambiguous: { tone: 'unknown-val', label: 'ambiguous',
+    note: 'the document does not say enough to tell' },
+};
+
+const MATCH_TONE = {
+  compatible: 'will-send', incompatible: 'cred-missing',
+  unsupported: 'cred-missing', unknown: 'unknown-val',
+};
+
+/** One scheme, as a line. */
+function schemeLine(s) {
+  return el('div', { class: 'scheme' },
+    el('code', {}, s.type),
+    s.parameter ? el('span', { class: 'mono' }, ` ${s.parameter}`) : null,
+    s.location ? el('span', { class: 'dim' }, ` in ${s.location}`) : null,
+    s.http_scheme ? el('span', { class: 'mono' }, ` ${s.http_scheme}`) : null,
+    s.bearer_format ? el('span', { class: 'dim' }, ` · ${s.bearer_format}`) : null,
+    s.scopes.length
+      ? el('span', {}, ' · scopes ', el('code', {}, s.scopes.join(' ')))
+      : null,
+    el('span', { class: `outcome o-${s.support === 'supported' ? 'completed' : 'blocked'}`,
+      style: 'margin-left:8px' }, s.support),
+    el('div', { class: 'field-note' },
+      el('span', { class: 'dim' }, s.id),
+      s.detail ? ` — ${s.detail}` : '',
+      s.openid_connect_url ? el('div', { class: 'mono' }, s.openid_connect_url) : null));
+}
+
+function securityBlock(security) {
+  if (!security) return [];
+  const shape = SECURITY_STATE[security.state] || SECURITY_STATE.unknown;
+  const nodes = [el('h3', {}, 'Authentication required')];
+
+  nodes.push(el('p', { class: 'muted' },
+    el('span', { class: shape.tone }, shape.label), ' — ', shape.note, '. ',
+    'A requirement is what the endpoint asks for; whether a credential for it exists '
+    + 'on this machine is a separate question, answered above. Nothing here changes '
+    + 'what the planner sends in this phase.'));
+
+  if (!security.requirements.length) {
+    nodes.push(el('p', { class: 'muted' },
+      'No source declared a requirement. That is not the same as the endpoint being '
+      + 'open — it means nobody has said.'));
+    return nodes;
+  }
+
+  for (const r of security.requirements) {
+    const card = el('div', { class: 'card tight' });
+    card.append(el('div', { class: 'field-note' },
+      basis(r.basis, r.note), ' ', r.note || '',
+      r.pointer ? el('span', { class: 'dim mono' }, ` ${r.pointer}`) : null,
+      r.evidence ? el('div', { class: 'mono' }, r.evidence) : null));
+
+    if (r.requires_nothing) {
+      card.append(el('div', {}, el('b', {}, 'No authentication required'),
+        el('div', { class: 'field-note' },
+          'Stated by the source. Distinct from nobody having said.')));
+    } else {
+      r.alternatives.forEach((alt, i) => {
+        if (i) card.append(el('div', { class: 'or-rule' }, el('span', {}, 'or')));
+        const box = el('div', {});
+        alt.schemes.forEach((s, j) => {
+          if (j) box.append(el('div', { class: 'and-mark' }, 'and'));
+          box.append(schemeLine(s));
+        });
+        card.append(box);
+      });
+    }
+
+    const m = r.match;
+    card.append(el('div', { class: 'field-note' },
+      el('span', { class: MATCH_TONE[m.verdict] || '' }, m.verdict),
+      ' against the API\'s own configuration — ', m.detail));
+    nodes.push(card);
+  }
+  return nodes;
+}
+
+/** Which profile answers this endpoint, and why each one does or does not. */
+function profileChooser(d) {
+  const offered = d.auth_profiles;
+  if (!offered) return [];
+  const nodes = [el('h3', {}, 'Authentication profile')];
+
+  if (!offered.project) {
+    nodes.push(el('p', { class: 'muted' },
+      'Profiles belong to a project. Open this API inside one to choose how to '
+      + 'authenticate; without a project the API\'s own configuration acts, exactly '
+      + 'as it always has.'));
+    return nodes;
+  }
+
+  if (offered.blocked_by_target) {
+    nodes.push(el('div', { class: 'banner info' },
+      el('b', {}, 'This target provides authentication'),
+      offered.blocked_by_target,
+      el('div', { class: 'field-note' },
+        'Both are real answers to which credential this connection carries, so the '
+        + 'laboratory refuses the pair rather than ranking them. Clear the target to '
+        + 'choose a profile. The profiles themselves stay valid.')));
+    return nodes;
+  }
+
+  if (!offered.profiles.length) {
+    nodes.push(el('p', { class: 'muted' },
+      'This project has no authentication profiles yet.'));
+    return nodes;
+  }
+
+  nodes.push(el('p', { class: 'muted' },
+    S.authProfileId
+      ? 'The selection travels with this request and is saved with it.'
+      : 'No authentication profile selected — the API\'s own configuration acts, '
+        + 'which is what happened before profiles existed.'));
+
+  const verdictShape = {
+    compatible: ['will-send', '✓ compatible'],
+    incompatible: ['cred-missing', '✕ incompatible'],
+    unsupported: ['cred-missing', '⚠ unsupported for execution'],
+    unknown: ['unknown-val', '? unknown'],
+  };
+
+  for (const p of offered.profiles) {
+    const chosen = p.id === S.authProfileId;
+    const shape = verdictShape[p.match.verdict] || verdictShape.unknown;
+    nodes.push(el('div', { class: 'card tight' + (chosen ? ' chosen' : '') },
+      el('div', { style: 'display:flex;gap:10px;align-items:baseline;flex-wrap:wrap' },
+        el('strong', {}, chosen ? '● ' : '○ ', p.name),
+        el('span', { class: 'mono dim' }, profileSends(p)),
+        el('span', { class: shape[0] }, shape[1])),
+      el('div', { class: 'field-note' }, p.match.detail),
+      el('div', { class: 'field-note' }, 'credential ', credentialPill(p.credential)),
+      el('div', { class: 'actions' },
+        chosen
+          ? el('button', {
+            class: 'btn ghost',
+            onclick: () => { S.authProfileId = null; renderWorkspace(); },
+          }, 'Clear selection')
+          : el('button', {
+            class: 'btn', disabled: p.selectable ? null : true,
+            title: p.selectable ? '' : 'this build cannot present this mechanism',
+            onclick: () => { S.authProfileId = p.id; renderWorkspace(); },
+          }, `Use ${p.name}`))));
+  }
+  return nodes;
 }
 
 /* ── request tab ───────────────────────────────────────────── */
@@ -547,10 +2812,26 @@ function requestTab(d) {
   nodes.push(el('div', { class: 'actions' },
     el('button', { class: 'btn', onclick: doPreview }, 'Preview request'),
     el('button', { class: 'btn primary', onclick: doExecute }, 'Execute'),
+    // Only inside a project: a saved request belongs to one, and there is
+    // nowhere to put it otherwise.
+    S.projectId
+      ? el('button', { class: 'btn', onclick: () => doSave(false) },
+        S.savedRequestId ? 'Save' : 'Save Request')
+      : null,
+    S.projectId && S.savedRequestId
+      ? el('button', { class: 'btn ghost', onclick: () => doSave(true) }, 'Save as new')
+      : null,
     el('span', { class: 'muted' },
       `runs: ${[...S.experiments].join(', ') || 'basic, shape'} · `
       + 'change the set on the Experiments tab'),
   ));
+  if (S.savedRequestId) {
+    nodes.push(el('div', { class: 'field-note' },
+      'Editing saved request ', el('code', {}, S.savedRequestName),
+      '. Only what you override is stored; everything else is resolved fresh '
+      + 'from the specification, bench.yaml and the endpoint file on every preview. '
+      + 'Saving cannot change a run that has already been recorded.'));
+  }
   nodes.push(el('div', { id: 'preview-box' }));
   return nodes;
 }
@@ -575,20 +2856,53 @@ function paramGrid(params, d) {
         : p.required === false ? el('code', {}, 'false')
           : el('span', { class: 'unknown-val' }, 'unknown')));
 
-    if (p.configured) {
-      notes.push(el('span', {}, ' · effective ', val(p.configured.value), ' ',
-        basis(p.configured.source === 'spec_default' ? 'spec' : 'operator',
-          `from ${p.configured.source}`)));
-    }
     if (p.temporal && p.temporal.is_temporal) {
       notes.push(el('span', {}, ' · ', basis(p.temporal.basis, p.temporal.note),
         ` treated as ${p.temporal.kind}`));
     }
-    controls.append(el('div', { class: 'field-note' }, notes));
-    if (p.description) {
-      controls.append(el('div', { class: 'field-note dim' }, p.description));
+    append(controls, el('div', { class: 'field-note' }, notes));
+
+    // What will actually be sent, and on whose authority. Never a bare value:
+    // a provider's published example and an operator's choice must not look
+    // alike, and a value nothing supplies must read as `unresolved`.
+    const pr = p.proposal;
+    if (pr) {
+      const sourceBasis = SOURCE_BASIS[pr.source] || 'absent';
+      append(controls, el('div', { class: 'field-note' },
+        el('span', { class: pr.will_send ? 'will-send' : 'wont-send' },
+          pr.will_send ? '→ sends ' : '○ offers '),
+        pr.value === 'unresolved'
+          ? el('span', { class: 'unknown-val' }, 'unresolved')
+          : val(pr.value),
+        ' ', basis(sourceBasis, pr.note), ' ',
+        el('span', { class: 'dim' }, pr.source),
+        pr.value !== 'unresolved' && !pr.will_send
+          ? el('button', {
+            class: 'btn ghost', style: 'padding:1px 7px;margin-left:8px',
+            onclick: (ev) => {
+              S.values[p.name] = String(pr.value);
+              const input = document.getElementById(`p-${p.name}`);
+              if (input) input.value = String(pr.value);
+              ev.target.textContent = 'accepted';
+            },
+          }, 'use it')
+          : null),
+        pr.note && pr.value === 'unresolved'
+          ? el('div', { class: 'field-note' }, pr.note)
+          : null);
     }
-    if (p.note) controls.append(el('div', { class: 'field-note' }, p.note));
+
+    if (p.dependency) {
+      append(controls, el('div', { class: 'banner blocked', style: 'margin:6px 0;padding:7px 9px' },
+        el('b', {}, 'Unresolved dependency'),
+        `This value exists only in ${p.dependency.source_endpoint || 'another endpoint'}`
+        + `${p.dependency.source_path ? ` at ${p.dependency.source_path}` : ''}. `
+        + 'The bench does not fetch it — supply it here.'));
+    }
+    if (p.description) {
+      append(controls, el('div', { class: 'field-note dim' }, p.description));
+    }
+    if (p.note) append(controls, el('div', { class: 'field-note' }, p.note));
     grid.append(controls);
   }
   return grid;
@@ -596,31 +2910,43 @@ function paramGrid(params, d) {
 
 /** The editor for one parameter. A date picker only where something *said* so. */
 function inputFor(p) {
-  const set = (e) => { S.values[p.name] = e.target.value; };
+  const set = (e) => {
+    // An emptied box is not an override of "", it is the absence of one: the
+    // value falls back to whatever layer supplied it before.
+    if (e.target.value === '') delete S.values[p.name];
+    else S.values[p.name] = e.target.value;
+  };
   const placeholder = p.configured
     ? `${p.configured.value}  (${p.configured.source})`
     : (isUnknown(p.default) ? '' : String(p.default));
 
+  // The caller layer, which is empty until something fills it -- by typing, or
+  // by opening a saved request. It must be rendered, or a reopened saved
+  // request would show a blank box and send a value anyway, which is the one
+  // thing a request form must never do.
+  //
+  // Blank therefore means exactly one thing: nothing is overridden here, and
+  // the placeholder beside it names the layer that will supply the value.
+  const current = S.values[p.name];
+
   if (Array.isArray(p.enum) && p.enum.length) {
-    const sel = el('select', { id: `p-${p.name}`, onchange: set },
-      el('option', { value: '' },
+    return el('select', { id: `p-${p.name}`, onchange: set },
+      el('option', { value: '', selected: current === undefined ? '' : null },
         p.configured ? `— ${p.configured.value} (${p.configured.source}) —` : '— not sent —'),
-      p.enum.map((v) => el('option', { value: String(v) }, String(v))));
-    return sel;
+      p.enum.map((v) => el('option', {
+        value: String(v), selected: String(v) === String(current) ? '' : null,
+      }, String(v))));
   }
+  const common = { id: `p-${p.name}`, oninput: set, value: current ?? '' };
   if (p.temporal && p.temporal.is_temporal && p.temporal.kind === 'date') {
-    return el('input', { type: 'date', id: `p-${p.name}`, oninput: set });
+    return el('input', { type: 'date', ...common });
   }
   if (p.temporal && p.temporal.is_temporal) {
     return el('input', {
-      type: 'text', id: `p-${p.name}`, oninput: set,
-      placeholder: placeholder || '2026-08-12T00:00:00Z',
+      type: 'text', ...common, placeholder: placeholder || '2026-08-12T00:00:00Z',
     });
   }
-  if (p.type === 'integer' || p.type === 'number') {
-    return el('input', { type: 'text', id: `p-${p.name}`, oninput: set, placeholder });
-  }
-  return el('input', { type: 'text', id: `p-${p.name}`, oninput: set, placeholder });
+  return el('input', { type: 'text', ...common, placeholder });
 }
 
 function headerEditor() {
@@ -652,6 +2978,60 @@ function headerEditor() {
   return box;
 }
 
+/* ── state tab ─────────────────────────────────────────────── */
+
+function stateTab(d) {
+  const nodes = [
+    el('p', { class: 'muted' },
+      'Eleven questions, answered separately. ',
+      el('strong', {}, 'unknown'),
+      ' means nobody has checked — it is never rendered as "no". '
+      + '"We did not look" and "it does not work" are different research states.'),
+    ladder(d.state),
+  ];
+
+  if (d.dependencies.length) {
+    nodes.push(el('h3', {}, 'Unresolved dependencies'));
+    nodes.push(el('p', { class: 'muted' },
+      'These values exist only in another endpoint\'s response. The bench does not '
+      + 'resolve them automatically — fetch one and paste it into the Request tab.'));
+    for (const dep of d.dependencies) {
+      nodes.push(el('div', { class: 'card tight' },
+        el('div', {},
+          el('strong', {}, dep.parameter), ' ← ',
+          dep.source_endpoint
+            ? el('button', {
+              class: 'btn ghost', style: 'padding:2px 8px',
+              onclick: () => openEndpoint(dep.source_endpoint),
+            }, dep.source_endpoint)
+            : el('span', { class: 'unknown-val' }, 'source endpoint unknown'),
+          dep.source_path ? el('code', { style: 'margin-left:8px' }, dep.source_path) : null,
+          el('span', { style: 'margin-left:auto' }, basis(dep.basis))),
+        dep.note ? el('div', { class: 'field-note' }, dep.note) : null));
+    }
+  }
+
+  if (d.constraints.length) {
+    nodes.push(el('h3', {}, 'Known cross-parameter constraints'));
+    nodes.push(el('p', { class: 'muted' },
+      'OpenAPI cannot express any of these, so each was either asserted by an operator '
+      + 'or forced by a recorded rejection. They are checked before a request is spent, '
+      + 'and they never prevent one: a constraint recorded from one observation can be '
+      + 'wrong, and violating it deliberately is a valid experiment.'));
+    for (const c of d.constraints) {
+      nodes.push(el('div', { class: 'card tight' },
+        el('div', { style: 'display:flex;gap:8px;align-items:baseline' },
+          el('strong', {}, c.kind.replace(/_/g, ' ')),
+          el('code', {}, c.parameters.join(', ')),
+          c.value !== 'unknown' && c.value !== null ? el('code', {}, `≤ ${c.value}`) : null,
+          el('span', { style: 'margin-left:auto' }, basis(c.basis))),
+        c.note ? el('div', { class: 'field-note' }, c.note) : null,
+        c.evidence ? el('div', { class: 'field-note mono' }, c.evidence) : null));
+    }
+  }
+  return nodes;
+}
+
 /* ── documentation tab ─────────────────────────────────────── */
 
 function docTab(d) {
@@ -674,6 +3054,9 @@ function docTab(d) {
     nodes.push(el('h3', {}, 'Description'));
     nodes.push(el('p', { class: 'dim' }, d.operation.description));
   }
+
+  nodes.push(...securityBlock(d.security));
+  nodes.push(...profileChooser(d));
 
   nodes.push(el('h3', {}, 'Declared behaviour'));
   nodes.push(el('p', { class: 'muted' },
@@ -815,7 +3198,48 @@ function payload() {
     accept: S.accept || null,
     experiments: [...S.experiments],
     experiment_config: settings,
+    target: S.targetId,
+    // Attribution, for the manifest. Neither field reaches the planner or
+    // changes a value that is sent; a run that does not record who asked can
+    // never be attributed afterwards, so it is recorded at the point of asking.
+    project: S.projectId,
+    saved_request: S.savedRequestId,
+    auth_profile: S.authProfileId,
   };
+}
+
+/** Persist the caller layer under a name. `asNew` forks instead of updating. */
+async function doSave(asNew) {
+  const suggested = asNew || !S.savedRequestName
+    ? (S.savedRequestName ? `${S.savedRequestName} copy` : S.detail.operation.path)
+    : S.savedRequestName;
+  const name = prompt('Name this request', suggested);
+  if (name === null) return;
+  if (!name.trim()) { toast('A saved request needs a name.'); return; }
+
+  const body = {
+    name,
+    api_id: S.apiId,
+    endpoint_id: S.endpointId,
+    request: payload(),
+  };
+  try {
+    const saved = (!asNew && S.savedRequestId)
+      ? await api(`/api/projects/${S.projectId}/requests/${S.savedRequestId}`,
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body) })
+      : await post(`/api/projects/${S.projectId}/requests`, body);
+    S.savedRequestId = saved.id;
+    S.savedRequestName = saved.name;
+    S.project = await api(`/api/projects/${S.projectId}`);
+    const count = Object.keys(saved.parameters || {}).length;
+    toast(`Saved "${saved.name}" — `
+      + (count ? `${count} override(s) stored` : 'no overrides; it inherits every layer'));
+    renderWorkspace();
+    crumbs();
+  } catch (e) {
+    toast(e.message, { sticky: true });
+  }
 }
 
 async function doPreview() {
@@ -840,14 +3264,54 @@ function previewCard(p) {
       el('b', {}, `BLOCKED — ${p.blocked}`), p.detail));
   }
 
+  // Advisory. Sending anyway is a valid experiment — a constraint recorded from
+  // one observation can be wrong — so this warns and never disables Execute.
+  for (const v of p.violations || []) {
+    card.append(el('div', { class: v.certain ? 'banner warn' : 'banner info' },
+      el('b', {},
+        v.certain ? 'Known to be rejected: ' : 'Likely to be rejected: ',
+        v.kind.replace(/_/g, ' '), ' — ', v.parameters.join(', ')),
+      v.message,
+      el('div', { class: 'field-note' },
+        'basis ', basis(v.basis), v.evidence ? ` · ${v.evidence}` : '',
+        ' · you can still execute; the response is the evidence')));
+  }
+
+  card.append(el('div', { class: 'field-note' },
+    'target ',
+    p.target
+      ? el('code', {}, p.target)
+      : el('span', { class: 'unknown-val' }, 'none — the API\'s own configuration'),
+    ' · base URL from ', el('code', {}, p.server_source)));
+
+  // The credential's placement, with a literal placeholder. Derived from the
+  // configuration on the server — the value is never resolved to build this.
+  const place = p.credential_placement || {};
+  const attaching = p.credential.will_attach && place.kind;
+  const url = attaching && place.kind === 'query'
+    ? `${p.full_url}${p.full_url.includes('?') ? '&' : '?'}${place.rendered}`
+    : p.full_url;
+  const headers = Object.entries(p.headers).map(([k, v]) => `${k}: ${v}`);
+  if (attaching && place.kind === 'header') headers.push(place.rendered);
+
   card.append(el('pre', { class: 'code' },
-    `${p.method} ${p.full_url}\n\n`
-    + Object.entries(p.headers).map(([k, v]) => `${k}: ${v}`).join('\n')
+    `${p.method} ${url}\n\n`
+    + headers.join('\n')
     + `\n\nBody\n${p.body ? JSON.stringify(p.body, null, 2) : 'none'}`));
+
+  if (place.kind) {
+    card.append(el('div', { class: 'field-note' },
+      attaching
+        ? ['The credential is attached at the transport as ',
+          el('code', {}, place.rendered),
+          '. The placeholder is literal — nothing resolved a secret to render this.']
+        : ['It would travel as ', el('code', {}, place.rendered),
+          ', but no credential will be attached: ', p.credential.note]));
+  }
 
   card.append(el('div', { class: 'field-note' },
     p.credential.will_attach
-      ? `A credential from $${p.credential.env_var} will be attached at the transport `
+      ? `A credential from ${credRef(p.credential)} will be attached at the transport `
         + 'and is not shown above.'
       : p.credential.note));
 
@@ -856,9 +3320,7 @@ function previewCard(p) {
     card.append(el('table', { class: 'rows' }, el('tbody', {},
       Object.entries(p.provenance).map(([k, v]) => el('tr', {},
         el('td', {}, k),
-        el('td', {}, basis(v === 'caller' ? 'operator'
-          : v === 'spec_default' ? 'spec'
-            : v === 'date_window' ? 'heuristic' : 'operator'), ' ', v))))));
+        el('td', {}, basis(SOURCE_BASIS[v] || 'operator'), ' ', v))))));
   }
   return card;
 }
@@ -981,16 +3443,51 @@ function runView(run, other) {
   return nodes;
 }
 
+/** Which kind of "nothing" a response is. Five outcomes, never merged. */
+const VERDICT_LABEL = {
+  records_found: ['ok', 'records found'],
+  provider_returned_no_records:
+    ['warn', 'the provider returned no records — the endpoint answered, the data is absent'],
+  response_is_empty: ['warn', 'the response body was empty'],
+  no_candidate_found:
+    ['bad', 'the laboratory found no record location — this is a limit of the inspector '
+      + 'as much as a fact about the response'],
+  not_inspected:
+    ['warn', 'valid JSON, too large to store — its structure was never inspected'],
+  not_applicable: ['dim', 'not applicable'],
+};
+
 function structureBlock(s) {
   const box = el('div', { style: 'margin-top:10px' },
-    el('h4', {}, 'Observed structure'),
-    el('dl', { class: 'kv' },
-      el('dt', {}, 'Parse state'), el('dd', {}, s.parse_state),
-      el('dt', {}, 'Top level'), el('dd', {}, s.top_level_type),
-      el('dt', {}, 'Field paths'), el('dd', {}, String(s.field_path_count)),
-      s.content_type ? el('dt', {}, 'Content-Type') : null,
-      s.content_type ? el('dd', {}, s.content_type) : null,
+    el('h4', {}, 'Observed structure'));
+
+  if (s.empty_verdict) {
+    const [tone, label] = VERDICT_LABEL[s.empty_verdict.verdict] || ['dim', s.empty_verdict.verdict];
+    box.append(el('div', { class: `banner ${tone === 'ok' ? 'info' : tone === 'dim' ? 'info' : tone}` },
+      el('b', {}, label),
+      s.empty_verdict.detail));
+  }
+
+  box.append(el('dl', { class: 'kv' },
+    el('dt', {}, 'Parse state'), el('dd', {}, s.parse_state),
+    el('dt', {}, 'Top level'), el('dd', {}, s.top_level_type),
+    el('dt', {}, 'Field paths'), el('dd', {}, String(s.field_path_count)),
+    s.content_type ? el('dt', {}, 'Content-Type') : null,
+    s.content_type ? el('dd', {}, s.content_type) : null,
+  ));
+
+  if ((s.timestamp_paths || []).length || (s.identifier_paths || []).length) {
+    box.append(el('h4', {}, 'Detected fields'));
+    box.append(el('p', { class: 'muted' },
+      'Both are computed from the values, not from field names. A timestamp is not a '
+      + 'watermark and a unique value is not a primary key — these are candidates.'));
+    box.append(el('dl', { class: 'kv' },
+      el('dt', {}, 'Timestamps'),
+      el('dd', {}, (s.timestamp_paths || []).join(', ') || el('span', { class: 'unknown-val' }, 'none')),
+      el('dt', {}, 'Unique-valued'),
+      el('dd', {}, (s.identifier_paths || []).join(', ') || el('span', { class: 'unknown-val' }, 'none')),
     ));
+  }
 
   if ((s.record_candidates || []).length) {
     box.append(el('h4', {}, 'Record candidates'));
@@ -1128,16 +3625,55 @@ async function loadHistory() {
 
 /* ── boot ──────────────────────────────────────────────────── */
 
+/* Routes, all linkable:
+ *
+ *   #/                                projects
+ *   #/p/<project>                     one project
+ *   #/p/<project>/a/<api>[/<endpoint>]
+ *   #/p/<project>/r/<saved request>
+ *   #/<api>[/<endpoint>]              the library, and every link made before
+ *                                     projects existed
+ *
+ * An endpoint keeps one URL whichever project you reached it through: the
+ * project is navigation context, not a second identity for the API.
+ */
 (async function boot() {
   try {
-    await loadApis();
-    // #/<api>/<endpoint> — so a run an engineer wants to show someone is a link.
-    const [apiId, endpointId] = (location.hash || '')
-      .replace(/^#\/?/, '').split('/').filter(Boolean);
-    if (apiId) {
-      await selectApi(apiId);
-      if (endpointId) await openEndpoint(endpointId);
+    const parts = (location.hash || '').replace(/^#\/?/, '').split('/').filter(Boolean);
+
+    if (parts[0] === 'profiles') {
+      await showWorkspaceProfiles();
+      return;
     }
+
+    if (parts[0] === 'destinations') {
+      await showWorkspaceDestinations();
+      return;
+    }
+
+    if (parts[0] === 'p' && parts[1]) {
+      await loadProjects();
+      await openProject(parts[1]);
+      if (parts[2] === 'a' && parts[3]) {
+        await selectApi(parts[3]);
+        if (parts[4]) await openEndpoint(parts[4]);
+      } else if (parts[2] === 'r' && parts[3]) {
+        await openSavedRequest(parts[3]);
+      }
+      return;
+    }
+
+    if (parts[0]) {
+      // A pre-project link. Browse the corpus directly, as before.
+      S.view = 'library';
+      await loadApis();
+      navHead();
+      await selectApi(parts[0]);
+      if (parts[1]) await openEndpoint(parts[1]);
+      return;
+    }
+
+    await loadProjects();
   } catch (e) {
     toast(e.message, { sticky: true });
   }

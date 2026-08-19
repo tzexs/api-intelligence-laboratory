@@ -225,7 +225,8 @@ def test_catalog_is_derived_from_the_corpus(client: TestClient):
     demo = next(a for a in apis if a["id"] == "demo")
     assert demo["endpoint_count"] == 4
     assert demo["base_url"] == BASE
-    assert demo["auth"]["env_var"] == "DEMO_TOKEN"
+    assert demo["auth"]["credential"]["env_var"] == "DEMO_TOKEN"
+    assert demo["auth"]["credential"]["secret_ref"] == "env:DEMO_TOKEN"
     assert demo["methods"] == {"GET": 3, "POST": 1}
 
 
@@ -450,7 +451,10 @@ def test_a_missing_credential_blocks_runtime_but_not_inspection(
 
     # Everything that does not need the credential still works.
     detail = client.get("/api/apis/demo/endpoints/get__things").json()
-    assert detail["api"]["auth"]["credential_present"] is False
+    # `absent`, specifically -- not a false boolean that would also be produced
+    # by a secret provider that failed to answer. See tests/test_secrets.py.
+    assert detail["api"]["auth"]["credential"]["status"] == "absent"
+    assert detail["api"]["auth"]["authentication"]["required"] is True
     assert len(detail["parameters"]) == 6
     preview = client.post("/api/apis/demo/endpoints/get__things/preview", json={}).json()
     assert preview["blocked"] == "missing_credentials"
@@ -708,3 +712,280 @@ def test_workbench_error_is_raised_not_swallowed(corpus: Path):
     workbench = Workbench(corpus)
     with pytest.raises(WorkbenchError):
         workbench.endpoint_detail("demo", "no-such-endpoint")
+
+
+# ---------------------------------------------------------------------------
+# Phase: execution states, proposals, constraints, surface audit
+# ---------------------------------------------------------------------------
+
+
+def test_the_endpoint_exposes_the_full_state_ladder(client: TestClient):
+    body = client.get("/api/apis/demo/endpoints/get__things").json()
+    stages = [r["stage"] for r in body["state"]["rungs"]]
+    assert stages == [
+        "documented", "acquired", "imported",
+        "request_constructible", "request_blocked",
+        "request_sent", "http_success", "data_returned", "data_empty",
+        "response_structurally_understood", "unresolved",
+    ]
+    # Never checked is never rendered as a failure.
+    assert {r["answer"] for r in body["state"]["rungs"]} <= {"yes", "no", "unknown"}
+    assert all(r["meaning"] for r in body["state"]["rungs"])
+
+
+def test_every_parameter_carries_a_proposal_with_its_basis(client: TestClient):
+    body = client.get("/api/apis/demo/endpoints/get__things").json()
+    by_name = {p["name"]: p for p in body["parameters"]}
+
+    # required + operator-configured -> sent, attributed to the endpoint file
+    assert by_name["region"]["proposal"]["will_send"] is True
+    assert by_name["region"]["proposal"]["source"] == "endpoint"
+
+    # optional with an enum -> offered, not sent
+    flavour = by_name["flavour"]["proposal"]
+    assert flavour["will_send"] is False
+    assert flavour["source"] == "spec_enum"
+    assert flavour["value"] == "sweet"
+
+    # bench.yaml default
+    assert by_name["pageSize"]["proposal"]["source"] == "bench.yaml"
+
+
+def test_a_parameter_nothing_documents_proposes_unresolved(client: TestClient):
+    body = client.get("/api/apis/demo/endpoints/get__handwritten").json()
+    proposal = next(p for p in body["parameters"] if p["name"] == "q")["proposal"]
+    assert proposal["value"] == "unresolved"
+    assert proposal["source"] == "unresolved"
+    assert proposal["will_send"] is False
+
+
+def test_preview_reports_constraint_violations_without_refusing(
+    corpus: Path, client: TestClient
+):
+    (corpus / "corpus" / "demo" / "endpoints" / "get__things.yaml").write_text(
+        yaml.safe_dump({**ENDPOINT, "constraints": [{
+            "kind": "mutually_exclusive",
+            "parameters": ["page", "pageSize"],
+            "basis": "observed",
+            "note": "the provider rejects both together",
+        }]}),
+        encoding="utf-8",
+    )
+    body = client.post(
+        "/api/apis/demo/endpoints/get__things/preview",
+        json={"parameters": {"page": 1, "pageSize": 5}},
+    ).json()
+
+    assert body["executable"] is True, "a violation must warn, never block"
+    assert len(body["violations"]) == 1
+    assert body["violations"][0]["kind"] == "mutually_exclusive"
+    assert body["violations"][0]["basis"] == "observed"
+
+
+def test_a_clean_request_reports_no_violations(client: TestClient):
+    body = client.post("/api/apis/demo/endpoints/get__things/preview", json={}).json()
+    assert body["violations"] == []
+
+
+def test_the_surface_endpoint_reports_the_funnel(client: TestClient):
+    body = client.get("/api/apis/demo/surface").json()
+    for key in ("documented", "acquired", "imported", "constructible", "blocked",
+                "requested", "http_success", "returned_data", "returned_empty",
+                "data_uncounted", "structurally_understood", "unresolved"):
+        assert key in body, key
+    assert body["documented_basis"]
+    assert len(body["endpoints"]) == body["imported"]
+
+
+def test_the_surface_distinguishes_blocked_reasons(client: TestClient):
+    body = client.get("/api/apis/demo/surface").json()
+    assert body["blocked_by_reason"]["method_not_allowed"] == 1
+    assert body["blocked_by_reason"]["unresolved_path_variable"] == 1
+
+
+def test_dependencies_reach_the_ui_and_can_be_supplied_by_hand(
+    corpus: Path, client: TestClient
+):
+    (corpus / "corpus" / "demo" / "endpoints" / "get__things_id.yaml").write_text(
+        yaml.safe_dump({**PATH_ENDPOINT, "dependencies": [{
+            "parameter": "thingId",
+            "source_endpoint": "get__things",
+            "source_path": "$.items[].id",
+            "basis": "operator",
+            "note": "only a listing supplies legal ids",
+        }]}),
+        encoding="utf-8",
+    )
+    detail = client.get("/api/apis/demo/endpoints/get__things_id").json()
+    assert detail["dependencies"][0]["source_endpoint"] == "get__things"
+    assert detail["state"]["block_reason"] == "unresolved_dependency"
+
+    blocked = client.post(
+        "/api/apis/demo/endpoints/get__things_id/preview", json={}).json()
+    assert blocked["blocked"] == "unresolved_dependency"
+    assert "get__things" in blocked["detail"]
+
+    supplied = client.post(
+        "/api/apis/demo/endpoints/get__things_id/preview",
+        json={"parameters": {"thingId": "abc"}}).json()
+    assert supplied["executable"] is True
+
+
+def test_run_comparison_uses_body_hashes(client: TestClient, corpus: Path):
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{BASE}/things").mock(
+            side_effect=lambda request: httpx.Response(
+                200, json=_page(int(dict(request.url.params).get("page", 1)))))
+        first = client.post("/api/apis/demo/endpoints/get__things/execute",
+                            json={"experiments": ["basic"],
+                                  "parameters": {"page": 1}}).json()
+        second = client.post("/api/apis/demo/endpoints/get__things/execute",
+                             json={"experiments": ["basic"],
+                                   "parameters": {"page": 2}}).json()
+
+    body = client.get("/api/apis/demo/compare",
+                      params={"left": first["run_id"], "right": second["run_id"]}).json()
+    row = body["interactions"][0]
+    assert row["differs"]["body"] is True
+    assert row["differs"]["parameters"]["page"] == {"left": "1", "right": "2"}
+    assert row["differs"]["status"] is False
+    assert row["left"]["body_sha256"] != row["right"]["body_sha256"]
+
+
+def test_identical_runs_compare_as_identical(client: TestClient, upstream):
+    a = client.post("/api/apis/demo/endpoints/get__things/execute",
+                    json={"experiments": ["basic"]}).json()
+    b = client.post("/api/apis/demo/endpoints/get__things/execute",
+                    json={"experiments": ["basic"]}).json()
+    body = client.get("/api/apis/demo/compare",
+                      params={"left": a["run_id"], "right": b["run_id"]}).json()
+    assert body["interactions"][0]["differs"]["body"] is False
+
+
+def test_the_response_distinguishes_empty_from_not_found(client: TestClient, corpus: Path):
+    """"The response is empty" and "we found no records" are different findings."""
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{BASE}/things").mock(
+            return_value=httpx.Response(200, json={"data": []}))
+        body = client.post("/api/apis/demo/endpoints/get__things/execute",
+                           json={"experiments": ["basic", "shape"]}).json()
+
+    shape = next(o for o in body["observations"] if o["experiment"] == "shape")
+    verdict = shape["findings"]["structure"]["empty_verdict"]
+    assert verdict["verdict"] == "provider_returned_no_records"
+    assert "The endpoint answered" in verdict["detail"]
+    assert "the data for these parameters is absent" in verdict["detail"]
+
+
+def test_identifiers_and_timestamps_reach_the_ui(client: TestClient, upstream):
+    body = client.post("/api/apis/demo/endpoints/get__things/execute",
+                       json={"experiments": ["basic", "shape"]}).json()
+    structure = next(o for o in body["observations"]
+                     if o["experiment"] == "shape")["findings"]["structure"]
+    assert structure["identifier_paths"] == ["$.items[].id"]
+    assert "timestamp_paths" in structure
+
+
+# ---------------------------------------------------------------------------
+# The generic-API guarantee
+# ---------------------------------------------------------------------------
+
+
+def test_a_previously_unseen_api_needs_no_workbench_code(root: Path):
+    """The claim the whole design rests on.
+
+    A corpus entry, an endpoint definition, and nothing else. If any part of the
+    workbench had to learn about this API, this test would need editing — which
+    is exactly the signal it exists to produce.
+    """
+    other = root / "corpus" / "brandnew"
+    (other / "endpoints").mkdir(parents=True, exist_ok=True)
+    (other / "api.yaml").write_text(yaml.safe_dump({
+        "id": "brandnew",
+        "provider": "Nobody",
+        "name": "An API this codebase has never seen",
+        "tier": "A",
+        "base_url": "https://api.brandnew.invalid",
+        "allowed_hosts": ["api.brandnew.invalid"],
+        "auth": {"mode": "none", "required": False},
+    }), encoding="utf-8")
+    (other / "endpoints" / "get__widgets.yaml").write_text(yaml.safe_dump({
+        "id": "get__widgets",
+        "source": {"kind": "openapi", "artifact_id": "src_new"},
+        "operation": {"method": "GET", "path": "/widgets/{kind}",
+                      "server": "https://api.brandnew.invalid"},
+        "parameters": [
+            {"name": "kind", "in": "path", "required": True, "type": "string",
+             "example": "sprocket"},
+            {"name": "limit", "in": "query", "required": False, "type": "integer",
+             "default": 10},
+        ],
+        "responses": [{"status": "200", "media_types": ["application/json"],
+                       "schema_paths": ["$.rows", "$.rows[].id"]}],
+        "declared": {},
+        "runtime": {},
+    }), encoding="utf-8")
+
+    client = TestClient(create_app(root))
+
+    # catalog
+    assert "brandnew" in {a["id"] for a in client.get("/api/apis").json()["apis"]}
+    # explorer + search
+    assert client.get("/api/apis/brandnew/endpoints",
+                      params={"q": "widgets"}).json()["matched"] == 1
+    # detail, with the spec example proposed for the path variable
+    detail = client.get("/api/apis/brandnew/endpoints/get__widgets").json()
+    kind = next(p for p in detail["parameters"] if p["name"] == "kind")
+    assert kind["proposal"]["source"] == "spec_example"
+    assert kind["proposal"]["will_send"] is True
+    # the state ladder
+    assert detail["state"]["headline"] == "constructible_untried"
+    # preview substitutes the path variable
+    preview = client.post(
+        "/api/apis/brandnew/endpoints/get__widgets/preview", json={}).json()
+    assert preview["executable"] is True
+    assert preview["url"].endswith("/widgets/sprocket")
+    # surface funnel
+    surface = client.get("/api/apis/brandnew/surface").json()
+    assert surface["imported"] == 1 and surface["constructible"] == 1
+    # and a real execution, through the bench
+    with respx.mock(assert_all_called=False) as router:
+        router.get("https://api.brandnew.invalid/widgets/sprocket").mock(
+            return_value=httpx.Response(200, json={"rows": [{"id": 1}, {"id": 2}]}))
+        run = client.post("/api/apis/brandnew/endpoints/get__widgets/execute",
+                          json={"experiments": ["basic", "shape"]}).json()
+    shape = next(o for o in run["observations"] if o["experiment"] == "shape")
+    best = shape["findings"]["structure"]["record_candidates"][0]
+    assert best["path"] == "$.rows"
+    assert shape["findings"]["structure"]["identifier_paths"] == ["$.rows[].id"]
+
+
+def test_no_api_identifier_appears_in_workbench_code():
+    """Coupling arrives one convenient conditional at a time.
+
+    Comments and docstrings are excluded on purpose: naming Elexon as the reason
+    endpoint listing is paged, or Open-Meteo as the reason a columnar shape is
+    handled, is exactly the kind of motivation that should stay written down.
+    What must not exist is an API name the *code* can branch on.
+    """
+    import io
+    import tokenize
+
+    import lab.workbench.app as app_mod
+    import lab.workbench.service as service_mod
+
+    names = ("elexon", "open_meteo", "smard", "open_charge_map", "openchargemap",
+             "frankfurter", "nager", "ocpi", "openmeteo")
+
+    for module in (app_mod, service_mod):
+        source = Path(module.__file__).read_text("utf-8")
+        code = " ".join(
+            tok.string
+            for tok in tokenize.generate_tokens(io.StringIO(source).readline)
+            if tok.type not in (tokenize.COMMENT, tokenize.STRING)
+        ).lower()
+        for name in names:
+            assert name not in code, (
+                f"{module.__name__} references {name!r} in executable code: the "
+                f"workbench must not know which APIs exist"
+            )

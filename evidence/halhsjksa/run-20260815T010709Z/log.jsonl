@@ -1,0 +1,5 @@
+{"at": "2026-08-15T01:07:09.659531+00:00", "event": "run_start", "api_id": "halhsjksa", "environment": "production", "endpoints": ["get__fchg_evaNo"], "experiments": ["basic", "shape"], "budget": {"max_requests": 20, "spent": 0, "allowed_hosts": ["apis.deutschebahn.com"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 1.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "credentials": "authentication is optional for this API; no credential at halhsjksa/api-key", "target": null, "dry_run": false}
+{"at": "2026-08-15T01:07:09.682849+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__fchg_evaNo"}
+{"at": "2026-08-15T01:07:09.957158+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__fchg_evaNo", "status": "completed", "requests": 1, "budget_remaining": 19}
+{"at": "2026-08-15T01:07:09.957848+00:00", "event": "experiment_start", "experiment": "shape", "endpoint": "get__fchg_evaNo"}
+{"at": "2026-08-15T01:07:09.958804+00:00", "event": "experiment_end", "experiment": "shape", "endpoint": "get__fchg_evaNo", "status": "completed", "requests": 1, "budget_remaining": 19}

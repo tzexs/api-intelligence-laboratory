@@ -1,0 +1,107 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   security         what it takes to be allowed to call this. An EMPTY LIST
+#                    means no source said anything; a record whose
+#                    `alternatives` is empty means a source said, explicitly,
+#                    that nothing is required. `support: unsupported` means this
+#                    build cannot attach the credential — never that there is none.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__v1_elevation
+source:
+  kind: openapi
+  artifact_id: src_26ad2d84fa1fe7ff866a61fa665871ee
+  uri: https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/elevation.yml
+  pointer: '#/paths/~1v1~1elevation/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /v1/elevation
+  server: https://api.open-meteo.com
+  operation_id: unknown
+  summary: Get terrain elevation for coordinates
+  description: Returns terrain elevation using a 90-metre digital elevation model.
+  tags:
+  - Elevation API
+parameters:
+- name: latitude
+  in: query
+  required: true
+  type: string
+  description: Comma-separated list of latitude values in WGS84.
+  pointer: '#/paths/~1v1~1elevation/get/parameters/0'
+- name: longitude
+  in: query
+  required: true
+  type: string
+  description: Comma-separated list of longitude values in WGS84.
+  pointer: '#/paths/~1v1~1elevation/get/parameters/1'
+- name: apikey
+  in: query
+  required: unknown
+  type: string
+  pointer: '#/paths/~1v1~1elevation/get/parameters/2'
+body: unknown
+responses:
+- status: '200'
+  description: OK
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1v1~1elevation/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.elevation
+  - $.elevation[]
+- status: '400'
+  description: Bad Request
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1v1~1elevation/get/responses/400/content/application~1json/schema'
+  schema_paths:
+  - $.error
+  - $.reason
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - apikey
+    - latitude
+    - longitude
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1v1~1elevation/get/parameters'
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1v1~1elevation/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 2 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1v1~1elevation/get/responses/200/content/application~1json/schema'
+security: []
+constraints: []
+dependencies: []
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

@@ -1,0 +1,115 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   security         what it takes to be allowed to call this. An EMPTY LIST
+#                    means no source said anything; a record whose
+#                    `alternatives` is empty means a source said, explicitly,
+#                    that nothing is required. `support: unsupported` means this
+#                    build cannot attach the credential — never that there is none.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__station_pattern
+source:
+  kind: openapi
+  artifact_id: src_17ca447d4ec569f3d7deb0e0a16662e4
+  uri: sources/openapi-17ca447d4ec569f3.json
+  pointer: '#/paths/~1station~1{pattern}/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /station/{pattern}
+  server: https://apis.deutschebahn.com/db-api-marketplace/apis/timetables/v1
+  operation_id: unknown
+  summary: Returns information about stations matching the given pattern
+  description: This public interface allows access to information about a station.
+  tags:
+  - Timetables
+parameters:
+- name: pattern
+  in: path
+  required: true
+  type: string
+  default: BLS
+  description: can be a station name (prefix), eva number, ds100/rl100 code, wildcard (*); doesn't seem
+    to work with umlauten in station name (prefix)
+  pointer: '#/paths/~1station~1{pattern}/get/parameters/0'
+body: unknown
+responses:
+- status: '200'
+  description: successful operation
+  media_types:
+  - application/xml
+  schema_pointer: '#/paths/~1station~1{pattern}/get/responses/200/content/application~1xml/schema'
+  schema_paths:
+  - $.station
+  - $.station[]
+- status: '404'
+  description: resource not found
+  media_types: []
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value:
+      ClientID:
+        type: apiKey
+        in: header
+        name: DB-Client-ID
+        scheme: unknown
+      ClientSecret:
+        type: apiKey
+        in: header
+        name: DB-Api-Key
+        scheme: unknown
+    basis: spec
+    note: operation requires security scheme(s) ['ClientID', 'ClientSecret']
+    pointer: '#/security'
+  error_statuses:
+    value:
+    - '404'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1station~1{pattern}/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 2 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1station~1{pattern}/get/responses/200/content/application~1xml/schema'
+security:
+- alternatives:
+  - schemes:
+    - id: ClientID
+      type: apiKey
+      location: header
+      parameter: DB-Client-ID
+      support: supported
+    - id: ClientSecret
+      type: apiKey
+      location: header
+      parameter: DB-Api-Key
+      support: supported
+  basis: spec
+  note: 1 alternative(s) over 2 scheme(s), inherited from the document
+  pointer: '#/security'
+constraints: []
+dependencies: []
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

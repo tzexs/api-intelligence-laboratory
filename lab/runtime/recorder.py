@@ -44,10 +44,21 @@ class RecordedRequest(BaseModel):
     method: str
     url: str
     headers: dict[str, str]
-    #: Whether credentials were attached, without recording what they were.
-    #: This is the only fact about the Authorization header the laboratory
-    #: needs, and it is enough to interpret a 401.
+    #: Whether a credential was attached to this request, without recording
+    #: what it was. Enough to interpret a 401, and it must be true wherever the
+    #: credential travelled -- an ``Authorization`` header, a header of any
+    #: other name, or a query parameter.
+    #:
+    #: Supplied by the transport, which is the only layer that knows. It used
+    #: to be inferred here by looking for an ``Authorization`` header, and that
+    #: inference was wrong for every API that authenticates any other way:
+    #: Open Charge Map sends its key as ``?key=`` and every one of its recorded
+    #: requests claimed no credential was attached, next to a 403 that was
+    #: caused by the credential being rejected. "The key was never sent" and
+    #: "the key was sent and refused" are opposite next actions.
     auth_present: bool
+    #: How it was attached, from configuration: ``Bearer``, ``Token``,
+    #: ``api_key_query:key``. Never a value.
     auth_scheme: str | None = None
     body_sha256: str | None = None
 
@@ -230,16 +241,29 @@ class Recorder:
         started_at: datetime,
         transport_error: str | None = None,
         experiment_id: str | None = None,
+        auth_present: bool = False,
+        auth_scheme: str | None = None,
     ) -> Interaction:
+        """Record one interaction.
+
+        ``auth_present`` and ``auth_scheme`` are told to this method rather than
+        inferred from the headers. Inference cannot work: a credential that
+        travelled as a query parameter leaves no trace in the headers at all,
+        and one that travelled as a bare ``Authorization`` value would make the
+        secret itself the inferred "scheme". The transport applies the
+        credential and is the only layer that knows what it did.
+        """
         self._sequence += 1
-        auth_raw = request_headers.get("authorization") or request_headers.get("Authorization")
 
         request = RecordedRequest(
             method=method.upper(),
             url=self.redactor.url(url),
             headers=self.redactor.headers(request_headers, REQUEST_HEADER_ALLOWLIST),
-            auth_present=auth_raw is not None,
-            auth_scheme=auth_raw.split(" ", 1)[0] if auth_raw else None,
+            auth_present=auth_present,
+            # Configuration, not a value -- but scrubbed anyway, so that a
+            # careless future caller cannot make this the one field that
+            # bypasses the redactor.
+            auth_scheme=self.redactor.text(auth_scheme) if auth_scheme else None,
         )
 
         response: RecordedResponse | None = None

@@ -63,11 +63,76 @@ a { color: var(--accent); }
 
 .layout { flex: 1; display: flex; min-height: 0; }
 .pane { display: flex; flex-direction: column; min-height: 0; }
+/* An author `display` beats the user agent's rule for [hidden], so a pane
+   marked hidden would otherwise still be laid out -- an empty endpoint column
+   beside the project list reads as a broken screen rather than an absent one. */
+.pane[hidden] { display: none; }
 .pane-apis { width: 200px; flex: none; border-right: 1px solid var(--line);
              background: var(--bg-raised); overflow-y: auto; }
 .pane-endpoints { width: 380px; flex: none; border-right: 1px solid var(--line);
                   background: var(--bg-raised); }
 .pane-work { flex: 1; overflow-y: auto; }
+
+/* ── nav head: which context the left column is showing ─────── */
+
+.nav-head { padding: 0 6px; flex: none; }
+.nav-head h2 { margin: 10px 6px 6px; }
+.crumb-back {
+  display: block; width: 100%; text-align: left; background: none; border: 0;
+  color: var(--fg-dim); cursor: pointer; font: inherit; font-size: 12px;
+  padding: 10px 6px 0;
+}
+.crumb-back:hover { color: var(--fg); }
+.btn.wide { display: block; width: 100%; margin: 2px 0 8px; text-align: left; }
+
+/* The saved request loaded into the workspace. Deliberately a chip rather than
+   a heading: it is a state of the endpoint workspace, not a different screen. */
+.saved-chip {
+  background: #3a3320; color: #e5c26f; border-radius: 4px;
+  padding: 1px 7px; font-size: 11px;
+}
+
+/* "or" between the two ways of supplying a specification. A rule rather than a
+   bare word, so the two inputs read as alternatives rather than as a sequence
+   somebody is meant to fill in both halves of. */
+.or-rule {
+  display: flex; align-items: center; gap: 10px;
+  margin: 9px 0; color: var(--fg-faint); font-size: 11px;
+}
+.or-rule::before, .or-rule::after {
+  content: ""; flex: 1; height: 1px; background: var(--line);
+}
+/* ── authentication requirements ────────────────────────────── */
+
+.scheme { font-size: 12px; margin: 5px 0; }
+/* "and" between schemes in one alternative, indented so the AND reads as
+   inside the alternative and the OR rule as between them. */
+.and-mark {
+  font-size: 10px; color: var(--fg-faint); text-transform: uppercase;
+  letter-spacing: .08em; margin: 2px 0 2px 10px;
+}
+.sec-tag {
+  display: inline-block; margin-top: 3px; padding: 0 6px; border-radius: 3px;
+  font-size: 10px; font-family: var(--mono); background: #2a2d3a; color: var(--fg-faint);
+}
+.sec-tag.satisfiable  { background: #1d3a2a; color: #7ede9f; }
+.sec-tag.none_declared { background: #22252f; color: var(--fg-dim); }
+.sec-tag.unsupported,
+.sec-tag.unsatisfied  { background: #43242a; color: #f0908a; }
+.sec-tag.ambiguous    { background: #3d2a1c; color: #eda06a; }
+
+.file-pick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.file-pick .muted { margin: 0; }
+
+/* The explicit approval of the runtime host boundary. Deliberately not styled
+   as a quiet checkbox: it is the moment "somebody pasted a URL" becomes "these
+   hosts may be contacted", and that should look like a decision. */
+.approve {
+  display: block; margin: 12px 0 4px; padding: 9px 11px; font-size: 12px;
+  background: var(--bg-raised); border: 1px solid var(--line); border-radius: 6px;
+  cursor: pointer;
+}
+.approve input { margin-right: 7px; }
 
 /* ── API list ───────────────────────────────────────────────── */
 
@@ -259,3 +324,26 @@ table.rows tr.sel td { background: #2b3350; }
 
 .split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 @media (max-width: 1100px) { .split { grid-template-columns: 1fr; } }
+
+/* ── execution-state ladder ─────────────────────────────────── */
+
+table.ladder td { border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+.lad-stage { font-family: var(--mono); color: var(--fg); white-space: nowrap; width: 210px; }
+.answer { font-family: var(--mono); font-size: 10px; padding: 1px 7px; border-radius: 3px;
+          letter-spacing: .04em; }
+.a-yes { background: #1d3a2a; color: #7ede9f; }
+.a-no { background: #43242a; color: #f0908a; }
+/* Deliberately not red: "nobody checked" is not a failure. */
+.a-unknown { background: #2a2d3a; color: var(--fg-faint); }
+
+.will-send { color: var(--ok); font-family: var(--mono); }
+.wont-send { color: var(--fg-faint); font-family: var(--mono); }
+
+/* The profile currently answering this endpoint. A ring rather than a colour
+   fill: it marks a choice, not a verdict — the verdict has its own badge. */
+.card.chosen { border-color: var(--accent); }
+
+/* The workspace switcher. `on` marks which area you are in — the two are
+   siblings, not a hierarchy, because a profile is not reached through a
+   project. */
+.btn.wide.on { background: #2b3350; border-color: var(--accent); color: var(--fg); }

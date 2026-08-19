@@ -6,14 +6,52 @@ role: development
 environment: production
 base_url: https://api.open-meteo.com
 documentation_url: https://open-meteo.com/en/docs
-allowed_hosts: [api.open-meteo.com, open-meteo.com, raw.githubusercontent.com]
+# Nine specifications, seven of them served from their own subdomain. The specs
+# declare no servers, so each host had to be established by request.
+allowed_hosts:
+  - api.open-meteo.com
+  - open-meteo.com
+  - raw.githubusercontent.com
+  - air-quality-api.open-meteo.com
+  - archive-api.open-meteo.com
+  - climate-api.open-meteo.com
+  - ensemble-api.open-meteo.com
+  - flood-api.open-meteo.com
+  - marine-api.open-meteo.com
+  - seasonal-api.open-meteo.com
 auth: { mode: none, required: false }
 budget: { max_requests: 20, min_interval_seconds: 1.0 }
 sources:
-  # One of NINE separate specifications; the others cover air quality, climate,
-  # marine, flood, ensemble, elevation, seasonal and historical weather.
+  # All NINE specifications the provider publishes under openapi/ in its own
+  # repository. Findings 0006 §3 recorded that the corpus held only the first of
+  # these, which understated Open-Meteo's documented surface by 8 operations —
+  # the single largest gap in the corpus at the time.
   - kind: openapi
     uri: https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/forecast.yml
+    media_type: application/yaml
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/air-quality.yml
+    media_type: application/yaml
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/climate.yml
+    media_type: application/yaml
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/elevation.yml
+    media_type: application/yaml
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/ensemble.yml
+    media_type: application/yaml
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/flood.yml
+    media_type: application/yaml
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/historical-weather.yml
+    media_type: application/yaml
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/marine.yml
+    media_type: application/yaml
+  - kind: openapi
+    uri: https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/seasonal.yml
     media_type: application/yaml
 collections:
   - id: forecast

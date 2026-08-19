@@ -1,0 +1,51 @@
+{
+  "run_id": "run-20260813T153118Z",
+  "api_id": "open_meteo",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": "8c72029240468bd38ce7f66dff4b60c77758eb0d",
+  "code_dirty": true,
+  "started_at": "2026-08-13T15:31:18.549629Z",
+  "finished_at": "2026-08-13T15:31:18.721277Z",
+  "budget": {
+    "max_requests": 7,
+    "spent": 1,
+    "allowed_hosts": [
+      "api.open-meteo.com",
+      "open-meteo.com",
+      "raw.githubusercontent.com"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 0.4,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "basic"
+  ],
+  "request_count": 1,
+  "notes": null,
+  "bench": {
+    "endpoints": [
+      "get__v1_forecast"
+    ],
+    "experiments": [
+      "basic"
+    ],
+    "overrides": {},
+    "date_window": {
+      "start": null,
+      "end": null
+    },
+    "accept": null,
+    "extra_header_names": [],
+    "experiment_config": {},
+    "credentials": "no credential is required",
+    "dry_run": false,
+    "written_at": "2026-08-13T15:31:18.721973+00:00"
+  }
+}

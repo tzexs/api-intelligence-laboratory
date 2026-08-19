@@ -18,17 +18,20 @@ the engineer's text editor.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
-from lab.acquire.registry import ApiSpec, CorpusError, load_api, load_corpus
+from lab.acquire.registry import ApiSpec, AuthSpec, CorpusError, load_api, load_corpus
 from lab.bench.model import (
     BenchConfig,
+    Constraint,
     Declared,
+    Dependency,
     EndpointDefinition,
     EndpointRuntime,
     Interpreted,
@@ -36,12 +39,17 @@ from lab.bench.model import (
     Parameter,
     RequestBody,
     ResponseSpec,
+    SecurityRequirement,
     SourceRef,
+    TargetSpec,
     is_unknown,
 )
+from lab.runtime.auth import AuthConfig
+from lab.runtime.secrets import SecretConfigurationError, default_resolver
 
 ENDPOINTS_DIRNAME = "endpoints"
 BENCH_CONFIG_FILENAME = "bench.yaml"
+TARGETS_FILENAME = "targets.yaml"
 
 
 class BenchError(RuntimeError):
@@ -99,6 +107,15 @@ def endpoint_from_dict(raw: dict[str, Any], *, api_id: str, path_hint: str) -> E
             body=body,
             responses=tuple(ResponseSpec.model_validate(r) for r in raw.get("responses") or []),
             declared=declared,
+            security=tuple(
+                SecurityRequirement.model_validate(s) for s in raw.get("security") or []
+            ),
+            constraints=tuple(
+                Constraint.model_validate(c) for c in raw.get("constraints") or []
+            ),
+            dependencies=tuple(
+                Dependency.model_validate(d) for d in raw.get("dependencies") or []
+            ),
             runtime=EndpointRuntime.model_validate(raw.get("runtime") or {}),
         )
     except Exception as exc:
@@ -110,6 +127,67 @@ def load_endpoint(path: Path, api_id: str) -> EndpointDefinition:
     if not isinstance(raw, dict):
         raise BenchError(f"{path}: did not parse to a mapping")
     return endpoint_from_dict(raw, api_id=api_id, path_hint=str(path))
+
+
+def load_targets(api_dir: Path) -> tuple[TargetSpec, ...]:
+    """``corpus/<api>/targets.yaml``, or none.
+
+    Absence is the normal case and costs nothing: an API with no targets file
+    behaves exactly as it did before targets existed.
+    """
+    path = api_dir / TARGETS_FILENAME
+    if not path.exists():
+        return ()
+    raw = yaml.safe_load(path.read_text("utf-8")) or {}
+    if not isinstance(raw, dict):
+        raise BenchError(f"{path}: did not parse to a mapping")
+    items = raw.get("targets")
+    if items is None:
+        raise BenchError(f"{path}: no 'targets' key")
+    if not isinstance(items, list):
+        raise BenchError(f"{path}: 'targets' must be a list")
+    try:
+        targets = tuple(TargetSpec.model_validate(t) for t in items)
+    except Exception as exc:
+        raise BenchError(f"{path}: {exc}") from exc
+
+    seen: set[str] = set()
+    for target in targets:
+        if target.id in seen:
+            raise BenchError(f"{path}: duplicate target id {target.id!r}")
+        seen.add(target.id)
+    return targets
+
+
+def _check_targets(spec: ApiSpec, targets: tuple[TargetSpec, ...]) -> None:
+    """A target may not widen the safety envelope, only choose within it.
+
+    Both checks mirror ones the corpus loader already applies to ``api.yaml``,
+    for the same reasons. A target's host must be on the API's allowlist --
+    there is one allowlist, and adding a peer stays a deliberate edit to
+    ``api.yaml`` rather than something a connection file can do quietly. And a
+    target's ``secret_ref`` must name a provider this build can use, so a
+    mistyped reference is caught when the file is read rather than surfacing
+    later as a credential that looks absent.
+    """
+    hosts = set(spec.allowed_hosts)
+    for target in targets:
+        if target.base_url:
+            host = urlsplit(target.base_url).hostname
+            if host and host not in hosts:
+                raise BenchError(
+                    f"{spec.id}: target {target.id!r} points at host {host!r}, which is not in "
+                    f"allowed_hosts {sorted(hosts)}. Requests would fail closed at runtime; add "
+                    f"it to corpus/{spec.id}/api.yaml deliberately."
+                )
+        ref = target.auth.secret_ref if target.auth else None
+        if ref:
+            try:
+                default_resolver().check(ref)
+            except SecretConfigurationError as exc:
+                raise BenchError(
+                    f"{spec.id}: target {target.id!r} auth.secret_ref {ref!r}: {exc}"
+                ) from exc
 
 
 def load_bench_config(api_dir: Path) -> BenchConfig:
@@ -138,10 +216,43 @@ class BenchApi:
     config: BenchConfig
     endpoints: tuple[EndpointDefinition, ...]
     root: Path
+    #: Concrete connections. Empty for every API that does not declare any,
+    #: which is the state the whole corpus was in before targets existed.
+    targets: tuple[TargetSpec, ...] = field(default_factory=tuple)
 
     @property
     def id(self) -> str:
         return self.spec.id
+
+    # -- targets -----------------------------------------------------------
+
+    def target(self, target_id: str | None) -> TargetSpec | None:
+        """One target by id, or ``None`` for "no target selected".
+
+        ``None`` is a first-class answer rather than an error: an API with no
+        targets file, and an operator who has not chosen one, both mean "use the
+        API's own configuration", and that is exactly the pre-target behaviour.
+        """
+        if target_id is None:
+            return None
+        for t in self.targets:
+            if t.id == target_id:
+                return t
+        known = ", ".join(t.id for t in self.targets) or "none declared"
+        raise BenchError(f"{self.id} has no target {target_id!r} (known: {known})")
+
+    def auth_spec_for(self, target: TargetSpec | None) -> AuthSpec:
+        """The credential configuration in force for this connection.
+
+        A target's ``auth`` replaces the API's rather than merging with it, so
+        this is a choice between two whole blocks and never a blend of them.
+        """
+        if target is not None and target.auth is not None:
+            return target.auth
+        return self.spec.auth
+
+    def auth_for(self, target: TargetSpec | None) -> AuthConfig:
+        return self.auth_spec_for(target).to_config()
 
     @property
     def dir(self) -> Path:
@@ -213,11 +324,15 @@ def load_bench_api(root: Path, api_id: str) -> BenchApi:
             raise BenchError(f"{api_id}: duplicate endpoint id {e.id!r}")
         seen[e.id] = e.ref
 
+    targets = load_targets(api_dir)
+    _check_targets(spec, targets)
+
     return BenchApi(
         spec=spec,
         config=load_bench_config(api_dir),
         endpoints=tuple(endpoints),
         root=root,
+        targets=targets,
     )
 
 

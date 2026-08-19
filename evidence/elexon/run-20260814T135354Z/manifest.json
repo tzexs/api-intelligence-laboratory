@@ -1,0 +1,70 @@
+{
+  "run_id": "run-20260814T135354Z",
+  "api_id": "elexon",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": "8c72029240468bd38ce7f66dff4b60c77758eb0d",
+  "code_dirty": true,
+  "started_at": "2026-08-14T13:53:54.442914Z",
+  "finished_at": "2026-08-14T13:53:54.486333Z",
+  "budget": {
+    "max_requests": 25,
+    "spent": 0,
+    "allowed_hosts": [
+      "data.elexon.co.uk",
+      "developer.data.elexon.co.uk"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 2.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "basic",
+    "auth",
+    "shape",
+    "schema",
+    "errors",
+    "pagination",
+    "filter",
+    "window",
+    "ordering",
+    "incremental"
+  ],
+  "request_count": 0,
+  "notes": null,
+  "bench": {
+    "endpoints": [
+      "get__generation_outturn_current"
+    ],
+    "experiments": [
+      "basic",
+      "auth",
+      "shape",
+      "schema",
+      "errors",
+      "pagination",
+      "filter",
+      "window",
+      "ordering",
+      "incremental"
+    ],
+    "overrides": {},
+    "date_window": {
+      "start": null,
+      "end": null
+    },
+    "accept": null,
+    "target": null,
+    "target_base_url": null,
+    "extra_header_names": [],
+    "experiment_config": {},
+    "credentials": "authentication is not configured for this API; no credential is required",
+    "dry_run": true,
+    "written_at": "2026-08-14T13:53:54.486611+00:00"
+  }
+}

@@ -25,6 +25,7 @@ from typing import Any
 import typer
 
 from lab.bench import evidence as evidence_mod
+from lab.bench.evidence import RunOrigin
 from lab.bench.experiments import EXPERIMENTS, describe
 from lab.bench.importer import import_openapi, scaffold_manual
 from lab.bench.model import Declared, is_unknown
@@ -84,10 +85,13 @@ def list_apis(root: str = RootOpt) -> None:
     typer.echo(f"{'API':<18} {'TIER':<10} {'AUTH':<16} {'ENDPOINTS':>9} {'RUN':>6}  SRC  CRED")
     for api in apis.values():
         auth_config = api.spec.auth.to_config()
+        # Three states. `ABSENT` and `UNRESOLVED` are different problems, and a
+        # column that shows two of three answers is a column that lies once in
+        # every three cases it is asked about.
         credential = (
             "n/a"
             if api.spec.auth.mode == "none"
-            else ("set" if auth_config.available() else "ABSENT")
+            else str(auth_config.credential().status).upper()
         )
         colour = typer.colors.GREEN if api.endpoints else typer.colors.YELLOW
         typer.secho(
@@ -121,14 +125,18 @@ def inspect(api_id: str, root: str = RootOpt) -> None:
     typer.echo(f"  methods         {', '.join(sorted(spec.allowed_methods()))}")
 
     auth = spec.auth.to_config()
-    state = "present" if auth.available() else "ABSENT"
+    credential = auth.credential()
     satisfied = auth.available() or spec.auth.mode == "none"
     colour = typer.colors.GREEN if satisfied else typer.colors.YELLOW
     typer.secho(
         f"  auth            {spec.auth.mode}"
-        + (f", ${spec.auth.env_var} {state}" if spec.auth.env_var else ""),
+        + (f", {auth.ref} {str(credential.status).upper()}" if auth.ref else ""),
         fg=colour,
     )
+    if auth.ref:
+        # The reason, not just the state. "the provider is not implemented" and
+        # "the variable is not exported" are one word apart and worlds apart.
+        typer.echo(f"  credential      {credential.detail}")
     typer.echo(
         f"  budget          {spec.budget.max_requests} request(s), "
         f"min {spec.budget.min_interval_seconds}s apart"
@@ -435,6 +443,7 @@ def run(
             start=start,
             end=end,
             allow_evaluation_corpus=allow_evaluation,
+            origin=RunOrigin.cli(),
         )
     except (KeyError, RuntimeError) as exc:
         typer.secho(str(exc), fg=typer.colors.RED)

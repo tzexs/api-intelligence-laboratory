@@ -39,6 +39,61 @@ from lab.core.redaction import Redactor
 EVIDENCE_DIRNAME = "evidence"
 
 
+#: How a run came to be issued. A closed set, so "cli" and "automation" cannot
+#: drift into synonyms for each other.
+ORIGIN_KINDS: frozenset[str] = frozenset({"ad_hoc", "saved_request", "cli", "automation"})
+
+
+@dataclass(frozen=True)
+class RunOrigin:
+    """What caused this run. Provenance of intent, never of content.
+
+    A run does not need one. Four things can issue a request -- a person in the
+    workbench, a saved request, the CLI, an automated investigation -- and only
+    the second has a project and a saved request to name. So this is optional
+    everywhere, and a manifest without it means *nobody recorded who asked*,
+    which is ``unknown`` and specifically not "no project". Runs recorded before
+    this existed are in exactly that state and are left alone.
+
+    Attribution is recorded here, at write time, because it cannot be recovered
+    later: a run that did not say which project asked for it is unattributed
+    forever, and inferring one afterwards would be inventing history.
+
+    ``saved_request`` is an id, and it is never dereferenced to work out what a
+    run sent. What was sent is in this run's own interactions and plans. That is
+    what lets a saved request be edited or deleted without disturbing a single
+    recorded run.
+    """
+
+    kind: str = "ad_hoc"
+    project: str | None = None
+    saved_request: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in ORIGIN_KINDS:
+            raise ValueError(f"unknown origin kind {self.kind!r}; known: {sorted(ORIGIN_KINDS)}")
+
+    @staticmethod
+    def cli() -> RunOrigin:
+        return RunOrigin(kind="cli")
+
+    @staticmethod
+    def ad_hoc(project: str | None = None) -> RunOrigin:
+        """A person executing an endpoint directly, perhaps inside a project."""
+        return RunOrigin(kind="ad_hoc", project=project)
+
+    @staticmethod
+    def from_saved_request(project: str, saved_request: str) -> RunOrigin:
+        return RunOrigin(kind="saved_request", project=project, saved_request=saved_request)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "project": self.project,
+            "saved_request": self.saved_request,
+        }
+
+
 class ObservationStatus(StrEnum):
     """How an experiment ended.
 
@@ -70,6 +125,8 @@ def _plan_to_json(plan: RequestPlan, redactor: Redactor) -> dict[str, Any]:
         "header_names": sorted(plan.headers),
         "credential": str(plan.credential),
         "provenance": dict(sorted(plan.provenance.items())),
+        "target": plan.target,
+        "server_source": plan.server_source,
         "blocked": str(plan.blocked) if plan.blocked else None,
         "detail": redactor.text(plan.detail) if plan.detail else None,
     }

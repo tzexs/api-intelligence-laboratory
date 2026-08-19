@@ -1,0 +1,54 @@
+# Connections to OCPI peers.
+#
+# OCPI is the case that forces targets to exist. There is no OCPI "server":
+# peers exchange their roots and their tokens at runtime through the Versions
+# and Credentials modules, and every CPO or MSP you interoperate with is a
+# different root with a different token. The documented surface is identical for
+# all of them — the sixteen endpoint definitions under endpoints/ describe every
+# peer equally well — so duplicating them per peer would make the corpus a copy
+# of itself, and the copies would drift.
+#
+# A target carries only what differs between connections. It holds a secret
+# REFERENCE, never a secret; the value is resolved by lab/runtime/secrets at
+# request time and never enters this repository, the interface or the evidence
+# tree.
+#
+# PLACEHOLDER ROOTS. No public OCPI peer exists to point these at, and inventing
+# a plausible partner hostname would be the kind of fiction this corpus exists
+# to avoid. Both roots below are real, reachable hosts already on this API's
+# allowed_hosts — they answer HTTP, which is enough to demonstrate that target
+# selection reaches the transport, and they are not OCPI peers. Replace them
+# with real peer roots when there are any; nothing else in the corpus changes.
+
+targets:
+  - id: peer-alpha
+    base_url: https://ocpi.github.io/openapi-specification
+    auth:
+      mode: bearer
+      # OCPI 2.x sends `Authorization: Token <credential>`, not `Bearer`.
+      scheme: Token
+      secret_ref: ocpi/peer-alpha/token
+      required: true
+    default_headers:
+      # Every OCPI request carries a correlation id and the sender's identity.
+      # Declared here rather than per endpoint because they are a property of
+      # the connection, not of the operation. Placeholders: no value here is a
+      # credential, and none is invented from a real party.
+      X-Request-ID: lab-peer-alpha
+    notes: >-
+      Stands in for a CPO peer. Its token lives at ocpi/peer-alpha/token, which
+      the env provider reads from $OCPI_PEER_ALPHA_TOKEN.
+
+  - id: peer-bravo
+    base_url: https://raw.githubusercontent.com/ocpi/openapi-specification
+    auth:
+      mode: bearer
+      scheme: Token
+      secret_ref: ocpi/peer-bravo/token
+      required: true
+    default_headers:
+      X-Request-ID: lab-peer-bravo
+    notes: >-
+      A second peer, deliberately on a different host and a different secret
+      reference. The same endpoint definitions address both; only this file
+      differs.

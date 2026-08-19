@@ -10,8 +10,22 @@ from lab.core.context import Environment, ValidityContext
 from lab.core.evidence import Evidence, EvidenceKind, InteractionRef
 from lab.core.predicates import Predicate
 from lab.core.store import KnowledgeStore
+from lab.runtime.secrets import set_default_resolver
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_secret_resolver():
+    """No test inherits another's credential state, cache or providers.
+
+    The resolver is process-wide on purpose -- ``AuthConfig`` is built ad hoc
+    from a frozen corpus model in a dozen places, and a per-call resolver would
+    make its cache useless. The cost of that choice is paid here.
+    """
+    set_default_resolver(None)
+    yield
+    set_default_resolver(None)
 
 
 @pytest.fixture

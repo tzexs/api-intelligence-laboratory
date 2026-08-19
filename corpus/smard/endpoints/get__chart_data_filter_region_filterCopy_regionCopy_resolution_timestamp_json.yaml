@@ -3,6 +3,11 @@
 #
 #   `unknown`        no source specified this. Not a default, not `false`.
 #   declared.*       what a DOCUMENT claims. Never what was observed.
+#   security         what it takes to be allowed to call this. An EMPTY LIST
+#                    means no source said anything; a record whose
+#                    `alternatives` is empty means a source said, explicitly,
+#                    that nothing is required. `support: unsupported` means this
+#                    build cannot attach the credential — never that there is none.
 #   runtime.*        yours to edit. Re-importing the spec preserves this block.
 id: get__chart_data_filter_region_filterCopy_regionCopy_resolution_timestamp_json
 source:
@@ -231,6 +236,17 @@ declared:
     basis: spec
     note: 6 field path(s) declared; top level only — where the records are is not decided here
     pointer: '#/paths/~1chart_data~1{filter}~1{region}~1{filterCopy}_{regionCopy}_{resolution}_{timestamp}.json/get/responses/200/content/application~1json/schema'
+security: []
+constraints: []
+dependencies:
+- parameter: timestamp
+  source_endpoint: get__chart_data_filter_region_index_resolution_json
+  source_path: $.timestamps[]
+  basis: operator
+  note: 'The index endpoint returns the legal timestamps for a given filter, region and resolution. Nothing
+    in the specification enumerates them and a guessed epoch returns 404, so this is a value that only
+    exists in another response. Verified: supplying a timestamp from the index makes chart_data return
+    HTTP 200. Findings 0006 §7.'
 runtime:
   enabled: true
   parameters: {}

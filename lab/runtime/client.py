@@ -121,6 +121,28 @@ class LabClient:
         }
         merged_params = {**(params or {}), **auth_params}
 
+        # Whether a credential was attached is decided here, where it is known,
+        # rather than guessed downstream from the headers. A key sent as a query
+        # parameter is invisible to any header inspection, and recording it as
+        # "no credential" put a 403 caused by a rejected key beside the label an
+        # operator reads as "the key was never sent".
+        auth_present = bool(auth_headers or auth_params)
+        auth_scheme = self.auth.attachment_scheme() if auth_present else None
+
+        if not auth_present and any(k.lower() == "authorization" for k in merged_headers):
+            # A credential the caller attached by hand rather than one the
+            # laboratory applied. Still a credential: the field answers "did
+            # this request carry one", not "did we supply it". Reported by
+            # header *name*, because parsing the value is exactly how a bare
+            # key used to become the recorded "scheme".
+            #
+            # Only `Authorization` is recognised here. A hand-written
+            # `X-API-Key` is not detectable without a vocabulary of credential
+            # header names, and the workbench refuses those as text before they
+            # can reach this layer at all.
+            auth_present = True
+            auth_scheme = "header:Authorization"
+
         # Fails closed: unlisted host, disallowed method, or exhausted budget.
         self.budget.check(method, url)
 
@@ -167,6 +189,8 @@ class LabClient:
                 started_at=started_at,
                 transport_error=transport_error,
                 experiment_id=experiment_id,
+                auth_present=auth_present,
+                auth_scheme=auth_scheme,
             )
 
             if status is not None and response_headers is not None:

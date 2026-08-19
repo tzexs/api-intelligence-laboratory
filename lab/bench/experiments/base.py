@@ -17,7 +17,7 @@ from typing import Any, Protocol
 from lab.acquire.registry import ApiSpec
 from lab.bench.evidence import Observation, ObservationStatus
 from lab.bench.inspect import Structure, inspect_interaction
-from lab.bench.model import BenchConfig, EndpointDefinition
+from lab.bench.model import BenchConfig, EndpointDefinition, TargetSpec
 from lab.bench.plan import RequestPlan
 from lab.bench.plan import plan as build_plan
 from lab.runtime.auth import AuthConfig, CredentialState
@@ -53,6 +53,17 @@ class Bench:
     #: Highest precedence, above the endpoint file and bench.yaml, because it is
     #: the engineer acting now.
     experiment_config: dict[str, dict[str, Any]] = dc_field(default_factory=dict)
+    #: The connection this run addresses, or ``None`` for the API's own
+    #: configuration. Every plan the experiments build inherits it, so an
+    #: experiment cannot accidentally probe a different peer than the run
+    #: selected.
+    target: TargetSpec | None = None
+    #: Whether the caller has stated that this request must be authenticated.
+    #: ``None`` leaves the decision where it was before: the target's auth block,
+    #: or the API's. Set when a person selected an authentication profile, so a
+    #: profile whose credential turns out to be absent blocks rather than
+    #: silently sending the request unauthenticated.
+    auth_required: bool | None = None
     #: Every interaction already issued against this endpoint in this run. Lets
     #: an analysis experiment read an existing response instead of spending
     #: another request on an identical one -- which is the difference between a
@@ -74,6 +85,8 @@ class Bench:
             "end": self.end,
             "accept": self.accept,
             "extra_headers": self.extra_headers,
+            "target": self.target,
+            "auth_required": self.auth_required,
         }
         settings.update(kwargs)
         return build_plan(
@@ -131,24 +144,44 @@ class Bench:
         return interaction
 
     def sample(self, observation: Observation) -> Interaction | None:
-        """A successful response for this endpoint, reusing one if we have it.
+        """A response for this endpoint to analyse, reusing one if we have it.
 
         Analysis experiments need *a* response, not a fresh one. Re-sending the
         same request would spend budget to learn nothing, and against an API
         with a 60-request hour that cost is not theoretical.
+
+        A successful response is preferred. Failing that, an endpoint that has
+        answered the same error to every request in this run is reused rather
+        than asked again: Open Charge Map without a key answers 403 to
+        everything, and ``basic`` followed by ``shape`` was spending two
+        requests to receive the identical 403 twice. The reused interaction is
+        returned rather than refused, because characterising the error body is
+        a real observation -- the ``not_json``/``text/plain``/403 shape in
+        Findings 0005 §2 is exactly this case -- and every caller already
+        branches on :meth:`ok` before drawing any conclusion from it.
         """
         for interaction in self.history:
             if self.ok(interaction):
-                observation.note(
-                    f"reusing interaction {interaction.id} from earlier in this run"
-                )
-                if interaction.id not in observation.interaction_ids:
-                    observation.interaction_ids.append(interaction.id)
-                return interaction
+                return self._reuse(interaction, observation, "")
+        if self.history and (status := self.dead_end()) is not None:
+            return self._reuse(
+                self.history[-1],
+                observation,
+                f"; every request to this endpoint in this run returned HTTP {status}, so "
+                f"another identical one would only spend budget to observe it again",
+            )
         plan = self.plan()
         if self.block_if_unplannable(plan, observation):
             return None
         return self.send(plan, observation)
+
+    def _reuse(
+        self, interaction: Interaction, observation: Observation, why: str
+    ) -> Interaction:
+        observation.note(f"reusing interaction {interaction.id} from earlier in this run{why}")
+        if interaction.id not in observation.interaction_ids:
+            observation.interaction_ids.append(interaction.id)
+        return interaction
 
     def inspect(self, interaction: Interaction) -> Structure:
         return inspect_interaction(interaction)

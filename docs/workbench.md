@@ -205,26 +205,68 @@ experiments` prints the same reasoning.
 
 ## 8. Credentials
 
-Credentials live in environment variables named in `corpus/<api>/api.yaml`. The
-workbench never accepts one as text and never displays one.
+`corpus/<api>/api.yaml` names a **reference**, never a location and never a
+value:
 
-The endpoint header shows the state:
-
-```text
-Credential missing: $OCM_API_KEY
-Runtime is blocked. Documentation, parameters, preview and dry run all still
-work — a missing credential is a recorded result, not a broken endpoint.
+```yaml
+auth:
+  mode: api_key_query
+  query_param: key
+  secret_ref: ocm/api-key      # resolved by a provider at request time
 ```
 
-Blocked means blocked, not broken. With no key you can still browse the
-endpoint, read its documentation, edit parameters, preview the exact request,
-and see `blocked / missing_credentials` recorded as evidence with the request
-that would have been sent. Only the request itself is withheld.
+A reference is safe to commit, render and log. `env_var: OCM_API_KEY` is still
+accepted and means exactly `secret_ref: env:OCM_API_KEY`; declaring both is
+refused, because two answers to "where does this credential come from" is one
+too many.
 
-When a credential *is* present, the preview says a credential will be attached
-and which variable it came from — enough to interpret a 401 — without ever
-showing the value. It is applied at the transport layer, where the redactor
-already knows it and can scrub it from every recorded artifact.
+The reference is resolved by `lab/runtime/secrets`. Only the `env` provider is
+implemented: `ocm/api-key` addresses `$OCM_API_KEY` — uppercased, with anything
+that cannot appear in a shell variable becoming an underscore. `aws:`, `azure:`
+and `databricks:` are designed for and **fail explicitly** rather than
+answering "absent", which would send you to populate a vault the laboratory
+never reads.
+
+### Three states, never two
+
+| | means | next action |
+|---|---|---|
+| `present` | a value exists at the reference | none |
+| `absent` | the provider answered, and there is nothing there | supply the credential |
+| `unresolved` | the provider could not answer | repair the provider |
+
+`unresolved` never degrades to `absent`. A vault that times out has told us
+nothing about whether a credential exists, and "no credential in $X" is a
+sentence the laboratory would have no grounds for. The planner blocks the two
+cases differently — `missing_credentials` and `credential_unresolved` — and the
+interface renders them differently:
+
+```text
+Credential missing: ocm/api-key
+Runtime is blocked. Documentation, parameters, preview and dry run all still
+work — a missing credential is a recorded result, not a broken endpoint.
+
+Credential state unknown: env:OCPI_TOKEN
+The secret provider could not answer, so whether a credential exists is
+UNKNOWN — not absent.
+```
+
+Kept separate throughout: **authentication configured** is what the API
+declares and does not move when a provider fails; **credential available** is a
+fact about this machine right now.
+
+Blocked means blocked, not broken. In either state you can still browse the
+endpoint, read its documentation, edit parameters, preview the exact request,
+and see the blocker recorded as evidence with the request that would have been
+sent. Only the request itself is withheld.
+
+When a credential *is* present, the preview says one will be attached and which
+reference it came from — enough to interpret a 401 — without ever showing the
+value. The workbench never obtains it: it is handed a status, a reason and a
+reference, and [a test asserts](../tests/test_secrets.py) that the machinery
+producing a value is not reachable from that package. Resolution happens at the
+transport, after the redactor has been taught the value and before the first
+byte is sent.
 
 ---
 
@@ -311,7 +353,119 @@ workbench.
 
 ---
 
-## 11. What the Workbench will not do
+## 11. Execution states
+
+Every endpoint has a **State** tab answering eleven questions separately:
+
+```text
+documented · acquired · imported · request constructible · request blocked
+request sent · http success · data returned · data empty
+response structurally understood · unresolved
+```
+
+`unknown` means *nobody has checked*. It is never rendered as `no`. An endpoint
+that answered 2xx which nobody inspected reports `data returned: unknown`, not
+`data returned: no` — because "we did not look" and "there was nothing" are
+different research states with different next actions.
+
+The API overview carries the same ladder as a **surface funnel**, which keeps
+five different reasons for "no data" apart: the endpoint does not work; we never
+acquired the specification; we never supplied the parameter; the credential is
+missing; the provider returned nothing.
+
+## 12. Cross-parameter constraints
+
+Some providers reject combinations that OpenAPI cannot describe. Those rules are
+declared in the endpoint file, or in `bench.yaml` when they hold API-wide:
+
+```yaml
+constraints:
+  - kind: mutually_exclusive          # or required_together, max_range_days
+    parameters: [forecast_days, start_date, end_date]
+    basis: observed
+    note: HTTP 400 "…is mutually exclusive with…"
+    evidence: evidence/open_meteo/run-…
+```
+
+Preview checks them and **warns without blocking**. A constraint recorded from
+one observation can be wrong, and violating it deliberately is a valid
+experiment — the response is the evidence either way.
+
+One check needs no declaration: sending a date lower bound with no upper bound.
+The planner sends neither rather than half a window, because half a window turns
+a working request into a rejection that reads like the endpoint's fault.
+
+## 13. Connections: the two sides of a project
+
+A project associates a source side and a destination side. Both are references;
+neither is a copy.
+
+```text
+Project
+├── Source Connections        → corpus/<api>/          (+ saved requests)
+├── Destination Connections   → destinations/<id>.yaml
+└── Ingestion Plans           → one saved request + one destination
+```
+
+**Source Connections** is the APIs section under its product name. An API's base
+URL, host allowlist, budget and endpoints stay in the corpus, and which
+credential a request presents is chosen per saved request.
+
+**Destination Connections** are defined once for the whole workspace and
+referenced from a project, for the reason profiles are: two projects pointing at
+one warehouse must not be able to hold two versions of it. Snowflake is the first
+type this build can contact. Its configuration is `account`, `user`, and
+optionally `warehouse`, `database`, `schema` and `role` — connection metadata
+only. The password is never configuration: it is reached through a
+destination-side authentication profile's `secret_ref`.
+
+There are two places to reach them, and the difference matters:
+
+| | |
+|---|---|
+| **Workspace → Destinations** | every destination, including ones no project has adopted. Create, edit, test, delete. Creating here associates nothing. |
+| **Project → Destination Connections** | only this project's. Creating here also adds the reference to the project; `Add existing destination` adopts one that already exists. |
+
+A destination deleted from the workspace screen is reported as `missing` by every
+project and plan that referenced it, rather than silently removed from them.
+
+**Authentication profiles carry a side.** `source`, `destination`, or `both`.
+There is still one profile model — Phase 3.0's decision stands — but a
+source-side API key offered as a warehouse credential is reported as the wrong
+side rather than accepted. Profiles written before this field existed load as
+`both` and keep working everywhere.
+
+Setting Snowflake up — the user, the role, the warehouse, and who grants what —
+is in [snowflake-destination-setup.md](snowflake-destination-setup.md). It also
+covers the group-access question: privileges attach to roles, so adding a person
+is one `GRANT ROLE` and never an object-level grant.
+
+**Test Connection is explicit.** Nothing contacts a destination because one was
+created or edited. The test opens a session, runs `SELECT 1`, closes it, and
+reports one of four outcomes:
+
+| | |
+|---|---|
+| `ok` | Snowflake answered the probe |
+| `failed` | it was contacted and refused, or the probe failed |
+| `blocked` | we declined to try: no profile, no credential, missing config |
+| `unsupported` | the driver is not installed in this build |
+
+`blocked` and `unsupported` are statements about *us*, not about the warehouse.
+Collapsing either into `failed` would report "your warehouse is unreachable"
+about a warehouse nobody contacted. The driver is an optional extra:
+
+```bash
+uv pip install 'snowflake-connector-python>=3.12'
+```
+
+**Ingestion plans** hold two references and one decision. The dataset path is
+what *you* confirm: Phases 3.2–3.7 established that structure, documentation,
+repeated observation, containment and identifier evidence together still do not
+identify which record candidate a person wants. A plan is not executable — it
+records what would move, from where, to where.
+
+## 14. What the Workbench will not do
 
 It does not infer an incremental strategy, a primary key, deletion semantics,
 a pagination contract, or an ingestion plan. It collects the evidence those

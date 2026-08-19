@@ -1,0 +1,5 @@
+{"at": "2026-08-13T18:31:40.726659+00:00", "event": "run_start", "api_id": "elexon", "environment": "production", "endpoints": ["get__lss_load_shape_totals"], "experiments": ["basic", "shape"], "budget": {"max_requests": 60, "spent": 0, "allowed_hosts": ["data.elexon.co.uk", "developer.data.elexon.co.uk"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 0.35, "max_retry_after_seconds": 30.0, "max_retries": 2}, "credentials": "no credential is required", "dry_run": false}
+{"at": "2026-08-13T18:31:40.730805+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__lss_load_shape_totals"}
+{"at": "2026-08-13T18:31:41.147009+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__lss_load_shape_totals", "status": "completed", "requests": 1, "budget_remaining": 59}
+{"at": "2026-08-13T18:31:41.147377+00:00", "event": "experiment_start", "experiment": "shape", "endpoint": "get__lss_load_shape_totals"}
+{"at": "2026-08-13T18:31:41.147740+00:00", "event": "experiment_end", "experiment": "shape", "endpoint": "get__lss_load_shape_totals", "status": "inconclusive", "requests": 1, "budget_remaining": 59}

@@ -6,13 +6,43 @@ default_parameters:
   # so runtime observations from the two subsystems are about the same request.
   latitude: 52.52
   longitude: 13.41
-  # Without a variable list the response carries only metadata. Requesting one
-  # hourly variable is what makes the columnar structure appear at all — which
-  # is the property this API is in the corpus for.
-  hourly: temperature_2m
+  # Note: no `hourly` default here. Each family exposes different variables and
+  # an API-wide value produced HTTP 400 on five of the nine; it lives per
+  # endpoint under runtime.parameters instead.
 
-notes: >
+  # OPERATOR OVERRIDE, forced by observation, API-wide.
+  #
+  # Every Open-Meteo family member declares `forecast_days` with a default AND
+  # declares start_date/end_date, and rejects the two together. Five of the nine
+  # returned HTTP 400 for exactly this before it was dropped here. `null` removes
+  # the parameter from the request rather than sending an empty value, which is a
+  # different thing and would be a different observation.
+  forecast_days: null
+
+# Cross-parameter rules that hold across the whole family. Declared once here
+# rather than nine times in the endpoint files. The checker applies each rule
+# only to endpoints that actually declare all of its parameters.
+constraints:
+  - kind: mutually_exclusive
+    parameters: [forecast_days, start_date, end_date]
+    basis: observed
+    note: >-
+      HTTP 400 {"error": true, "reason": "Parameter 'forecast_days' is mutually
+      exclusive with 'start_date' and 'end_date'"}. Observed on air-quality,
+      ensemble, flood, marine and seasonal, each on its own host, and previously
+      on forecast. OpenAPI cannot express mutual exclusion, so no document warns
+      of it.
+    evidence: evidence/open_meteo/
+
+# Nine documented operations, all nine now acquired and imported.
+expected_documented: 9
+acquisition_note: >-
+  Complete as of this phase. Findings 0006 §3 recorded the corpus holding 1 of 9;
+  the remaining eight were acquired through `lab acquire` with provenance intact.
+
+notes: >-
   The response is COLUMNAR: parallel arrays under `hourly`, one of which is
   `time`. Row identity is positional and is asserted by nothing in the payload.
-  The shape experiment should report a columnar candidate rather than an empty
-  collection; Findings 0003 §2.2 records what happened when it could not.
+  Seven of the nine operations are served from their own subdomain, which none
+  of the specifications states — each `runtime.server` below was established by
+  a request returning 404 from the corpus base_url.

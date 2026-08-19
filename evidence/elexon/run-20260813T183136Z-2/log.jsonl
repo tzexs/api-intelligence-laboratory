@@ -1,0 +1,5 @@
+{"at": "2026-08-13T18:31:36.361818+00:00", "event": "run_start", "api_id": "elexon", "environment": "production", "endpoints": ["get__datasets_ATL_stream"], "experiments": ["basic", "shape"], "budget": {"max_requests": 60, "spent": 0, "allowed_hosts": ["data.elexon.co.uk", "developer.data.elexon.co.uk"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 0.35, "max_retry_after_seconds": 30.0, "max_retries": 2}, "credentials": "no credential is required", "dry_run": false}
+{"at": "2026-08-13T18:31:36.365545+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__datasets_ATL_stream"}
+{"at": "2026-08-13T18:31:36.517093+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__datasets_ATL_stream", "status": "completed", "requests": 1, "budget_remaining": 59}
+{"at": "2026-08-13T18:31:36.517354+00:00", "event": "experiment_start", "experiment": "shape", "endpoint": "get__datasets_ATL_stream"}
+{"at": "2026-08-13T18:31:36.518052+00:00", "event": "experiment_end", "experiment": "shape", "endpoint": "get__datasets_ATL_stream", "status": "completed", "requests": 1, "budget_remaining": 59}
