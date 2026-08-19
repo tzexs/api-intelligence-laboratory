@@ -1,0 +1,24 @@
+# A destination: where ingested data is meant to land.
+#
+# Phase 3.1 preparation. There is no connector behind this yet — the file
+# records what a destination IS, not how to reach one.
+#
+# `auth_profile_id` is a reference to a workspace profile, the same kind a saved
+# request holds. No credential lives here, and there is no field one could
+# occupy.
+
+id: test
+name: Test
+description: null
+type: snowflake
+config:
+  account: RWTNKJU-CT01850
+  user: APP_TEST_USER
+  warehouse: APP_TEST_WH
+  database: DATA_INTEGRATION_PLATFORM
+  schema: TEST
+  role: APP_TEST_ROLE
+auth_profile_id: snowflake-loader
+notes: null
+created_at: '2026-08-18T00:20:11.263661+00:00'
+updated_at: '2026-08-18T00:42:45.497843+00:00'

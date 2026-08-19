@@ -15,5 +15,9 @@ members:
 - api: nager_date
   added_at: '2026-08-16T17:52:46.469489+00:00'
   notes: null
+destinations:
+- destination: analytics-warehouse
+  added_at: '2026-08-18T00:33:00.650790+00:00'
+  notes: null
 created_at: '2026-08-16T17:52:28.453067+00:00'
-updated_at: '2026-08-16T17:52:46.469495+00:00'
+updated_at: '2026-08-18T00:33:00.650793+00:00'

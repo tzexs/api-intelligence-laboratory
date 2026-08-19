@@ -15,5 +15,9 @@ members:
 - api: open_charge_map
   added_at: '2026-08-16T17:58:13.362160+00:00'
   notes: null
+destinations:
+- destination: test
+  added_at: '2026-08-18T00:20:28.174672+00:00'
+  notes: null
 created_at: '2026-08-16T17:57:54.486527+00:00'
-updated_at: '2026-08-16T17:58:13.362166+00:00'
+updated_at: '2026-08-18T00:20:28.174687+00:00'

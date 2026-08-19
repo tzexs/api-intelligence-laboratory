@@ -1,0 +1,5 @@
+{"at": "2026-08-18T00:12:41.146216+00:00", "event": "run_start", "api_id": "ocm_live", "environment": "production", "endpoints": ["get__referencedata"], "experiments": ["basic", "shape"], "budget": {"max_requests": 20, "spent": 0, "allowed_hosts": ["api.openchargemap.io"], "allowed_methods": ["GET", "HEAD", "OPTIONS"], "min_interval_seconds": 1.0, "max_retry_after_seconds": 30.0, "max_retries": 2}, "credentials": "authentication is optional for this API; no credential at ocm_live/api-key", "target": null, "dry_run": false}
+{"at": "2026-08-18T00:12:41.149501+00:00", "event": "experiment_start", "experiment": "basic", "endpoint": "get__referencedata"}
+{"at": "2026-08-18T00:12:41.207845+00:00", "event": "experiment_end", "experiment": "basic", "endpoint": "get__referencedata", "status": "completed", "requests": 1, "budget_remaining": 19}
+{"at": "2026-08-18T00:12:41.208119+00:00", "event": "experiment_start", "experiment": "shape", "endpoint": "get__referencedata"}
+{"at": "2026-08-18T00:12:41.208454+00:00", "event": "experiment_end", "experiment": "shape", "endpoint": "get__referencedata", "status": "inconclusive", "requests": 1, "budget_remaining": 19}

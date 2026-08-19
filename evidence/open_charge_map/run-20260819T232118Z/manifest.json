@@ -1,0 +1,58 @@
+{
+  "run_id": "run-20260819T232118Z",
+  "api_id": "open_charge_map",
+  "environment": "production",
+  "lab_version": "0.1.0",
+  "code_revision": "f8698f47a0ff5ba2920cdf6cacfa617f8eee8b2e",
+  "code_dirty": true,
+  "started_at": "2026-08-19T23:21:19.018470Z",
+  "finished_at": "2026-08-19T23:21:19.260988Z",
+  "budget": {
+    "max_requests": 20,
+    "spent": 1,
+    "allowed_hosts": [
+      "api.openchargemap.io",
+      "raw.githubusercontent.com"
+    ],
+    "allowed_methods": [
+      "GET",
+      "HEAD",
+      "OPTIONS"
+    ],
+    "min_interval_seconds": 3.0,
+    "max_retry_after_seconds": 30.0,
+    "max_retries": 2
+  },
+  "experiments": [
+    "basic"
+  ],
+  "request_count": 1,
+  "notes": null,
+  "bench": {
+    "endpoints": [
+      "get__poi"
+    ],
+    "experiments": [
+      "basic"
+    ],
+    "overrides": {},
+    "date_window": {
+      "start": null,
+      "end": null
+    },
+    "accept": "application/json",
+    "target": null,
+    "target_base_url": null,
+    "extra_header_names": [],
+    "experiment_config": {},
+    "credentials": "authentication is optional for this API; credential present at ocm/api-key (value never recorded)",
+    "auth_profile": null,
+    "dry_run": false,
+    "written_at": "2026-08-19T23:21:19.262216+00:00",
+    "origin": {
+      "kind": "saved_request",
+      "project": "ev-charging",
+      "saved_request": "testeteste"
+    }
+  }
+}
