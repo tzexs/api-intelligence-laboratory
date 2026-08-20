@@ -484,9 +484,13 @@ async function loadProjects() {
       el('span', { class: 'name' }, p.name),
       p.error
         ? el('span', { class: 'meta cred-missing' }, p.error)
+        // `ep`, not `endpoints`: the API list beside this one already
+        // abbreviates it, and the spelled-out form does not fit the 200px
+        // column -- it truncated away the run count, which is the number that
+        // says whether anybody has actually investigated this project.
         : el('span', { class: 'meta' },
           `${p.api_count} API${p.api_count === 1 ? '' : 's'}`,
-          ` · ${p.endpoint_count} endpoints`,
+          ` · ${p.endpoint_count} ep`,
           p.saved_request_count ? ` · ${p.saved_request_count} saved` : '',
           p.run_count ? ` · ${p.run_count} runs` : '')));
   }

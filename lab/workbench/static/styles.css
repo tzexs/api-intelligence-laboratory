@@ -1,19 +1,40 @@
 /* The workbench is an instrument. It is styled for density and for reading,
    not for impact: an engineer needs many parameters and many observations on
    one screen, and needs the provenance of a value to be visible without
-   hovering anything. Colour carries one meaning only — basis — so it stays
-   informative rather than decorative. */
+   hovering anything.
+
+   Two rules give the sheet its shape.
+
+   **Colour is semantic, never decorative.** Basis, method, status and outcome
+   own the entire palette. The interface itself — selection, focus, the primary
+   action, the active tab — is achromatic, because an accent hue competing with
+   `spec` blue or `observed` green makes a UI state and a claim about evidence
+   look alike. Selection is a lighter ground and a hairline, not a colour.
+
+   **Monospace is the body, not the exception.** Almost everything on screen is
+   an identifier, a path, a type or a value, and those align in a column and
+   read better fixed-width. Proportional type is reserved for genuine prose —
+   a provider's description, an explanation — which is also the material that
+   should recede once the operator knows the screen. */
 
 :root {
-  --bg: #12131a;
-  --bg-raised: #1a1c25;
-  --bg-input: #0e0f15;
-  --line: #2a2d3a;
-  --line-soft: #21232e;
-  --fg: #dfe2ee;
-  --fg-dim: #9aa0b4;
-  --fg-faint: #6b7186;
-  --accent: #6ea8ff;
+  --bg: #0d0e12;
+  --bg-raised: #14161c;
+  --bg-input: #090a0d;
+  --bg-hover: #1b1e26;
+  --bg-sel: #232733;
+  --line: #242730;
+  --line-soft: #1a1c23;
+  --fg: #e2e5ec;
+  --fg-dim: #949aab;
+  --fg-faint: #646a7c;
+
+  /* Achromatic. Named `accent` because that is the role it plays, not the
+     colour it is: it marks where you are, and marking where you are must not
+     be confusable with what the laboratory believes. */
+  --accent: #e2e5ec;
+  --accent-line: #4a505f;
+
   --ok: #5ecb8f;
   --warn: #e8b84b;
   --bad: #f4756b;
@@ -26,35 +47,50 @@
 
 body {
   margin: 0;
-  font: 13px/1.5 var(--sans);
+  font: 12px/1.5 var(--mono);
   background: var(--bg);
   color: var(--fg);
   height: 100vh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  -webkit-font-smoothing: antialiased;
 }
 
-h1 { font-size: 18px; margin: 0 0 12px; font-weight: 600; }
-h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .09em;
+h1 { font-size: 16px; margin: 0 0 12px; font-weight: 600; letter-spacing: -.01em; }
+h2 { font-size: 10px; text-transform: uppercase; letter-spacing: .11em;
      color: var(--fg-faint); margin: 0; padding: 12px 14px 8px; font-weight: 600; }
-h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .07em;
-     color: var(--fg-dim); margin: 22px 0 10px; font-weight: 600; }
-h4 { font-size: 12px; margin: 14px 0 6px; font-weight: 600; color: var(--fg-dim); }
+/* A section heading in the workspace. The hairline is what makes a run of
+   sections scannable — without it every heading is the same grey word and the
+   screen has no structure to skim. */
+h3 { font-size: 10px; text-transform: uppercase; letter-spacing: .11em;
+     color: var(--fg-faint); margin: 26px 0 10px; font-weight: 600;
+     padding-bottom: 6px; border-bottom: 1px solid var(--line-soft); }
+h4 { font-size: 11px; margin: 14px 0 6px; font-weight: 600; color: var(--fg-dim);
+     letter-spacing: .02em; }
 code, .mono { font-family: var(--mono); font-size: 12px; }
-a { color: var(--accent); }
-.muted { color: var(--fg-faint); font-size: 12px; margin: 4px 0; }
+a { color: var(--fg); text-underline-offset: 2px; }
+a:hover { text-decoration-color: var(--fg-faint); }
+.muted { color: var(--fg-faint); font-size: 11px; margin: 4px 0; }
 .dim { color: var(--fg-dim); }
+
+/* Prose. The only proportional type on the screen, and deliberately quieter
+   than the data it sits under: on the fiftieth visit the description is noise,
+   and the value never is. */
+p, .welcome p, .welcome-rules, .field-note.dim {
+  font-family: var(--sans);
+}
 
 /* ── top bar ────────────────────────────────────────────────── */
 
 .topbar {
   display: flex; align-items: center; gap: 16px;
-  padding: 0 14px; height: 42px; flex: none;
+  padding: 0 14px; height: 40px; flex: none;
   border-bottom: 1px solid var(--line); background: var(--bg-raised);
 }
-.brand { font-size: 12px; color: var(--fg-dim); letter-spacing: .02em; }
-.brand strong { color: var(--fg); }
+.brand { font-size: 11px; color: var(--fg-faint); letter-spacing: .04em;
+         text-transform: uppercase; }
+.brand strong { color: var(--fg-dim); font-weight: 600; }
 .crumbs { flex: 1; font-family: var(--mono); font-size: 12px; color: var(--fg-dim); }
 .crumbs b { color: var(--fg); font-weight: 600; }
 .legend { display: flex; gap: 4px; }
@@ -79,16 +115,16 @@ a { color: var(--accent); }
 .nav-head h2 { margin: 10px 6px 6px; }
 .crumb-back {
   display: block; width: 100%; text-align: left; background: none; border: 0;
-  color: var(--fg-dim); cursor: pointer; font: inherit; font-size: 12px;
+  color: var(--fg-faint); cursor: pointer; font: inherit; font-size: 11px;
   padding: 10px 6px 0;
 }
 .crumb-back:hover { color: var(--fg); }
-.btn.wide { display: block; width: 100%; margin: 2px 0 8px; text-align: left; }
+.btn.wide { display: block; width: 100%; margin: 2px 0 6px; text-align: left; }
 
 /* The saved request loaded into the workspace. Deliberately a chip rather than
    a heading: it is a state of the endpoint workspace, not a different screen. */
 .saved-chip {
-  background: #3a3320; color: #e5c26f; border-radius: 4px;
+  background: #3a3320; color: #e5c26f; border-radius: 3px;
   padding: 1px 7px; font-size: 11px;
 }
 
@@ -97,7 +133,8 @@ a { color: var(--accent); }
    somebody is meant to fill in both halves of. */
 .or-rule {
   display: flex; align-items: center; gap: 10px;
-  margin: 9px 0; color: var(--fg-faint); font-size: 11px;
+  margin: 9px 0; color: var(--fg-faint); font-size: 10px;
+  text-transform: uppercase; letter-spacing: .1em;
 }
 .or-rule::before, .or-rule::after {
   content: ""; flex: 1; height: 1px; background: var(--line);
@@ -129,8 +166,8 @@ a { color: var(--accent); }
    hosts may be contacted", and that should look like a decision. */
 .approve {
   display: block; margin: 12px 0 4px; padding: 9px 11px; font-size: 12px;
-  background: var(--bg-raised); border: 1px solid var(--line); border-radius: 6px;
-  cursor: pointer;
+  background: var(--bg-raised); border: 1px solid var(--accent-line);
+  border-radius: 5px; cursor: pointer;
 }
 .approve input { margin-right: 7px; }
 
@@ -139,14 +176,17 @@ a { color: var(--accent); }
 .api-list { padding: 0 6px 12px; }
 .api-item {
   display: block; width: 100%; text-align: left; background: none;
-  border: 0; border-radius: 5px; color: var(--fg); cursor: pointer;
-  padding: 7px 8px; font: inherit;
+  border: 0; border-left: 2px solid transparent; border-radius: 0;
+  color: var(--fg); cursor: pointer;
+  padding: 6px 8px; font: inherit;
 }
-.api-item:hover { background: #22252f; }
-.api-item.active { background: #2b3350; }
-.api-item .name { display: block; font-weight: 500; }
+.api-item:hover { background: var(--bg-hover); }
+/* Selection is a ground and an edge, never a hue: see the sheet's header. */
+.api-item.active { background: var(--bg-sel); border-left-color: var(--fg); }
+.api-item .name { display: block; font-weight: 600; }
 .api-item .meta { display: block; font-size: 11px; color: var(--fg-faint);
-                  font-family: var(--mono); margin-top: 1px; }
+                  font-family: var(--mono); margin-top: 1px;
+                  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .api-item .cred-missing { color: var(--warn); }
 
 /* ── endpoint explorer ──────────────────────────────────────── */
@@ -154,30 +194,35 @@ a { color: var(--accent); }
 .search { padding: 0 12px 8px; flex: none; }
 input[type=search], input[type=text], input[type=date], input[type=number], select, textarea {
   width: 100%; background: var(--bg-input); border: 1px solid var(--line);
-  border-radius: 5px; color: var(--fg); padding: 6px 8px;
+  border-radius: 4px; color: var(--fg); padding: 6px 8px;
   font-family: var(--mono); font-size: 12px;
 }
-input:focus, select:focus, textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+input::placeholder, textarea::placeholder { color: var(--fg-faint); }
+input:focus, select:focus, textarea:focus {
+  outline: none; border-color: var(--fg-dim);
+  box-shadow: 0 0 0 1px var(--fg-dim);
+}
 textarea { resize: vertical; min-height: 70px; }
 
 .method-filters { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
 .chip {
   border: 1px solid var(--line); background: var(--bg-input); color: var(--fg-dim);
-  border-radius: 20px; padding: 2px 9px; font-size: 11px; cursor: pointer;
+  border-radius: 3px; padding: 2px 9px; font-size: 11px; cursor: pointer;
   font-family: var(--mono);
 }
-.chip.on { background: #2b3350; border-color: var(--accent); color: var(--fg); }
+.chip.on { background: var(--bg-sel); border-color: var(--accent-line); color: var(--fg); }
 
 .endpoint-list { flex: 1; overflow-y: auto; padding: 0 6px; }
 .endpoint-item {
   display: flex; gap: 8px; align-items: baseline; width: 100%; text-align: left;
-  background: none; border: 0; border-radius: 5px; color: var(--fg);
-  cursor: pointer; padding: 6px 8px; font: inherit;
+  background: none; border: 0; border-left: 2px solid transparent; border-radius: 0;
+  color: var(--fg); cursor: pointer; padding: 5px 8px; font: inherit;
 }
-.endpoint-item:hover { background: #22252f; }
-.endpoint-item.active { background: #2b3350; }
+.endpoint-item:hover { background: var(--bg-hover); }
+.endpoint-item.active { background: var(--bg-sel); border-left-color: var(--fg); }
 .endpoint-item .path { font-family: var(--mono); font-size: 12px; word-break: break-all; }
-.endpoint-item .sum { display: block; font-size: 11px; color: var(--fg-faint); }
+.endpoint-item .sum { display: block; font-size: 11px; color: var(--fg-faint);
+                      font-family: var(--sans); }
 .endpoint-item.disabled .path { color: var(--fg-faint); text-decoration: line-through; }
 .more { padding: 8px 12px; flex: none; }
 
@@ -197,29 +242,64 @@ textarea { resize: vertical; min-height: 70px; }
 .welcome { padding: 40px; max-width: 620px; }
 .welcome p { color: var(--fg-dim); line-height: 1.7; }
 .welcome-rules { color: var(--fg-dim); line-height: 1.9; padding-left: 18px; }
-.welcome-rules strong { color: var(--fg); }
+.welcome-rules strong { color: var(--fg); font-family: var(--mono); font-weight: 600; }
 
-.workspace { padding: 16px 20px 60px; max-width: 1100px; }
+.workspace { padding: 16px 20px 60px; max-width: 1180px; }
+
+/* Explanation, held to a readable measure. These paragraphs teach the screen on
+   the first visit and are noise on the fiftieth, so they are kept to a column
+   narrower than the data they describe: an operator scanning a table should not
+   have to cross a thousand pixels of prose to reach it. Narrowing rather than
+   hiding, because the same class also carries real empty states — "None yet.
+   Open an endpoint…" is a fact about the project, not a caption. */
+.workspace .muted { max-width: 74ch; }
 .ws-head { border-bottom: 1px solid var(--line); padding-bottom: 12px; margin-bottom: 4px; }
 .ws-title { display: flex; gap: 10px; align-items: center; font-family: var(--mono);
-            font-size: 15px; }
-.ws-sub { color: var(--fg-faint); font-size: 12px; margin-top: 5px; }
+            font-size: 15px; font-weight: 600; }
+.ws-sub { color: var(--fg-faint); font-size: 11px; margin-top: 5px; }
 
-.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: 14px 0 16px; }
-.tab { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--fg-dim);
-       padding: 7px 12px; cursor: pointer; font: inherit; font-size: 12px; }
-.tab:hover { color: var(--fg); }
-.tab.on { color: var(--fg); border-bottom-color: var(--accent); }
-.tab .badge { color: var(--fg-faint); font-family: var(--mono); font-size: 11px; }
+.tabs { display: flex; gap: 0; border-bottom: 1px solid var(--line); margin: 14px 0 18px; }
+.tab { background: none; border: 0; border-bottom: 1px solid transparent; color: var(--fg-faint);
+       padding: 7px 12px; cursor: pointer; font: inherit; font-size: 11px;
+       text-transform: uppercase; letter-spacing: .07em; margin-bottom: -1px; }
+.tab:hover { color: var(--fg-dim); }
+.tab.on { color: var(--fg); border-bottom-color: var(--fg); }
+.tab .badge { color: var(--fg-faint); font-family: var(--mono); font-size: 11px;
+              text-transform: none; letter-spacing: 0; }
 
-.grid { display: grid; grid-template-columns: 190px 1fr; gap: 8px 12px; align-items: start; }
-.grid > label { padding-top: 6px; font-size: 12px; word-break: break-word; }
+/* ── parameter grid ─────────────────────────────────────────── */
+
+/* 180px, not 150: `snapshotAtSettlementPeriod` is a real parameter name in the
+   corpus, and a narrower column breaks it mid-word into an orphaned character.
+   `overflow-wrap` rather than `word-break`, so a long name breaks only when it
+   genuinely cannot fit. */
+.grid { display: grid; grid-template-columns: 180px 1fr; gap: 14px 12px; align-items: start; }
+.grid > label { padding-top: 6px; font-size: 12px; overflow-wrap: break-word;
+                color: var(--fg-dim); }
 .grid .req { color: var(--bad); }
-.field-note { font-size: 11px; color: var(--fg-faint); margin-top: 3px; }
+
+/* A required parameter that is still empty is the one thing on this screen an
+   operator needs at a glance — it is the difference between a request that can
+   be sent and one that cannot. `value=""` is the server-rendered initial state,
+   so the marker is accurate when the form is drawn and clears as soon as the
+   field is filled and redrawn. */
+.grid > label:has(.req) { color: var(--fg); }
+.grid > label:has(.req) + div > input[value=""] {
+  border-color: #6d4340;
+  box-shadow: inset 2px 0 0 #a35f58;
+}
+.grid > label:has(.req) + div > input[value=""]:focus {
+  border-color: var(--fg-dim);
+  box-shadow: inset 2px 0 0 #a35f58, 0 0 0 1px var(--fg-dim);
+}
+
+.field-note { font-size: 11px; color: var(--fg-faint); margin-top: 3px; line-height: 1.45; }
 .field-note code { color: var(--fg-dim); }
+/* The provider's own prose, one step further back than the metadata above it. */
+.field-note.dim { color: var(--fg-faint); margin-top: 4px; max-width: 78ch; }
 
 .card { background: var(--bg-raised); border: 1px solid var(--line);
-        border-radius: 7px; padding: 14px; margin: 12px 0; }
+        border-radius: 5px; padding: 14px; margin: 12px 0; }
 .card.tight { padding: 10px 12px; }
 
 .kv { display: grid; grid-template-columns: 180px 1fr; gap: 3px 12px; font-size: 12px; }
@@ -245,23 +325,32 @@ textarea { resize: vertical; min-height: 70px; }
 
 /* ── buttons ────────────────────────────────────────────────── */
 
+/* One weight, one primary. The old sheet had three filled treatments competing
+   in a single row of actions, which made "create" and "manage" look like
+   decisions of different size when they are not. */
 button.btn {
-  background: #2b3350; border: 1px solid #3c4a72;
-  color: var(--fg); border-radius: 6px; padding: 7px 14px; cursor: pointer;
-  font: inherit; font-size: 12px;
+  background: var(--bg-hover); border: 1px solid var(--line);
+  color: var(--fg-dim); border-radius: 4px; padding: 6px 12px; cursor: pointer;
+  font: inherit; font-size: 11px;
 }
-button.btn:hover { background: #34406a; }
-button.btn.primary { background: #2d5fa8; border-color: #3d76c9; }
-button.btn.primary:hover { background: #356fc4; }
-button.btn:disabled { opacity: .45; cursor: not-allowed; }
-button.btn.ghost { background: none; border-color: var(--line); color: var(--fg-dim); }
-button.btn.ghost:hover { background: #22252f; color: var(--fg); }
-.actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 16px 0 4px; }
+button.btn:hover { background: var(--bg-sel); color: var(--fg); border-color: var(--accent-line); }
+button.btn.primary { background: var(--fg); border-color: var(--fg); color: var(--bg); font-weight: 600; }
+button.btn.primary:hover { background: #ffffff; border-color: #ffffff; color: var(--bg); }
+button.btn:disabled { opacity: .4; cursor: not-allowed; }
+button.btn:disabled:hover { background: var(--bg-hover); color: var(--fg-dim);
+                            border-color: var(--line); }
+button.btn.ghost { background: none; border-color: transparent; color: var(--fg-faint); }
+button.btn.ghost:hover { background: var(--bg-hover); color: var(--fg); border-color: var(--line); }
+button:focus-visible, .api-item:focus-visible, .endpoint-item:focus-visible,
+.tab:focus-visible, .chip:focus-visible {
+  outline: 1px solid var(--fg); outline-offset: 1px;
+}
+.actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 16px 0 4px; }
 
 /* ── status ─────────────────────────────────────────────────── */
 
 .status-pill { font-family: var(--mono); font-size: 12px; padding: 2px 8px;
-               border-radius: 4px; font-weight: 600; }
+               border-radius: 3px; font-weight: 600; }
 .s-2xx { background: #1d3a2a; color: #7ede9f; }
 .s-3xx { background: #3d3320; color: #e3bc6b; }
 .s-4xx { background: #43242a; color: #f0908a; }
@@ -275,7 +364,7 @@ button.btn.ghost:hover { background: #22252f; color: var(--fg); }
 .o-not_applicable { background: #2a2d3a; color: var(--fg-faint); }
 .o-error { background: #43242a; color: #f0908a; }
 
-.banner { border-radius: 6px; padding: 10px 12px; margin: 12px 0; font-size: 12px;
+.banner { border-radius: 5px; padding: 10px 12px; margin: 12px 0; font-size: 12px;
           border: 1px solid; line-height: 1.6; }
 .banner.blocked { background: #241c2e; border-color: #4d3a5e; color: #dcbcf0; }
 .banner.warn { background: #2a2416; border-color: #574923; color: #e8d3a0; }
@@ -283,7 +372,7 @@ button.btn.ghost:hover { background: #22252f; color: var(--fg); }
 .banner b { display: block; margin-bottom: 3px; }
 
 pre.code {
-  background: var(--bg-input); border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg-input); border: 1px solid var(--line); border-radius: 5px;
   padding: 11px; overflow: auto; max-height: 460px; font-family: var(--mono);
   font-size: 12px; line-height: 1.55; margin: 8px 0; white-space: pre-wrap;
   word-break: break-word;
@@ -292,35 +381,37 @@ pre.code.tall { max-height: 640px; }
 
 table.rows { width: 100%; border-collapse: collapse; font-size: 12px; }
 table.rows th { text-align: left; color: var(--fg-faint); font-weight: 600;
-                padding: 5px 8px; border-bottom: 1px solid var(--line); font-size: 11px;
-                text-transform: uppercase; letter-spacing: .05em; }
+                padding: 5px 8px; border-bottom: 1px solid var(--line); font-size: 10px;
+                text-transform: uppercase; letter-spacing: .09em; }
 table.rows td { padding: 5px 8px; border-bottom: 1px solid var(--line-soft);
-                font-family: var(--mono); vertical-align: top; }
+                font-family: var(--mono); vertical-align: top;
+                font-variant-numeric: tabular-nums; }
 table.rows tr.clickable { cursor: pointer; }
-table.rows tr.clickable:hover td { background: #22252f; }
-table.rows tr.sel td { background: #2b3350; }
+table.rows tr.clickable:hover td { background: var(--bg-hover); }
+table.rows tr.sel td { background: var(--bg-sel); }
 
-.exp { border: 1px solid var(--line); border-radius: 6px; margin: 7px 0;
+.exp { border: 1px solid var(--line); border-radius: 5px; margin: 7px 0;
        background: var(--bg-raised); }
 .exp-head { display: flex; gap: 9px; align-items: center; padding: 9px 11px; }
 .exp-head input { width: auto; }
-.exp-head .t { font-weight: 500; }
+.exp-head .t { font-weight: 600; }
 .exp-head .cost { margin-left: auto; font-family: var(--mono); font-size: 11px;
-                  color: var(--fg-faint); }
-.exp-body { padding: 0 11px 11px 32px; font-size: 12px; color: var(--fg-dim); }
-.exp.na { opacity: .62; }
+                  color: var(--fg-faint); font-variant-numeric: tabular-nums; }
+.exp-body { padding: 0 11px 11px 32px; font-size: 11px; color: var(--fg-dim); }
+.exp.na { opacity: .55; }
 .exp-settings { margin-top: 9px; display: grid; grid-template-columns: 170px 1fr;
                 gap: 6px 10px; align-items: center; }
-.exp-settings label { font-size: 11px; color: var(--fg-dim); }
+.exp-settings label { font-size: 11px; color: var(--fg-faint); }
 
 .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
          background: #43242a; border: 1px solid #6d3a3f; color: #f6c9c5;
-         padding: 10px 16px; border-radius: 7px; font-size: 12px; max-width: 640px;
+         padding: 10px 16px; border-radius: 5px; font-size: 12px; max-width: 640px;
          z-index: 50; line-height: 1.5; }
 
 .spinner { display: inline-block; width: 11px; height: 11px; border: 2px solid var(--fg-faint);
            border-top-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 
 .split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 @media (max-width: 1100px) { .split { grid-template-columns: 1fr; } }
@@ -341,9 +432,9 @@ table.ladder td { border-bottom: 1px solid var(--line-soft); vertical-align: top
 
 /* The profile currently answering this endpoint. A ring rather than a colour
    fill: it marks a choice, not a verdict — the verdict has its own badge. */
-.card.chosen { border-color: var(--accent); }
+.card.chosen { border-color: var(--accent-line); }
 
 /* The workspace switcher. `on` marks which area you are in — the two are
    siblings, not a hierarchy, because a profile is not reached through a
    project. */
-.btn.wide.on { background: #2b3350; border-color: var(--accent); color: var(--fg); }
+.btn.wide.on { background: var(--bg-sel); border-color: var(--accent-line); color: var(--fg); }
