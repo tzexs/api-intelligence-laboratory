@@ -295,3 +295,68 @@ def create_api(
         for path in reversed(created):
             shutil.rmtree(path, ignore_errors=True)
         raise
+
+
+def create_api_manually(*, root: Path, config: ApiConfig) -> CreateResult:
+    """Write an API nobody has a document for.
+
+    Three of the five partner integrations this laboratory was measured against
+    have no OpenAPI description and two of them are SOAP. Their whole request
+    surface -- the endpoint URL, the SOAPAction, the envelope, the credentials
+    inside the envelope -- exists only as knowledge somebody has. Until this
+    existed, the only way into the corpus was through a document, so those APIs
+    could not be entered at all.
+
+    ``sources: []`` rather than a fabricated source declaration. Nothing was
+    acquired, no artifact is recorded, and the corpus says so: an empty list is
+    the honest statement that this API's description is a person, and it keeps
+    ``lab acquire`` from being pointed at a URI that was never fetched.
+
+    No endpoints are written here. An API with none is a real and useful state
+    -- it is the base URL, the host allowlist and the budget, agreed and
+    validated -- and endpoints are added afterwards, one at a time, by the
+    person who knows them.
+    """
+    _validate(root, config)
+
+    api_dir = root / "corpus" / config.api_id
+    created: list[Path] = []
+    try:
+        api_dir.mkdir(parents=True)
+        created.append(api_dir)
+        (api_dir / "endpoints").mkdir()
+
+        raw = config.to_yaml_dict({})
+        raw["sources"] = []
+        (api_dir / "api.yaml").write_text(
+            HEADER
+            + yaml.safe_dump(
+                raw, sort_keys=False, allow_unicode=True, default_flow_style=False,
+            ),
+            encoding="utf-8",
+        )
+
+        # The corpus loader is the validator here too, for the same reason the
+        # document flow runs it: an API described by hand is subject to exactly
+        # the checks a hand-written one is, not to a second, laxer set.
+        try:
+            spec: ApiSpec = load_api(api_dir / "api.yaml")
+        except CorpusError as exc:
+            raise DiscoveryError(f"the configuration is not valid: {exc}") from exc
+
+        return CreateResult(
+            api_id=spec.id,
+            name=spec.name,
+            endpoint_count=0,
+            artifact_id="",
+            spec_uri="",
+            server=spec.base_url,
+            warnings=[
+                "no specification: every endpoint on this API is an operator "
+                "assertion, and nothing here can be re-derived from a document."
+            ],
+        )
+    except Exception:
+        for path in reversed(created):
+            shutil.rmtree(path, ignore_errors=True)
+        raise

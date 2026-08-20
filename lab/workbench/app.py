@@ -104,6 +104,45 @@ class CreateApiPayload(BaseModel):
     selected_endpoints: list[str] | None = None
 
 
+class ManualApiPayload(BaseModel):
+    """An API described by a person. No document, and no field for a secret."""
+
+    api_id: str
+    name: str
+    provider: str = "unknown"
+    base_url: str
+    allowed_hosts: list[str] = Field(default_factory=list)
+    tier: str = "C"
+    auth_mode: str = "none"
+    auth_secret_ref: str | None = None
+    auth_header_name: str | None = None
+    auth_query_param: str | None = None
+    auth_required: bool = False
+    max_requests: int = 20
+    min_interval_seconds: float = 1.0
+    notes: str | None = None
+    approved_hosts: bool = False
+    project: str | None = None
+
+
+class ManualEndpointPayload(BaseModel):
+    """One endpoint an operator knows and no document describes."""
+
+    method: str = "GET"
+    path: str
+    #: rest_get | rest_json | soap. Recorded on the definition's runtime notes;
+    #: what it changes today is which fields the form asks for.
+    protocol: str = "rest_get"
+    server: str | None = None
+    summary: str | None = None
+    description: str | None = None
+    soap_action: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    body: Any = None
+    accept: str = "application/json"
+    auth_note: str | None = None
+
+
 class ProfilePayload(BaseModel):
     """An authentication profile as the browser posts it.
 
@@ -261,6 +300,20 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.post("/api/apis/analyze/{draft_id}/discard")
     def discard_draft(draft_id: str) -> dict[str, Any]:
         return workbench.discard_draft(draft_id)
+
+    @app.post("/api/apis/manual")
+    def create_api_manual_route(payload: ManualApiPayload) -> dict[str, Any]:
+        """Create an API nobody has a document for. SOAP, or simply undocumented."""
+        data = payload.model_dump()
+        project = data.pop("project", None)
+        return workbench.create_api_manual(data, project)
+
+    @app.post("/api/apis/{api_id}/endpoints")
+    def create_endpoint_manual_route(
+        api_id: str, payload: ManualEndpointPayload
+    ) -> dict[str, Any]:
+        """Add one endpoint by hand, to any API."""
+        return workbench.create_endpoint_manual(api_id, payload.model_dump())
 
     @app.post("/api/apis")
     def create_api_route(payload: CreateApiPayload) -> dict[str, Any]:

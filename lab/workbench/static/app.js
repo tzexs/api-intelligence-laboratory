@@ -1046,12 +1046,18 @@ const PROFILE_FIELDS = {
   oauth2: ['scopes', 'secret_ref'],
   openid_connect: ['scopes', 'secret_ref'],
   mtls: [],
+  oauth2_client_credentials: ['scopes', 'secret_ref'],
+  basic_composite: ['secret_ref'],
+  body_credential: ['secret_ref'],
 };
 
 const PROFILE_LABELS = {
   none: 'None', api_key_header: 'API Key · header', api_key_query: 'API Key · query',
   bearer: 'Bearer Token', basic: 'Basic Auth', oauth2: 'OAuth2',
   openid_connect: 'OpenID Connect', mtls: 'mTLS',
+  oauth2_client_credentials: 'OAuth2 · client credentials',
+  basic_composite: 'Basic · compound username',
+  body_credential: 'Credential in request body',
 };
 
 const EXECUTABLE_TYPES = new Set(['none', 'api_key_header', 'api_key_query', 'bearer']);
@@ -1773,7 +1779,95 @@ function addApiTabs(active) {
     el('button', {
       class: 'tab' + (active === 'new' ? ' on' : ''),
       onclick: () => showNewApi(),
-    }, 'New API'));
+    }, 'From a document'),
+    // The third way in. Three of the five partner integrations this laboratory
+    // was measured against have no OpenAPI description and two are SOAP; until
+    // this existed they could not be entered at all.
+    el('button', {
+      class: 'tab' + (active === 'manual' ? ' on' : ''),
+      onclick: () => showManualApi(),
+    }, 'Describe by hand'));
+}
+
+/** Create an API from what a person knows, with no document to read. */
+function showManualApi() {
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+
+  const f = {};
+  const field = (id, label, placeholder, note, value = '') => {
+    f[id] = el('input', { type: 'text', id: `ma-${id}`, placeholder, value });
+    return [
+      el('label', { for: `ma-${id}` }, label),
+      el('div', {}, f[id], note ? el('div', { class: 'field-note dim' }, note) : null),
+    ];
+  };
+
+  const submit = async () => {
+    const v = (k) => (f[k] ? f[k].value.trim() : '');
+    if (!v('api_id') || !v('name') || !v('base_url')) {
+      toast('An API needs an id, a name and a base URL.'); return;
+    }
+    if (!$('#ma-approve').checked) {
+      toast('Approve the hosts this API may contact before creating it.'); return;
+    }
+    try {
+      const created = await post('/api/apis/manual', {
+        api_id: v('api_id'),
+        name: v('name'),
+        provider: v('provider') || 'unknown',
+        base_url: v('base_url'),
+        allowed_hosts: v('hosts').split(',').map((h) => h.trim()).filter(Boolean),
+        tier: 'C',
+        auth_mode: 'none',
+        max_requests: Number(v('max_requests')) || 20,
+        min_interval_seconds: Number(v('interval')) || 1.0,
+        notes: v('notes') || null,
+        approved_hosts: true,
+        project: S.projectId,
+      });
+      if (S.projectId) {
+        S.project = await api(`/api/projects/${S.projectId}`);
+        renderProjectNav();
+      }
+      toast(`API "${created.name}" created. Add its endpoints by hand.`);
+      await selectApi(created.api_id);
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, 'Describe an API by hand'),
+      el('div', { class: 'ws-sub' },
+        S.projectId ? `to ${S.project ? S.project.name : S.projectId}` : 'to the corpus')),
+    addApiTabs('manual'),
+    el('p', { class: 'muted' },
+      'For an API with no OpenAPI document — a SOAP service, an undocumented '
+      + 'partner endpoint, anything a person knows and no file describes. '
+      + 'Everything entered here is recorded as an operator assertion, so it '
+      + 'never gets mistaken later for something a provider stated.'),
+    el('div', { class: 'grid' },
+      ...field('api_id', 'API id *', 'yardi_residentdata',
+        'Lowercase letters, digits and underscores. Becomes corpus/<id>/.'),
+      ...field('name', 'Name *', 'Yardi ResidentData'),
+      ...field('provider', 'Provider', 'yardi'),
+      ...field('base_url', 'Base URL *', 'https://www.yardiasp.com'),
+      ...field('hosts', 'Allowed hosts', 'www.yardiasp.com',
+        'Comma separated. The only hosts a request may ever be sent to; '
+        + 'anything else fails closed.'),
+      ...field('max_requests', 'Request budget', '20',
+        'The run aborts at this many rather than throttling.', '20'),
+      ...field('interval', 'Min seconds between requests', '1.0', '', '1.0'),
+      ...field('notes', 'Notes', 'SOAP. Credentials travel inside the envelope.')),
+    el('label', { class: 'approve' },
+      el('input', { type: 'checkbox', id: 'ma-approve' }),
+      ' I have read the hosts above and approve them for runtime execution'),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: submit }, 'Create API'),
+      el('button', { class: 'btn ghost', onclick: () => showAddApi() }, 'Cancel'))));
 }
 
 /** Add an API the laboratory already holds. A reference; nothing is copied. */

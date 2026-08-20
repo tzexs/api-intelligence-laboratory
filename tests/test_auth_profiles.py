@@ -666,3 +666,43 @@ def test_profile_tags_are_normalised_like_a_project_s():
         id="x", name="x", type="none", tags=["Prod", " prod ", "", "billing"],
     )
     assert profile.tags == ("Prod", "billing")
+
+
+# ---------------------------------------------------------------------------
+# The three types the partner evidence forced
+# ---------------------------------------------------------------------------
+
+
+def test_the_three_partner_types_are_representable():
+    """Recording a requirement we cannot satisfy beats not recording it.
+
+    All three are configurable and none is executable by this build, which is
+    the state `oauth2` and `mtls` have always been in.
+    """
+    for kind in ("oauth2_client_credentials", "basic_composite", "body_credential"):
+        profile = AuthProfile(id="x", name="x", type=kind)
+        assert profile.executable is False
+        assert profile.to_auth_config() is None
+        assert profile.unsupported_detail is not None
+
+
+def test_a_compound_basic_still_matches_a_plain_basic_requirement():
+    """MRI's username is assembled differently; the wire format is unchanged.
+
+    An endpoint requiring `http`/`basic` is satisfied by this exactly as it is
+    by `basic` — how the username is built is configuration, not matching.
+    """
+    composite = AuthProfile(id="x", name="x", type="basic_composite").to_candidate()
+    plain = AuthProfile(id="y", name="y", type="basic").to_candidate()
+    assert composite.type == plain.type == "http"
+    assert composite.http_scheme == plain.http_scheme == "basic"
+
+
+def test_a_body_credential_claims_no_scheme_it_cannot_prove():
+    """The credential is not in a header at all, so there is no scheme to name.
+
+    `unknown` rather than a guess, so matching reports "cannot tell" instead of
+    a false fit against some header-based requirement.
+    """
+    candidate = AuthProfile(id="x", name="x", type="body_credential").to_candidate()
+    assert candidate.type == "unknown"

@@ -36,7 +36,17 @@ from lab.bench.constraints import applicable_constraints
 from lab.bench.constraints import check as check_constraints
 from lab.bench.evidence import RunOrigin
 from lab.bench.experiments import EXPERIMENTS
-from lab.bench.model import Declared, EndpointDefinition, is_unknown
+from lab.bench.model import (
+    UNKNOWN,
+    Declared,
+    EndpointDefinition,
+    EndpointRuntime,
+    Interpreted,
+    Operation,
+    SourceRef,
+    is_unknown,
+)
+from lab.bench.model import slugify as bench_slugify
 from lab.bench.plan import credential_view
 from lab.bench.plan import plan as build_plan
 from lab.bench.propose import ValueSource, propose
@@ -63,6 +73,7 @@ from lab.discover import (
     analyse,
     api_slug,
     create_api,
+    create_api_manually,
     enumerate_operations,
     fetch_spec,
     free_api_id,
@@ -2489,6 +2500,134 @@ class Workbench:
             "project": added_to,
             "disabled_count": len(disabled),
             "api": self._catalog_entry(self.api(result.api_id)),
+        }
+
+    # -- APIs described by hand --------------------------------------------
+
+    def create_api_manual(
+        self, config: dict[str, Any], project: str | None = None
+    ) -> dict[str, Any]:
+        """Create an API from an operator's description rather than a document."""
+        if project is not None:
+            self.project(project)
+        if not config.get("approved_hosts"):
+            raise WorkbenchError(
+                "the allowed hosts have not been approved. Nothing is created until the "
+                "hosts this API may contact at runtime are confirmed."
+            )
+        hosts = tuple(
+            h.strip() for h in (config.get("allowed_hosts") or []) if str(h).strip()
+        )
+        try:
+            api_config = ApiConfig(
+                api_id=api_slug(str(config.get("api_id") or "")),
+                name=str(config.get("name") or "").strip(),
+                provider=str(config.get("provider") or "unknown"),
+                base_url=str(config.get("base_url") or "").strip(),
+                allowed_hosts=hosts,
+                tier=str(config.get("tier") or "C"),
+                auth_mode=str(config.get("auth_mode") or "none"),
+                auth_secret_ref=(config.get("auth_secret_ref") or None),
+                auth_header_name=(config.get("auth_header_name") or None),
+                auth_query_param=(config.get("auth_query_param") or None),
+                auth_required=bool(config.get("auth_required", False)),
+                max_requests=int(config.get("max_requests") or 20),
+                min_interval_seconds=float(config.get("min_interval_seconds") or 1.0),
+                notes=(config.get("notes") or None),
+            )
+        except (TypeError, ValueError) as exc:
+            raise WorkbenchError(f"the configuration is not usable: {exc}") from exc
+
+        try:
+            result = create_api_manually(root=self.root, config=api_config)
+        except DiscoveryError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+        added_to: str | None = None
+        if project is not None:
+            projects_mod.add_member(self.root, project, result.api_id)
+            added_to = project
+
+        return {
+            "api_id": result.api_id,
+            "name": result.name,
+            "endpoint_count": 0,
+            "warnings": result.warnings,
+            "project": added_to,
+            "api": self._catalog_entry(self.api(result.api_id)),
+        }
+
+    def create_endpoint_manual(self, api_id: str, config: dict[str, Any]) -> dict[str, Any]:
+        """Write one endpoint definition from an operator's description.
+
+        Produces exactly the object a parser produces, with ``basis: operator``
+        throughout. That is what ``BASES`` has an ``operator`` member for, and
+        what ``EndpointRuntime`` means by "the engineer's half of the file" --
+        nothing new is modelled here, a path is opened to a shape the model
+        already had.
+        """
+        bench_api = self.api(api_id)
+        method = str(config.get("method") or "GET").upper()
+        path = str(config.get("path") or "").strip()
+        if not path.startswith("/"):
+            raise WorkbenchError("the path has to start with '/'")
+
+        endpoint_id = bench_slugify(method, path)
+        api_dir = self.root / "corpus" / api_id
+        target = api_dir / "endpoints" / f"{endpoint_id}.yaml"
+        if target.exists():
+            raise WorkbenchError(
+                f"{method} {path} already exists on this API as {endpoint_id!r}. "
+                f"Edit it rather than adding it twice."
+            )
+
+        protocol = str(config.get("protocol") or "rest_get")
+        headers = {
+            str(k): str(v) for k, v in (config.get("headers") or {}).items() if str(k).strip()
+        }
+        # SOAPAction is a header, and it is the one a SOAP endpoint cannot be
+        # called without. Kept as an explicit field in the form and folded in
+        # here, rather than asking an operator to remember the header's name.
+        soap_action = str(config.get("soap_action") or "").strip()
+        if soap_action:
+            headers["SOAPAction"] = soap_action
+
+        definition = EndpointDefinition(
+            id=endpoint_id,
+            api_id=api_id,
+            source=SourceRef(kind="manual"),
+            operation=Operation(
+                method=method,
+                path=path,
+                server=str(config.get("server") or "").strip() or UNKNOWN,
+                summary=(config.get("summary") or None),
+                description=(config.get("description") or None),
+            ),
+            declared=Declared(
+                authentication=Interpreted(
+                    value=str(config.get("auth_note") or "").strip() or UNKNOWN,
+                    basis="operator" if config.get("auth_note") else "absent",
+                ),
+            ),
+            runtime=EndpointRuntime(
+                headers=headers,
+                body=config.get("body") or None,
+                accept=str(config.get("accept") or "application/json"),
+                notes=(
+                    f"Described by hand. protocol={protocol}."
+                    + (f" SOAPAction={soap_action}." if soap_action else "")
+                ),
+            ),
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(dump_endpoint(definition), encoding="utf-8")
+        return {
+            "api_id": api_id,
+            "endpoint_id": endpoint_id,
+            "method": method,
+            "path": path,
+            "protocol": protocol,
+            "name": bench_api.spec.name,
         }
 
     def _write_endpoint_selection(

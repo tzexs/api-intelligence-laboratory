@@ -63,6 +63,26 @@ PROFILE_TYPES: frozenset[str] = frozenset(
         "oauth2",
         "openid_connect",
         "mtls",
+        # The three below were forced by real partner integrations, none of
+        # which fits any of the eight above. See Proposal 0004 §C6.
+        #
+        # AppFolio. `oauth2` is a bare marker with no grant, no token endpoint
+        # and no execution; this one is a token fetch, a cache and a refresh
+        # margin, and calling both "oauth2" would make a configuration that
+        # works and one that cannot look alike.
+        "oauth2_client_credentials",
+        # MRI. The username is `client_id/client_database/ws_user_id/partner_key`
+        # -- an ordered list of parts joined by a separator, with the empty ones
+        # dropped. A single `username` field cannot hold that, which is why this
+        # is its own type rather than a flavour of `basic`.
+        "basic_composite",
+        # Yardi and RealPage. The credential travels *inside the request body*,
+        # not in a header. Representable so the requirement can be recorded;
+        # deliberately not executable until the placeholder design is reviewed,
+        # because it is the one type that needs a secret to reach request
+        # content, and `AuthProfile` structurally has no field a value can sit
+        # in -- nor should it.
+        "body_credential",
     }
 )
 
@@ -258,6 +278,19 @@ class AuthProfile(BaseModel):
                 return AuthCandidate(type="openIdConnect", scopes=scopes)
             case "mtls":
                 return AuthCandidate(type="mutualTLS")
+            case "oauth2_client_credentials":
+                return AuthCandidate(type="oauth2", scopes=scopes)
+            case "basic_composite":
+                # Still HTTP Basic on the wire. What differs is how the username
+                # is assembled, which is a configuration question and not a
+                # matching one -- an endpoint requiring `http/basic` is
+                # satisfied by this exactly as it is by `basic`.
+                return AuthCandidate(type="http", http_scheme="basic")
+            case "body_credential":
+                # No scheme a specification can express: the credential is not
+                # presented in a header at all. `unknown` rather than a guess,
+                # so matching reports "cannot tell" instead of a false fit.
+                return AuthCandidate(type="unknown")
         return None  # pragma: no cover - exhaustive above
 
     def to_auth_config(self) -> Any:
