@@ -651,3 +651,42 @@ def parse_spec(data: bytes) -> OpenAPIDocument:
             "OpenAPI specification this build can read."
         )
     return doc
+
+
+def enumerate_operations(doc: OpenAPIDocument) -> list[dict[str, Any]]:
+    """Every operation the document declares, in document order.
+
+    The ids are produced by the same :func:`lab.bench.model.slugify` the
+    importer uses, so a selection made against this list addresses exactly the
+    endpoint files the import will write. Deriving them a second way here would
+    be two answers to "what is this endpoint called", and the disagreement would
+    only show up as a selection that silently matched nothing.
+
+    Read for the review step, which needs the list before anything is created.
+    :func:`analyse` counts operations because that is all the summary needs;
+    this names them.
+    """
+    from lab.bench.model import slugify
+
+    paths = doc.raw.get("paths")
+    paths = paths if isinstance(paths, dict) else {}
+
+    out: list[dict[str, Any]] = []
+    for path, item in paths.items():
+        resolved = doc.resolve(item)
+        if not isinstance(resolved, dict):
+            continue
+        for method in HTTP_METHODS:
+            operation = resolved.get(method)
+            if not isinstance(operation, dict):
+                continue
+            out.append(
+                {
+                    "id": slugify(method, str(path)),
+                    "method": method.upper(),
+                    "path": str(path),
+                    "summary": operation.get("summary") or operation.get("description"),
+                    "deprecated": bool(operation.get("deprecated", False)),
+                }
+            )
+    return out

@@ -20,6 +20,7 @@ from lab.discover.analysis import (
     SpecAnalysis,
     analyse,
     api_slug,
+    enumerate_operations,
     fetch_spec,
     free_api_id,
     parse_spec,
@@ -27,7 +28,12 @@ from lab.discover.analysis import (
     security_schemes,
     sniff_media_type,
 )
-from lab.discover.create import ApiConfig, CreateResult, create_api
+from lab.discover.create import (
+    ApiConfig,
+    CreateResult,
+    create_api,
+    create_api_manually,
+)
 
 __all__ = [
     "DEFAULT_MAX_REQUESTS",
@@ -41,8 +47,10 @@ __all__ = [
     "SecurityScheme",
     "SpecAnalysis",
     "analyse",
+    "enumerate_operations",
     "api_slug",
     "create_api",
+    "create_api_manually",
     "fetch_spec",
     "free_api_id",
     "parse_spec",

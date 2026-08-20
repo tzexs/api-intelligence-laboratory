@@ -62,9 +62,40 @@ def test_adding_an_api_stores_a_reference_and_nothing_else(root: Path):
     assert set(raw["members"][0]) == {"api", "added_at", "notes"}
     # `destinations` is the other half of the same idea: the project's own
     # references, source side and destination side. Still no copied configuration.
-    assert set(raw) == {"id", "name", "notes", "members", "destinations",
-                        "created_at", "updated_at"}
+    #
+    # `description` and `tags` are the project's own words about itself. They
+    # pass the same test every other key here passes -- no corpus ever asserts
+    # them, so nothing in this file can go stale against one.
+    assert set(raw) == {"id", "name", "description", "tags", "notes", "members",
+                        "destinations", "created_at", "updated_at"}
     assert raw["destinations"] == []
+    assert raw["tags"] == []
+
+
+def test_a_project_carries_its_own_description_and_tags(root: Path):
+    project = reg.create_project(
+        root, "Rent Roll", description="  Yardi and RealPage  ",
+        tags=["Billing", " eu ", "billing", "", "spike"],
+    )
+
+    assert project.description == "Yardi and RealPage"
+    # De-duplicated case-insensitively, blanks dropped, and the order the person
+    # typed is preserved rather than sorted.
+    assert project.tags == ("Billing", "eu", "spike")
+
+    reloaded = reg.load_project(root, "rent-roll")
+    assert reloaded.description == "Yardi and RealPage"
+    assert reloaded.tags == ("Billing", "eu", "spike")
+
+
+def test_a_blank_description_is_none_not_empty_string(root: Path):
+    """`None` and `""` must not both mean "no description".
+
+    The interface renders one of them; two spellings of absent is how a list
+    ends up with a row of empty lines nobody can account for.
+    """
+    assert reg.create_project(root, "A", description="   ").description is None
+    assert reg.create_project(root, "B").description is None
 
 
 def test_adding_the_same_api_twice_does_not_duplicate_it(root: Path):

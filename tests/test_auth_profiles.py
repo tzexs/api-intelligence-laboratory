@@ -614,3 +614,95 @@ def test_a_broken_profile_file_does_not_break_the_project(root: Path):
     loaded = reg.load_profiles(root)
     assert [p.name for p in loaded.profiles] == ["Good"]
     assert len(loaded.errors) == 1
+
+
+# ---------------------------------------------------------------------------
+# Binding: how far a profile reaches, which is not which side it authenticates
+# ---------------------------------------------------------------------------
+
+
+def test_an_unbound_profile_answers_every_api():
+    """The default. A corporate key that serves several APIs is the common case."""
+    profile = AuthProfile(id="x", name="x", type="bearer")
+    assert profile.bound_api is None
+    assert profile.answers_api("elexon")
+    assert profile.answers_api("open_charge_map")
+    assert profile.answers_api(None)
+
+
+def test_a_bound_profile_answers_only_its_own_api():
+    """Open Charge Map's key answers Open Charge Map and nothing else."""
+    profile = AuthProfile(
+        id="x", name="x", type="api_key_query", category="source",
+        bound_api="open_charge_map",
+    )
+    assert profile.answers_api("open_charge_map")
+    assert not profile.answers_api("elexon")
+
+
+def test_a_bound_profile_answers_nothing_when_no_api_is_named():
+    """"Which API is this for?" being unknown is not a reason to offer a
+    credential that only works for one."""
+    profile = AuthProfile(id="x", name="x", type="bearer", bound_api="elexon")
+    assert not profile.answers_api(None)
+
+
+def test_binding_is_a_second_axis_and_does_not_disturb_the_side():
+    """The two questions stay independent.
+
+    This is why `api` is not a third category: a bound profile is still a
+    source profile, and `usable_for` goes on refusing the destination side
+    exactly as it did before a binding existed.
+    """
+    profile = AuthProfile(
+        id="x", name="x", type="api_key_header", category="source", bound_api="elexon",
+    )
+    assert profile.usable_for("source")
+    assert not profile.usable_for("destination")
+
+
+def test_profile_tags_are_normalised_like_a_project_s():
+    profile = AuthProfile(
+        id="x", name="x", type="none", tags=["Prod", " prod ", "", "billing"],
+    )
+    assert profile.tags == ("Prod", "billing")
+
+
+# ---------------------------------------------------------------------------
+# The three types the partner evidence forced
+# ---------------------------------------------------------------------------
+
+
+def test_the_three_partner_types_are_representable():
+    """Recording a requirement we cannot satisfy beats not recording it.
+
+    All three are configurable and none is executable by this build, which is
+    the state `oauth2` and `mtls` have always been in.
+    """
+    for kind in ("oauth2_client_credentials", "basic_composite", "body_credential"):
+        profile = AuthProfile(id="x", name="x", type=kind)
+        assert profile.executable is False
+        assert profile.to_auth_config() is None
+        assert profile.unsupported_detail is not None
+
+
+def test_a_compound_basic_still_matches_a_plain_basic_requirement():
+    """MRI's username is assembled differently; the wire format is unchanged.
+
+    An endpoint requiring `http`/`basic` is satisfied by this exactly as it is
+    by `basic` — how the username is built is configuration, not matching.
+    """
+    composite = AuthProfile(id="x", name="x", type="basic_composite").to_candidate()
+    plain = AuthProfile(id="y", name="y", type="basic").to_candidate()
+    assert composite.type == plain.type == "http"
+    assert composite.http_scheme == plain.http_scheme == "basic"
+
+
+def test_a_body_credential_claims_no_scheme_it_cannot_prove():
+    """The credential is not in a header at all, so there is no scheme to name.
+
+    `unknown` rather than a guess, so matching reports "cannot tell" instead of
+    a false fit against some header-based requirement.
+    """
+    candidate = AuthProfile(id="x", name="x", type="body_credential").to_candidate()
+    assert candidate.type == "unknown"

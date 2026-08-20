@@ -39,6 +39,7 @@ from lab.runtime.secrets import (
     SecretStatus,
     SecretUnavailable,
     set_default_resolver,
+    vaults,
 )
 from lab.runtime.secrets.env import EnvSecretProvider, variable_name
 from lab.runtime.secrets.registry import build_provider, known_providers
@@ -147,8 +148,8 @@ def test_the_env_provider_derives_the_variable_name(path: str, expected: str):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("kind", ["aws", "azure", "databricks"])
-def test_a_planned_provider_fails_explicitly_and_is_never_absent(kind: str):
+@pytest.mark.parametrize("kind", ["hashivault", "onepassword", "cyberark"])
+def test_an_unimplemented_provider_fails_explicitly_and_is_never_absent(kind: str):
     """The whole point of the registry.
 
     A stub answering ``absent`` would report the endpoint as credential-blocked,
@@ -157,8 +158,7 @@ def test_a_planned_provider_fails_explicitly_and_is_never_absent(kind: str):
     """
     with pytest.raises(SecretConfigurationError) as exc:
         build_provider(kind)
-    assert "not implemented" in str(exc.value)
-    assert "NOT absent" in str(exc.value)
+    assert "unknown secret provider" in str(exc.value)
     assert kind not in known_providers()
 
 
@@ -169,18 +169,95 @@ def test_an_unknown_provider_fails_differently_from_an_unimplemented_one():
 
 
 def test_an_unusable_provider_resolves_to_unresolved_never_absent():
-    state = SecretResolver().status("aws:prod/lab/ocm")
+    state = SecretResolver().status("hashivault:prod/lab/ocm")
     assert state.status is SecretStatus.UNRESOLVED
     assert state.status is not SecretStatus.ABSENT
-    assert "not implemented" in state.detail
 
 
-def test_a_corpus_entry_naming_an_unimplemented_provider_is_refused_at_load(root: Path):
+@pytest.mark.parametrize("provider_cls,ref", [
+    (vaults.AWSSecretsManagerProvider, "aws:prod/lab/ocm"),
+    (vaults.AzureKeyVaultProvider, "azure:https://v.vault.azure.net/#k"),
+    (vaults.GCPSecretManagerProvider, "gcp:projects/1/secrets/s"),
+    (vaults.DatabricksSecretsProvider, "databricks:scope#key"),
+])
+def test_a_vault_whose_sdk_is_missing_is_unresolved_never_absent(provider_cls, ref):
+    """The distinction the whole package exists for, at the SDK boundary.
+
+    "We cannot ask" must not render as "there is nothing there": the second
+    sends an operator to populate a vault entry that may already exist.
+
+    Hermetic on purpose. The real code path decides by trying an import, and
+    which SDKs happen to be installed varies by machine — a test that let the
+    answer depend on that would also let it depend on a live vault, and a test
+    suite must not make network calls to somebody's AWS account.
+    """
+    provider = provider_cls()
+    provider._fetch = lambda r: (_ for _ in ()).throw(
+        vaults._SDKMissing(provider_cls.package)
+    )
+    state = provider.status(SecretRef.parse(ref))
+    assert state.status is SecretStatus.UNRESOLVED
+    assert state.status is not SecretStatus.ABSENT
+    assert "pip install" in state.detail
+    assert provider_cls.package in state.detail
+
+
+@pytest.mark.parametrize("provider_cls", [
+    vaults.AWSSecretsManagerProvider,
+    vaults.AzureKeyVaultProvider,
+    vaults.GCPSecretManagerProvider,
+    vaults.DatabricksSecretsProvider,
+])
+def test_a_vault_that_cannot_be_reached_is_unresolved_never_absent(provider_cls):
+    """A vault that times out has told us nothing about whether a secret exists."""
+    provider = provider_cls()
+    provider._fetch = lambda r: (_ for _ in ()).throw(TimeoutError("no route to host"))
+    state = provider.status(SecretRef.parse("x:some/path"))
+    assert state.status is SecretStatus.UNRESOLVED
+    assert state.status is not SecretStatus.ABSENT
+
+
+@pytest.mark.parametrize("provider_cls", [
+    vaults.AWSSecretsManagerProvider,
+    vaults.GCPSecretManagerProvider,
+])
+def test_a_vault_that_answers_with_nothing_is_absent(provider_cls):
+    """The one case that *is* absent: the store answered, and there is no value."""
+    provider = provider_cls()
+    provider._fetch = lambda r: None
+    state = provider.status(SecretRef.parse("x:some/path"))
+    assert state.status is SecretStatus.ABSENT
+
+
+def test_a_json_secret_selects_the_named_key_and_never_shows_a_value():
+    ref = SecretRef.parse("aws:prod/lab#api_key")
+    payload = '{"api_key": "s3cr3t-value", "other": "also-secret"}'
+    assert vaults._select(payload, "api_key", ref=ref) == "s3cr3t-value"
+
+    # A key that is not there is an error, not an absence: the operator named
+    # something specific and it is not in the document.
+    with pytest.raises(SecretUnavailable) as exc:
+        vaults._select(payload, "missing", ref=ref)
+    # The key names help; the values must never appear in a message an operator
+    # reads or a log records.
+    assert "api_key" in str(exc.value)
+    assert "s3cr3t-value" not in str(exc.value)
+    assert "also-secret" not in str(exc.value)
+
+
+def test_the_four_managed_stores_are_implemented():
+    for kind in ("aws", "azure", "gcp", "databricks"):
+        assert kind in known_providers()
+        assert build_provider(kind) is not None
+
+
+def test_a_corpus_entry_naming_an_unknown_provider_is_refused_at_load(root: Path):
     path = root / "api.yaml"
     path.write_text(yaml.safe_dump({
         "id": "demo", "provider": "Demo", "name": "Demo", "tier": "B",
         "base_url": BASE, "allowed_hosts": ["api.demo.invalid"],
-        "auth": {"mode": "bearer", "secret_ref": "aws:prod/demo", "required": True},
+        "auth": {"mode": "bearer", "secret_ref": "hashivault:prod/demo",
+                 "required": True},
     }), encoding="utf-8")
 
     with pytest.raises(CorpusError) as exc:

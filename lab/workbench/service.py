@@ -28,12 +28,25 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from lab.bench import evidence as evidence_mod
+from lab.bench import registry as bench_mod
 from lab.bench.constraints import applicable_constraints
 from lab.bench.constraints import check as check_constraints
 from lab.bench.evidence import RunOrigin
 from lab.bench.experiments import EXPERIMENTS
-from lab.bench.model import Declared, EndpointDefinition, is_unknown
+from lab.bench.model import (
+    UNKNOWN,
+    Declared,
+    EndpointDefinition,
+    EndpointRuntime,
+    Interpreted,
+    Operation,
+    SourceRef,
+    is_unknown,
+)
+from lab.bench.model import slugify as bench_slugify
 from lab.bench.plan import credential_view
 from lab.bench.plan import plan as build_plan
 from lab.bench.propose import ValueSource, propose
@@ -60,6 +73,8 @@ from lab.discover import (
     analyse,
     api_slug,
     create_api,
+    create_api_manually,
+    enumerate_operations,
     fetch_spec,
     free_api_id,
     parse_spec,
@@ -135,6 +150,11 @@ class SpecDraft:
     analysis: Any
     proposal: Any
     created_at: datetime
+    #: Every operation the document declares, as ``{id, method, path, summary}``.
+    #: Enumerated at analysis time so the review step can offer a choice, and
+    #: carried on the draft so the list reviewed and the list imported come from
+    #: one reading of one document.
+    operations: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1293,6 +1313,8 @@ class Workbench:
                 {
                     "id": project.id,
                     "name": project.name,
+                    "description": project.description,
+                    "tags": list(project.tags),
                     "notes": project.notes,
                     "api_count": len(members),
                     "endpoint_count": sum(m["endpoint_count"] for m in members),
@@ -1329,6 +1351,8 @@ class Workbench:
         return {
             "id": project.id,
             "name": project.name,
+            "description": project.description,
+            "tags": list(project.tags),
             "notes": project.notes,
             "created_at": project.created_at.isoformat(),
             "updated_at": project.updated_at.isoformat(),
@@ -1519,6 +1543,8 @@ class Workbench:
             "description": profile.description,
             "type": profile.type,
             "category": profile.category,
+            "bound_api": profile.bound_api,
+            "tags": list(profile.tags),
             "parameter": profile.parameter,
             "scheme": profile.scheme,
             "scopes": list(profile.scopes),
@@ -1627,6 +1653,12 @@ class Workbench:
             "description": config.get("description") or None,
             "type": str(config.get("type") or "none"),
             "category": str(config.get("category") or "both"),
+            # Only meaningful for the source side. A destination is reached by
+            # id, not by API, so a binding stored on one would be a field the
+            # matcher can never consult.
+            "bound_api": (config.get("bound_api") or None)
+            if str(config.get("category") or "both") != "destination" else None,
+            "tags": tuple(config.get("tags") or ()),
             "parameter": (config.get("parameter") or None),
             "secret_ref": (config.get("secret_ref") or None),
             "notes": config.get("notes") or None,
@@ -2119,9 +2151,18 @@ class Workbench:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
 
-    def create_project(self, name: str, notes: str | None = None) -> dict[str, Any]:
+    def create_project(
+        self,
+        name: str,
+        notes: str | None = None,
+        *,
+        description: str | None = None,
+        tags: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
         try:
-            project = projects_mod.create_project(self.root, name, notes=notes)
+            project = projects_mod.create_project(
+                self.root, name, description=description, tags=tags, notes=notes
+            )
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project.id)
@@ -2295,6 +2336,7 @@ class Workbench:
             raise WorkbenchError(str(exc)) from exc
 
         analysis = analyse(doc, spec_url=uri)
+        operations = tuple(enumerate_operations(doc))
         display_name = (name or "").strip() or analysis.title or "Untitled API"
         try:
             api_id = free_api_id(self.root, display_name)
@@ -2310,6 +2352,7 @@ class Workbench:
             analysis=analysis,
             proposal=proposal,
             created_at=datetime.now(UTC),
+            operations=operations,
         )
         self.drafts[draft.id] = draft
 
@@ -2322,6 +2365,7 @@ class Workbench:
             "media_type": media_type,
             "analysis": analysis.to_json(),
             "proposal": proposal.to_json(),
+            "operations": [dict(op) for op in operations],
         }
 
     def analyse_spec(self, url: str, *, name: str | None = None) -> dict[str, Any]:
@@ -2364,7 +2408,12 @@ class Workbench:
         return {"discarded": draft_id}
 
     def create_api_from_draft(
-        self, draft_id: str, *, config: dict[str, Any], project: str | None = None
+        self,
+        draft_id: str,
+        *,
+        config: dict[str, Any],
+        project: str | None = None,
+        selected_endpoints: list[str] | None = None,
     ) -> dict[str, Any]:
         """Create the API from a reviewed proposal, and add it to a project.
 
@@ -2430,6 +2479,9 @@ class Workbench:
         except DiscoveryError as exc:
             raise WorkbenchError(str(exc)) from exc
 
+        disabled = self._write_endpoint_selection(
+            result.api_id, draft.operations, selected_endpoints
+        )
         self.drafts.pop(draft_id, None)
 
         added_to: str | None = None
@@ -2446,8 +2498,243 @@ class Workbench:
             "server": result.server,
             "warnings": result.warnings,
             "project": added_to,
+            "disabled_count": len(disabled),
             "api": self._catalog_entry(self.api(result.api_id)),
         }
+
+    # -- secrets -----------------------------------------------------------
+
+    def secrets(self) -> dict[str, Any]:
+        """Every credential reference the workspace declares, and its state.
+
+        Deliberately an *inventory*, not a store. Nothing here accepts a value
+        and there is no field one could be typed into: the invariant the whole
+        laboratory rests on is that a credential is named here and lives
+        somewhere else. What this answers is the question an operator actually
+        has -- "which of the credentials this workspace needs can this machine
+        reach?" -- which is a property of the machine, not of the corpus.
+
+        Status is read through ``AuthConfig.credential()``, the same seam the
+        endpoint and profile screens use. That is not incidental: the resolver
+        itself is deliberately out of this package's reach, because a module
+        that can call ``resolve`` is a module that can obtain a value, and
+        ``tests/test_secrets.py`` asserts structurally that this one cannot.
+
+        The three states are the point. ``absent`` means the store answered and
+        there is nothing there; ``unresolved`` means we could not ask. Sending
+        somebody to populate a vault entry that already exists is the failure
+        that distinction prevents.
+        """
+        rows: dict[str, dict[str, Any]] = {}
+
+        def note(raw: str | None, kind: str, name: str) -> None:
+            if not raw:
+                return
+            row = rows.get(raw)
+            if row is None:
+                state = AuthConfig(secret_ref=raw, mode=AuthMode.BEARER).credential()
+                row = rows[raw] = {**state.to_json(), "ref": raw, "used_by": []}
+            row["used_by"].append({"kind": kind, "name": name})
+
+        for api_id in self.api_ids():
+            try:
+                bench_api = self.api(api_id)
+            except WorkbenchError:
+                continue
+            auth = bench_api.spec.auth
+            if auth.env_var:
+                note(f"env:{auth.env_var}", "api", api_id)
+            note(auth.secret_ref, "api", api_id)
+            for target in bench_api.targets:
+                if not target.auth:
+                    continue
+                label = f"{api_id} · {target.id}"
+                if target.auth.env_var:
+                    note(f"env:{target.auth.env_var}", "target", label)
+                note(target.auth.secret_ref, "target", label)
+
+        for profile in profiles_mod.load_profiles(self.root).profiles:
+            note(profile.secret_ref, "profile", profile.name)
+
+        return {
+            "secrets": sorted(
+                rows.values(), key=lambda r: (r.get("provider") or "", r["ref"])
+            ),
+        }
+
+    # -- APIs described by hand --------------------------------------------
+
+    def create_api_manual(
+        self, config: dict[str, Any], project: str | None = None
+    ) -> dict[str, Any]:
+        """Create an API from an operator's description rather than a document."""
+        if project is not None:
+            self.project(project)
+        if not config.get("approved_hosts"):
+            raise WorkbenchError(
+                "the allowed hosts have not been approved. Nothing is created until the "
+                "hosts this API may contact at runtime are confirmed."
+            )
+        hosts = tuple(
+            h.strip() for h in (config.get("allowed_hosts") or []) if str(h).strip()
+        )
+        try:
+            api_config = ApiConfig(
+                api_id=api_slug(str(config.get("api_id") or "")),
+                name=str(config.get("name") or "").strip(),
+                provider=str(config.get("provider") or "unknown"),
+                base_url=str(config.get("base_url") or "").strip(),
+                allowed_hosts=hosts,
+                tier=str(config.get("tier") or "C"),
+                auth_mode=str(config.get("auth_mode") or "none"),
+                auth_secret_ref=(config.get("auth_secret_ref") or None),
+                auth_header_name=(config.get("auth_header_name") or None),
+                auth_query_param=(config.get("auth_query_param") or None),
+                auth_required=bool(config.get("auth_required", False)),
+                max_requests=int(config.get("max_requests") or 20),
+                min_interval_seconds=float(config.get("min_interval_seconds") or 1.0),
+                notes=(config.get("notes") or None),
+            )
+        except (TypeError, ValueError) as exc:
+            raise WorkbenchError(f"the configuration is not usable: {exc}") from exc
+
+        try:
+            result = create_api_manually(root=self.root, config=api_config)
+        except DiscoveryError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+        added_to: str | None = None
+        if project is not None:
+            projects_mod.add_member(self.root, project, result.api_id)
+            added_to = project
+
+        return {
+            "api_id": result.api_id,
+            "name": result.name,
+            "endpoint_count": 0,
+            "warnings": result.warnings,
+            "project": added_to,
+            "api": self._catalog_entry(self.api(result.api_id)),
+        }
+
+    def create_endpoint_manual(self, api_id: str, config: dict[str, Any]) -> dict[str, Any]:
+        """Write one endpoint definition from an operator's description.
+
+        Produces exactly the object a parser produces, with ``basis: operator``
+        throughout. That is what ``BASES`` has an ``operator`` member for, and
+        what ``EndpointRuntime`` means by "the engineer's half of the file" --
+        nothing new is modelled here, a path is opened to a shape the model
+        already had.
+        """
+        bench_api = self.api(api_id)
+        method = str(config.get("method") or "GET").upper()
+        path = str(config.get("path") or "").strip()
+        if not path.startswith("/"):
+            raise WorkbenchError("the path has to start with '/'")
+
+        endpoint_id = bench_slugify(method, path)
+        api_dir = self.root / "corpus" / api_id
+        target = api_dir / "endpoints" / f"{endpoint_id}.yaml"
+        if target.exists():
+            raise WorkbenchError(
+                f"{method} {path} already exists on this API as {endpoint_id!r}. "
+                f"Edit it rather than adding it twice."
+            )
+
+        protocol = str(config.get("protocol") or "rest_get")
+        headers = {
+            str(k): str(v) for k, v in (config.get("headers") or {}).items() if str(k).strip()
+        }
+        # SOAPAction is a header, and it is the one a SOAP endpoint cannot be
+        # called without. Kept as an explicit field in the form and folded in
+        # here, rather than asking an operator to remember the header's name.
+        soap_action = str(config.get("soap_action") or "").strip()
+        if soap_action:
+            headers["SOAPAction"] = soap_action
+
+        definition = EndpointDefinition(
+            id=endpoint_id,
+            api_id=api_id,
+            source=SourceRef(kind="manual"),
+            operation=Operation(
+                method=method,
+                path=path,
+                server=str(config.get("server") or "").strip() or UNKNOWN,
+                summary=(config.get("summary") or None),
+                description=(config.get("description") or None),
+            ),
+            declared=Declared(
+                authentication=Interpreted(
+                    value=str(config.get("auth_note") or "").strip() or UNKNOWN,
+                    basis="operator" if config.get("auth_note") else "absent",
+                ),
+            ),
+            runtime=EndpointRuntime(
+                headers=headers,
+                body=config.get("body") or None,
+                accept=str(config.get("accept") or "application/json"),
+                notes=(
+                    f"Described by hand. protocol={protocol}."
+                    + (f" SOAPAction={soap_action}." if soap_action else "")
+                ),
+            ),
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(dump_endpoint(definition), encoding="utf-8")
+        return {
+            "api_id": api_id,
+            "endpoint_id": endpoint_id,
+            "method": method,
+            "path": path,
+            "protocol": protocol,
+            "name": bench_api.spec.name,
+        }
+
+    def _write_endpoint_selection(
+        self,
+        api_id: str,
+        operations: tuple[dict[str, Any], ...],
+        selected: list[str] | None,
+    ) -> tuple[str, ...]:
+        """Record the unselected operations as ``bench.yaml``'s ``disabled``.
+
+        Everything the document declares is still imported. That is deliberate
+        and it is the whole reason this writes a *disable list* rather than
+        filtering the import: Findings 0006 reports the gap between what a
+        provider documents and what the corpus holds, and discarding the
+        operations nobody picked would destroy the denominator that measurement
+        needs. `BenchConfig.disabled` already exists for exactly this — "large
+        specifications contain plenty of operations nobody intends to call".
+
+        A re-import therefore does not resurrect what was deselected: the
+        endpoint files come back, and this file goes on saying they are off.
+        """
+        if selected is None:
+            return ()
+        wanted = set(selected)
+        disabled = tuple(
+            op["id"] for op in operations if op["id"] not in wanted
+        )
+        if not disabled:
+            return ()
+
+        api_dir = self.root / "corpus" / api_id
+        path = api_dir / bench_mod.BENCH_CONFIG_FILENAME
+        existing = bench_mod.load_bench_config(api_dir)
+        merged = tuple(dict.fromkeys((*existing.disabled, *disabled)))
+        raw = existing.model_dump(mode="python", exclude_defaults=True)
+        raw["disabled"] = list(merged)
+        path.write_text(
+            "# Per-API investigation defaults.\n"
+            "#\n"
+            "# `disabled` holds the operations that were not selected when this API\n"
+            "# was imported. They are still on disk, and still counted by the surface\n"
+            "# audit -- what a provider documents is a fact whether or not we called\n"
+            "# it. This file records that nobody chose them.\n\n"
+            + yaml.safe_dump(raw, sort_keys=False, allow_unicode=True),
+            encoding="utf-8",
+        )
+        return merged
 
     def project_runs(self, project_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
         """Runs this project asked for, newest first.
