@@ -810,6 +810,11 @@ function renderProjectNav() {
   list.replaceChildren();
   const members = S.project ? S.project.members : [];
 
+  // Labelled, because this column holds one kind of thing inside a project and
+  // several kinds outside it. Without the heading, an API id sitting alone
+  // under a project name reads as part of the project's own identity.
+  list.append(el('h2', { class: 'group' }, 'APIs'));
+
   if (!members.length) {
     list.append(el('p', { class: 'muted', style: 'padding:0 6px' },
       'No APIs in this project yet.'));
@@ -832,17 +837,39 @@ function renderProjectNav() {
   }
 }
 
+/* What each tab counts, when the number is worth knowing before you open it.
+ * Activity has none on purpose: its count is the run history, which is not on
+ * the project payload and would cost a request to put on a tab label. */
+const TAB_COUNTS = {
+  source: (p) => p.members.length,
+  saved: (p) => p.saved_requests.length,
+  destinations: (p) => (p.destinations || []).length,
+  plans: (p) => (p.plans || []).length,
+};
+
 function showProjectOverview() {
   const p = S.project;
   $('#welcome').hidden = true;
   const ws = $('#workspace');
   ws.hidden = false;
 
-  const nodes = [
-    el('div', { class: 'ws-head' },
+  // Six sections, one screen each. They were one scroll: Activity sat below
+  // Ingestion Plans, which sat below three tables, so the thing a person opens
+  // a project to see was the thing furthest from the top.
+  const sections = {
+    activity: [], source: [], saved: [], profiles: [], destinations: [], plans: [],
+  };
+  let nodes = sections.source;
+
+  const head = el('div', { class: 'ws-head' },
       el('div', { class: 'ws-head-row' },
         el('div', { class: 'ws-head-text' },
-          el('div', { class: 'ws-title' }, p.name),
+          // Clickable: from an endpoint three panes deep, the project name is
+          // the way back to the project itself, and it is the only word on the
+          // screen that already means "this project".
+          el('button', { class: 'ws-title ws-title-link',
+            title: 'Back to this project',
+            onclick: () => { S.projectTab = 'activity'; openProject(p.id); } }, p.name),
           el('div', { class: 'ws-sub' },
             `${p.members.length} API${p.members.length === 1 ? '' : 's'} · `
             + `${p.saved_requests.length} saved `
@@ -853,11 +880,9 @@ function showProjectOverview() {
             ? el('div', { class: 'tags', style: 'margin-top:6px' },
               ...p.tags.map((t) => el('span', { class: 'tag' }, t)))
             : null),
-        createAction('+ Add API', showAddApi))),
-  ];
+        createAction('+ Add API', showAddApi)));
 
   // -- source connections -------------------------------------------------
-  nodes.push(el('h3', {}, 'Source Connections'));
   nodes.push(el('p', { class: 'muted' },
     'Where this project reads from. Each is a reference to an API the laboratory '
     + 'already knows — the base URL, host allowlist, budget and endpoints stay in '
@@ -904,7 +929,7 @@ function showProjectOverview() {
   }
 
   // -- saved requests -----------------------------------------------------
-  nodes.push(el('h3', {}, 'Saved Requests'));
+  nodes = sections.saved;
   nodes.push(el('p', { class: 'muted' },
     'A saved request is the top of the planner\'s precedence stack, persisted: '
     + 'only what you overrode. Everything below it — the specification\'s defaults, '
@@ -960,7 +985,7 @@ function showProjectOverview() {
   }
 
   // -- authentication profiles --------------------------------------------
-  nodes.push(el('h3', {}, 'Authentication Profiles'));
+  nodes = sections.profiles;
   nodes.push(el('p', { class: 'muted' },
     'Workspace-level, shown here because this is where they get used — this same '
     + 'list appears in every project, and editing one here edits it everywhere. ',
@@ -1011,7 +1036,7 @@ function showProjectOverview() {
       '+ Create Authentication Profile')));
 
   // -- destination connections --------------------------------------------
-  nodes.push(el('h3', {}, 'Destination Connections'));
+  nodes = sections.destinations;
   nodes.push(el('p', { class: 'muted' },
     'Where this project writes to. A destination is defined once for the whole '
     + 'workspace and referenced here, so two projects pointing at one warehouse '
@@ -1084,7 +1109,7 @@ function showProjectOverview() {
       'manage destinations')));
 
   // -- ingestion plans ----------------------------------------------------
-  nodes.push(el('h3', {}, 'Ingestion Plans'));
+  nodes = sections.plans;
   nodes.push(el('p', { class: 'muted' },
     'A plan points at one saved request and one of this project\'s destinations. '
     + 'Neither configuration is copied into it. The dataset is what you confirm — '
@@ -1156,11 +1181,29 @@ function showProjectOverview() {
   }
 
   // -- activity -----------------------------------------------------------
-  nodes.push(el('h3', {}, 'Activity'));
+  nodes = sections.activity;
   nodes.push(el('div', { id: 'project-activity' },
     el('p', { class: 'muted' }, 'Loading…')));
 
-  ws.replaceChildren(el('div', { class: 'workspace' }, ...nodes.filter(Boolean)));
+  const TABS = [
+    ['activity', 'Activity'],
+    ['source', 'Source Connections'],
+    ['saved', 'Saved Requests'],
+    ['profiles', 'Authentication Profiles'],
+    ['destinations', 'Destination Connections'],
+    ['plans', 'Ingestion Plans'],
+  ];
+  const active = sections[S.projectTab] ? S.projectTab : 'activity';
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    head,
+    el('div', { class: 'tabs' }, ...TABS.map(([id, label]) => el('button', {
+      class: 'tab' + (id === active ? ' on' : ''),
+      onclick: () => { S.projectTab = id; showProjectOverview(); },
+    }, label, TAB_COUNTS[id]
+      ? el('span', { class: 'badge' }, ` ${TAB_COUNTS[id](p)}`)
+      : null))),
+    ...sections[active].filter(Boolean)));
   loadProjectActivity();
 }
 

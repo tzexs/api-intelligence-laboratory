@@ -562,3 +562,18 @@ tr.detail-row td {
 tr.detail-row h4 { margin-top: 0; }
 tr.detail-row .kv { grid-template-columns: 150px 1fr; }
 tr.sel td { background: var(--bg-sel); }
+
+/* ── the project title, as a link home ──────────────────────── */
+
+/* Larger than a section title, because it names the thing every tab below it
+   belongs to. A button rather than a heading: it goes somewhere, and something
+   that goes somewhere has to be reachable by keyboard and say so on hover. */
+.ws-title-link {
+  background: none; border: 0; padding: 0; margin: 0;
+  font-family: var(--mono); font-size: 22px; font-weight: 600;
+  letter-spacing: -.01em; color: var(--fg); cursor: pointer;
+  text-align: left;
+}
+.ws-title-link:hover { text-decoration: underline; text-underline-offset: 3px;
+                       text-decoration-color: var(--fg-faint); }
+.ws-title-link:focus-visible { outline: 1px solid var(--fg); outline-offset: 2px; }
