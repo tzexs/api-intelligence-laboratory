@@ -339,11 +339,6 @@ textarea { resize: vertical; min-height: 70px; }
 .welcome-head { display: flex; align-items: baseline; justify-content: space-between;
                 gap: 16px; margin-bottom: 12px; }
 .welcome-head h1 { margin: 0; }
-/* The create action in the nav column. Solid, because it is the one thing in
-   that column that makes something rather than navigating somewhere. */
-.btn.wide.create { background: var(--bg-sel); border-color: var(--accent-line);
-                   color: var(--fg); margin-bottom: 10px; }
-.btn.wide.create:hover { background: #2c313d; border-color: var(--fg-dim); }
 .welcome p { color: var(--fg-dim); line-height: 1.7; }
 .welcome-rules { color: var(--fg-dim); line-height: 1.9; padding-left: 18px; }
 .welcome-rules strong { color: var(--fg); font-family: var(--mono); font-weight: 600; }
@@ -358,6 +353,17 @@ textarea { resize: vertical; min-height: 70px; }
    Open an endpoint…" is a fact about the project, not a caption. */
 .workspace .muted { max-width: 74ch; }
 .ws-head { border-bottom: 1px solid var(--line); padding-bottom: 12px; margin-bottom: 4px; }
+/* Title on the left, the area's create action on the right of the same line.
+   `flex-start` rather than centred: the title block is two lines and the button
+   is one, and aligning their centres floats the button below the title's
+   baseline. */
+.ws-head-row { display: flex; align-items: flex-start; justify-content: space-between;
+               gap: 20px; }
+.ws-head-text { min-width: 0; }
+.ws-action { flex: none; white-space: nowrap; }
+@media (max-width: 700px) {
+  .ws-head-row { flex-direction: column; gap: 10px; }
+}
 .ws-title { display: flex; gap: 10px; align-items: center; font-family: var(--mono);
             font-size: 15px; font-weight: 600; }
 .ws-sub { color: var(--fg-faint); font-size: 11px; margin-top: 5px; }

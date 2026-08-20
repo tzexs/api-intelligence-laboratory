@@ -119,6 +119,24 @@ const indexList = (rows) => el('div', { class: 'index' },
 
 const indexEmpty = (text) => el('p', { class: 'muted' }, text);
 
+/** An area's heading, with its create action on the right of the same line.
+ *
+ *  The action belongs beside the thing it creates into, not in the nav column:
+ *  the column is for moving between areas, and a button that *makes* something
+ *  sitting among four that *go* somewhere reads as a fifth destination. Top
+ *  right of the content pane is also where it stays put — one position, on
+ *  every screen, rather than one that moves as the list below it grows. */
+const wsHead = (title, sub, action = null) => el('div', { class: 'ws-head' },
+  el('div', { class: 'ws-head-row' },
+    el('div', { class: 'ws-head-text' },
+      el('div', { class: 'ws-title' }, title),
+      sub ? el('div', { class: 'ws-sub' }, sub) : null),
+    action));
+
+/** The create button an area's heading carries. */
+const createAction = (label, onclick) =>
+  el('button', { class: 'btn primary ws-action', onclick }, label);
+
 /** A destination's connection in one line: what identifies it, nothing else.
  *
  *  The keys that say *which* warehouse — account and database — and not the six
@@ -287,30 +305,12 @@ const WORKSPACE_VIEWS = new Set(
 function navHead() {
   const head = $('#nav-head');
   if (WORKSPACE_VIEWS.has(S.view)) {
-    // Three workspace-level areas, side by side. Neither a profile nor a
-    // destination is reached *through* a project, because neither is owned by
-    // one — a project references them, and several projects reference the same.
-    const create = {
-      'projects': ['+ Create Project', showCreateProject],
-      'library': ['+ Add API', () => showNewApi()],
-      'workspace-profiles': ['+ Create Profile', () => showProfileForm()],
-      'workspace-destinations': ['+ Create Destination', () => showDestinationForm()],
-    }[S.view];
-
-    // The create action sits *above* the areas, not below them: creating a
-    // project is not one more item in the list of things already created, and
-    // putting it last made it read as the fourth area.
-    //
-    // Secrets has none, deliberately: a value never enters this process through
-    // the interface, so there is nothing here to create.
-    // `replaceChildren` stringifies a null into the text "null" — unlike `el`,
-    // which drops it. Secrets has no create action, so the slot has to be
-    // absent rather than empty.
-    head.replaceChildren(...[
+    // Areas only. The create action lives at the top right of the content pane
+    // (see `wsHead`), beside the thing it creates into: a button that *makes*
+    // something, sitting among five that *go* somewhere, reads as a sixth
+    // destination.
+    head.replaceChildren(
       el('h2', {}, 'Workspace'),
-      create
-        ? el('button', { class: 'btn wide create', onclick: create[1] }, create[0])
-        : null,
       el('button', {
         class: 'btn ghost wide' + (S.view === 'projects' ? ' on' : ''),
         onclick: () => backToProjects(),
@@ -330,14 +330,12 @@ function navHead() {
       el('button', {
         class: 'btn ghost wide' + (S.view === 'workspace-secrets' ? ' on' : ''),
         onclick: () => showSecrets(),
-      }, 'Secrets'),
-    ].filter(Boolean));
+      }, 'Secrets'));
     return;
   }
   head.replaceChildren(
     el('button', { class: 'crumb-back', onclick: () => backToProjects() }, '← Projects'),
-    el('h2', {}, S.project ? S.project.name : S.projectId),
-    el('button', { class: 'btn ghost wide', onclick: showAddApi }, '+ Add API'));
+    el('h2', {}, S.project ? S.project.name : S.projectId));
 }
 
 async function backToProjects() {
@@ -381,9 +379,8 @@ async function showApis() {
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
-    el('div', { class: 'ws-head' },
-      el('div', { class: 'ws-title' }, 'APIs'),
-      el('div', { class: 'ws-sub' }, 'the corpus · shared by every project')),
+    wsHead('APIs', 'the corpus · shared by every project',
+      createAction('+ Add API', () => showNewApi())),
     el('p', { class: 'muted' },
       'Every API the laboratory holds, whether or not a project references it. '
       + 'Pick one to browse its endpoints and what is known about them. Saving a '
@@ -405,9 +402,7 @@ async function showApis() {
           ].filter(Boolean),
         };
       }))
-      : indexEmpty('No APIs yet. Add one from a document, or describe one by hand.'),
-    el('div', { class: 'actions' },
-      el('button', { class: 'btn primary', onclick: () => showNewApi() }, '+ Add API'))));
+      : indexEmpty('No APIs yet. Add one from a document, or describe one by hand.')));
 }
 
 /** Every credential reference the workspace declares, and whether it resolves.
@@ -434,9 +429,7 @@ async function showSecrets() {
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
-    el('div', { class: 'ws-head' },
-      el('div', { class: 'ws-title' }, 'Secrets'),
-      el('div', { class: 'ws-sub' }, 'references · never values')),
+    wsHead('Secrets', 'references · never values'),
     el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Checking…')));
 
   let data;
@@ -450,9 +443,7 @@ async function showSecrets() {
   }
 
   ws.replaceChildren(el('div', { class: 'workspace' },
-    el('div', { class: 'ws-head' },
-      el('div', { class: 'ws-title' }, 'Secrets'),
-      el('div', { class: 'ws-sub' }, 'references · never values')),
+    wsHead('Secrets', 'references · never values'),
     el('p', { class: 'muted' },
       'Every credential this workspace names, and whether this machine can '
       + 'reach it. Nothing here holds a value and nothing here accepts one — a '
@@ -527,9 +518,8 @@ async function showWorkspaceProfiles() {
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
-    el('div', { class: 'ws-head' },
-      el('div', { class: 'ws-title' }, 'Authentication Profiles'),
-      el('div', { class: 'ws-sub' }, 'workspace level · shared by every project')),
+    wsHead('Authentication Profiles', 'workspace level · shared by every project',
+      createAction('+ Create Profile', () => showProfileForm())),
     el('p', { class: 'muted' },
       'How you authenticate, described once. A profile is owned by nobody: not by '
       + 'an API, whose requirement says what the provider demands, and not by a '
@@ -577,10 +567,7 @@ async function showWorkspaceProfiles() {
           }, 'delete')))))))
       : el('p', { class: 'muted' }, 'None yet.'),
     ...(data.errors || []).map((e) => el('div', { class: 'banner warn' },
-      el('b', {}, 'A profile file could not be read'), e)),
-    el('div', { class: 'actions' },
-      el('button', { class: 'btn primary', onclick: () => showProfileForm() },
-        '+ Create Authentication Profile'))));
+      el('b', {}, 'A profile file could not be read'), e))));
   crumbs();
 }
 
@@ -608,9 +595,8 @@ async function showWorkspaceDestinations() {
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
-    el('div', { class: 'ws-head' },
-      el('div', { class: 'ws-title' }, 'Destinations'),
-      el('div', { class: 'ws-sub' }, 'workspace level · referenced by projects')),
+    wsHead('Destinations', 'workspace level · referenced by projects',
+      createAction('+ Create Destination', () => showDestinationForm())),
     el('p', { class: 'muted' },
       'Where ingested data is meant to land, described once. A destination is '
       + 'owned by nobody: two projects writing to one warehouse reference the same '
@@ -691,10 +677,7 @@ async function showWorkspaceDestinations() {
       : el('p', { class: 'muted' }, 'None yet.'),
     el('div', { id: 'destination-test' }),
     ...(data.errors || []).map((e) => el('div', { class: 'banner warn' },
-      el('b', {}, 'A destination file could not be read'), e)),
-    el('div', { class: 'actions' },
-      el('button', { class: 'btn primary', onclick: () => showDestinationForm() },
-        '+ Create Destination Connection'))));
+      el('b', {}, 'A destination file could not be read'), e))));
   crumbs();
 }
 
@@ -721,9 +704,8 @@ async function loadProjects() {
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
-    el('div', { class: 'ws-head' },
-      el('div', { class: 'ws-title' }, 'Projects'),
-      el('div', { class: 'ws-sub' }, 'your investigations')),
+    wsHead('Projects', 'your investigations',
+      createAction('+ New project', showCreateProject)),
     el('p', { class: 'muted' },
       'A project is your investigation: which APIs it concerns, and the requests '
       + 'you want to keep. It references APIs — nothing about an API is copied '
@@ -743,10 +725,7 @@ async function loadProjects() {
           p.run_count ? el('span', {}, `${p.run_count} runs`) : null,
         ].filter(Boolean),
       })))
-      : indexEmpty('No projects yet. Create one, then add an API to it.'),
-    el('div', { class: 'actions' },
-      el('button', { class: 'btn primary', onclick: showCreateProject },
-        '+ New project'))));
+      : indexEmpty('No projects yet. Create one, then add an API to it.')));
 }
 
 /** The create-project screen. A form in the workspace, not a browser prompt:
@@ -861,11 +840,20 @@ function showProjectOverview() {
 
   const nodes = [
     el('div', { class: 'ws-head' },
-      el('div', { class: 'ws-title' }, p.name),
-      el('div', { class: 'ws-sub' },
-        `${p.members.length} API${p.members.length === 1 ? '' : 's'} · `
-        + `${p.saved_requests.length} saved request${p.saved_requests.length === 1 ? '' : 's'}`),
-      p.notes ? el('div', { class: 'ws-sub' }, p.notes) : null),
+      el('div', { class: 'ws-head-row' },
+        el('div', { class: 'ws-head-text' },
+          el('div', { class: 'ws-title' }, p.name),
+          el('div', { class: 'ws-sub' },
+            `${p.members.length} API${p.members.length === 1 ? '' : 's'} · `
+            + `${p.saved_requests.length} saved `
+            + `request${p.saved_requests.length === 1 ? '' : 's'}`),
+          p.description ? el('div', { class: 'ws-sub' }, p.description) : null,
+          p.notes ? el('div', { class: 'ws-sub' }, p.notes) : null,
+          (p.tags || []).length
+            ? el('div', { class: 'tags', style: 'margin-top:6px' },
+              ...p.tags.map((t) => el('span', { class: 'tag' }, t)))
+            : null),
+        createAction('+ Add API', showAddApi))),
   ];
 
   // -- source connections -------------------------------------------------
