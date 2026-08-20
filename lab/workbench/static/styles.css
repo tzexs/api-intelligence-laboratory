@@ -204,6 +204,52 @@ p, .welcome p, .welcome-rules, .field-note.dim {
 h2.group { padding: 14px 8px 4px; font-size: 10px; color: var(--fg-faint); }
 h2.group:first-child { padding-top: 4px; }
 
+/* ── an area's index, in the content pane ───────────────────── */
+
+/* The list of what an area holds. In the content pane rather than the 200px nav
+   column, because choosing between things needs their descriptions, tags and
+   counts — the column can only hold enough to switch between things you already
+   know. */
+.index {
+  border: 1px solid var(--line); border-radius: 6px; overflow: hidden;
+  background: var(--surface, var(--bg-raised)); margin: 4px 0 6px;
+}
+.index-row {
+  display: flex; align-items: flex-start; gap: 20px; width: 100%; text-align: left;
+  background: none; border: 0; border-bottom: 1px solid var(--line-soft);
+  border-left: 2px solid transparent;
+  color: var(--fg); cursor: pointer; font: inherit; padding: 11px 14px;
+}
+.index-row:last-child { border-bottom: none; }
+.index-row:hover { background: var(--bg-hover); border-left-color: var(--fg-dim); }
+.index-row:focus-visible { outline: 1px solid var(--fg); outline-offset: -1px; }
+.index-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.index-name { font-weight: 600; font-size: 13px; }
+.index-desc {
+  font-family: var(--sans); font-size: 12px; color: var(--fg-dim);
+  max-width: 80ch; line-height: 1.45;
+}
+.index-row.warn .index-desc { color: var(--bad); font-family: var(--mono); }
+/* Counts, right-aligned and tabular so they form a column the eye can run
+   down rather than a ragged edge. */
+.index-meta {
+  flex: none; display: flex; gap: 14px; align-items: baseline;
+  font-size: 11px; color: var(--fg-faint); font-variant-numeric: tabular-nums;
+  padding-top: 2px;
+}
+.index-meta .cred-missing { color: var(--warn); }
+@media (max-width: 900px) {
+  .index-row { flex-direction: column; gap: 6px; }
+  .index-meta { padding-top: 0; }
+}
+
+/* A heading row inside a table, labelling the group beneath it. */
+tr.group-row td {
+  font-size: 10px; text-transform: uppercase; letter-spacing: .11em;
+  color: var(--fg-faint); font-weight: 600; background: var(--bg-raised);
+  padding-top: 10px;
+}
+
 /* ── choosing which operations an import brings in ──────────── */
 
 /* Scrolls rather than growing: a 318-operation specification would otherwise

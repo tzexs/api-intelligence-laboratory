@@ -91,6 +91,38 @@ const el = (tag, attrs = {}, ...kids) => {
   return n;
 };
 
+/* ── the index of an area ──────────────────────────────────────
+ *
+ * Each workspace area — Projects, APIs, Authentication Profiles, Destinations
+ * — opens on a list of what it holds, and that list belongs in the content
+ * area rather than in the nav column. The column is 200px wide: it can hold a
+ * name and a truncated count, which is enough to *switch* between things you
+ * already know and nowhere near enough to *choose* among them. Reading a
+ * description, a set of tags and a row of counts is choosing.
+ *
+ * The nav column keeps what it is good at — moving between areas, and once you
+ * are inside one, moving between its members.
+ */
+
+const indexList = (rows) => el('div', { class: 'index' },
+  ...rows.map((r) => el('button', {
+    class: 'index-row' + (r.warn ? ' warn' : ''),
+    onclick: r.onclick,
+  },
+    el('div', { class: 'index-main' },
+      el('span', { class: 'index-name' }, r.name),
+      r.description ? el('span', { class: 'index-desc' }, r.description) : null,
+      (r.tags || []).length
+        ? el('span', { class: 'tags' }, ...r.tags.map((t) => el('span', { class: 'tag' }, t)))
+        : null),
+    el('div', { class: 'index-meta' }, ...(r.meta || [])))));
+
+const indexEmpty = (text) => el('p', { class: 'muted' }, text);
+
+/** Empty the nav column. Called by every area that lists into the content pane,
+ *  so a list left over from the previous area cannot sit under the wrong one. */
+const clearNav = () => $('#api-list').replaceChildren();
+
 /* ── transport ─────────────────────────────────────────────── */
 
 async function api(path, options) {
@@ -283,9 +315,10 @@ async function backToProjects() {
   S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
   S.savedRequestId = null; S.savedRequestName = null;
   $('#endpoint-pane').hidden = true;
-  $('#workspace').hidden = true;
-  $('#welcome').hidden = false;
   location.hash = '#/';
+  // `loadProjects` owns both panes now — it renders the index into the content
+  // area, so hiding the workspace here would blank the screen it is about to
+  // fill.
   await loadProjects();
   crumbs();
 }
@@ -308,8 +341,11 @@ async function showApis() {
   $('#welcome').hidden = true;
   location.hash = '#/apis';
   navHead();
-  await loadApis();
+  clearNav();
   crumbs();
+
+  const data = await api('/api/apis');
+  S.apis = data.apis;
 
   const ws = $('#workspace');
   ws.hidden = false;
@@ -319,10 +355,28 @@ async function showApis() {
       el('div', { class: 'ws-sub' }, 'the corpus · shared by every project')),
     el('p', { class: 'muted' },
       'Every API the laboratory holds, whether or not a project references it. '
-      + 'Pick one to browse its endpoints and what is known about them.'),
-    el('p', { class: 'muted' },
-      'Saving a request needs a project, because a saved request belongs to '
-      + 'one. Open a project to keep anything you build here.')));
+      + 'Pick one to browse its endpoints and what is known about them. Saving a '
+      + 'request needs a project, because a saved request belongs to one.'),
+    S.apis.length
+      ? indexList(S.apis.map((a) => {
+        const cred = a.error ? null : credState(a.auth);
+        return {
+          name: a.id,
+          description: a.error ? `invalid: ${a.error}` : a.name,
+          warn: Boolean(a.error),
+          onclick: () => (a.error ? null : selectApi(a.id)),
+          meta: a.error ? [] : [
+            el('span', {}, `${a.endpoint_count} ep`),
+            a.specifications.length > 1
+              ? el('span', {}, `${a.specifications.length} specs`) : null,
+            a.run_count ? el('span', {}, `${a.run_count} runs`) : null,
+            cred.flag ? el('span', { class: 'cred-missing' }, cred.short) : null,
+          ].filter(Boolean),
+        };
+      }))
+      : indexEmpty('No APIs yet. Add one from a document, or describe one by hand.'),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: () => showNewApi() }, '+ Add API'))));
 }
 
 /** The workspace's profiles, reached without going through a project. */
@@ -335,12 +389,7 @@ async function showWorkspaceProfiles() {
   navHead();
 
   const data = await api('/api/profiles');
-  const list = $('#api-list');
-  list.replaceChildren();
-  if (!data.profiles.length) {
-    list.append(el('p', { class: 'muted', style: 'padding:0 6px' },
-      'No profiles yet.'));
-  }
+  clearNav();
 
   // Grouped by side, and inside the source side by whether a profile is bound
   // to one API. The three headings are the three an operator thinks in; the
@@ -351,24 +400,6 @@ async function showWorkspaceProfiles() {
     ['Source', data.profiles.filter((p) => !p.bound_api && p.category !== 'destination')],
     ['Destination', data.profiles.filter((p) => !p.bound_api && p.category === 'destination')],
   ];
-
-  for (const [heading, members] of groups) {
-    if (!members.length) continue;
-    list.append(el('h2', { class: 'group' }, heading));
-    for (const p of members) {
-      list.append(el('button', {
-        class: 'api-item', onclick: () => showProfile(p.id),
-      },
-        el('span', { class: 'name' }, p.name),
-        el('span', { class: 'meta' + (p.executable ? '' : ' cred-missing') },
-          p.bound_api ? `${p.bound_api} · ` : '',
-          p.type, p.executable ? '' : ' · unsupported'),
-        (p.tags || []).length
-          ? el('span', { class: 'tags' },
-            ...p.tags.map((t) => el('span', { class: 'tag' }, t)))
-          : null));
-    }
-  }
 
   $('#welcome').hidden = true;
   const ws = $('#workspace');
@@ -387,11 +418,23 @@ async function showWorkspaceProfiles() {
         el('thead', {}, el('tr', {},
           el('th', {}, 'name'), el('th', {}, 'type'), el('th', {}, 'sends'),
           el('th', {}, 'credential'), el('th', {}, ''))),
-        el('tbody', {}, data.profiles.map((pr) => el('tr', {},
+        // One tbody per group, so the three headings an operator asked for are
+        // rows in the table they label rather than a second list somewhere else.
+        ...groups.filter(([, m]) => m.length).map(([heading, members]) => el('tbody', {},
+          el('tr', { class: 'group-row' },
+            el('td', { colspan: '5' }, heading)),
+          ...members.map((pr) => el('tr', {},
           el('td', {}, el('button', {
             class: 'btn ghost', style: 'padding:1px 8px',
             onclick: () => showProfile(pr.id),
           }, pr.name),
+            pr.bound_api
+              ? el('div', { class: 'field-note' }, 'answers ', el('code', {}, pr.bound_api))
+              : null,
+            (pr.tags || []).length
+              ? el('div', { class: 'tags' },
+                ...pr.tags.map((t) => el('span', { class: 'tag' }, t)))
+              : null,
             !pr.executable
               ? el('div', { class: 'field-note unknown-val' },
                 'configured · unsupported for execution')
@@ -409,7 +452,7 @@ async function showWorkspaceProfiles() {
               await api(`/api/profiles/${pr.id}`, { method: 'DELETE' });
               showWorkspaceProfiles();
             },
-          }, 'delete'))))))
+          }, 'delete')))))))
       : el('p', { class: 'muted' }, 'None yet.'),
     ...(data.errors || []).map((e) => el('div', { class: 'banner warn' },
       el('b', {}, 'A profile file could not be read'), e)),
@@ -437,21 +480,7 @@ async function showWorkspaceDestinations() {
   navHead();
 
   const data = await api('/api/destinations');
-  const list = $('#api-list');
-  list.replaceChildren();
-  if (!data.destinations.length) {
-    list.append(el('p', { class: 'muted', style: 'padding:0 6px' },
-      'No destinations yet.'));
-  }
-  for (const d of data.destinations) {
-    list.append(el('button', {
-      class: 'api-item', onclick: () => showDestinationForm(d),
-    },
-      el('span', { class: 'name' }, d.name),
-      el('span', { class: 'meta' + (d.missing_config.length ? ' cred-missing' : '') },
-        d.type,
-        d.missing_config.length ? ` · needs ${d.missing_config.join(', ')}` : '')));
-  }
+  clearNav();
 
   $('#welcome').hidden = true;
   const ws = $('#workspace');
@@ -521,47 +550,53 @@ async function showWorkspaceDestinations() {
 
 async function loadProjects() {
   navHead();
-  const list = $('#api-list');
+  clearNav();
   let data;
   try {
     data = await api('/api/projects');
   } catch (e) {
-    list.replaceChildren(el('div', { class: 'banner blocked', style: 'margin:8px' },
-      el('b', {}, 'Cannot reach the workbench backend'), e.message));
+    // The backend being unreachable is reported in the content area, where the
+    // rest of this screen is. Left in place rather than auto-hidden: an empty
+    // screen with no explanation reads as "the site is broken".
+    $('#welcome').hidden = true;
+    $('#workspace').hidden = false;
+    $('#workspace').replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'banner blocked' },
+        el('b', {}, 'Cannot reach the workbench backend'), e.message)));
     throw e;
   }
   S.projects = data.projects;
-  list.replaceChildren();
 
-  if (!S.projects.length) {
-    list.append(el('p', { class: 'muted', style: 'padding:0 6px' },
-      'No projects yet. Create one, then add an API to it.'));
-    return;
-  }
-  for (const p of S.projects) {
-    list.append(el('button', {
-      class: 'api-item' + (p.id === S.projectId ? ' active' : ''),
-      'aria-label': `${p.name}, ${p.api_count} APIs`,
-      onclick: () => openProject(p.id),
-    },
-      el('span', { class: 'name' }, p.name),
-      p.error
-        ? el('span', { class: 'meta cred-missing' }, p.error)
-        // `ep`, not `endpoints`: the API list beside this one already
-        // abbreviates it, and the spelled-out form does not fit the 200px
-        // column -- it truncated away the run count, which is the number that
-        // says whether anybody has actually investigated this project.
-        : el('span', { class: 'meta' },
-          `${p.api_count} API${p.api_count === 1 ? '' : 's'}`,
-          ` · ${p.endpoint_count} ep`,
-          p.saved_request_count ? ` · ${p.saved_request_count} saved` : '',
-          p.run_count ? ` · ${p.run_count} runs` : ''),
-      p.description ? el('span', { class: 'desc' }, p.description) : null,
-      (p.tags || []).length
-        ? el('span', { class: 'tags' },
-          ...p.tags.map((t) => el('span', { class: 'tag' }, t)))
-        : null));
-  }
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, 'Projects'),
+      el('div', { class: 'ws-sub' }, 'your investigations')),
+    el('p', { class: 'muted' },
+      'A project is your investigation: which APIs it concerns, and the requests '
+      + 'you want to keep. It references APIs — nothing about an API is copied '
+      + 'into it, so the same API can sit in as many projects as you like '
+      + 'without them being able to disagree about what it is.'),
+    S.projects.length
+      ? indexList(S.projects.map((p) => ({
+        name: p.name,
+        description: p.error || p.description,
+        tags: p.tags,
+        warn: Boolean(p.error),
+        onclick: () => openProject(p.id),
+        meta: p.error ? [] : [
+          el('span', {}, `${p.api_count} API${p.api_count === 1 ? '' : 's'}`),
+          el('span', {}, `${p.endpoint_count} ep`),
+          p.saved_request_count ? el('span', {}, `${p.saved_request_count} saved`) : null,
+          p.run_count ? el('span', {}, `${p.run_count} runs`) : null,
+        ].filter(Boolean),
+      })))
+      : indexEmpty('No projects yet. Create one, then add an API to it.'),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: showCreateProject },
+        '+ New project'))));
 }
 
 /** The create-project screen. A form in the workspace, not a browser prompt:
