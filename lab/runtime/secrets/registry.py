@@ -18,21 +18,34 @@ from collections.abc import Callable
 
 from lab.runtime.secrets import SecretConfigurationError, SecretProvider
 from lab.runtime.secrets.env import EnvSecretProvider
+from lab.runtime.secrets.vaults import (
+    AWSSecretsManagerProvider,
+    AzureKeyVaultProvider,
+    DatabricksSecretsProvider,
+    GCPSecretManagerProvider,
+)
 
 #: Implemented, and therefore usable.
+#:
+#: The four vaults are listed here whether or not their SDKs are installed, and
+#: that is deliberate. A provider missing from this table raises "not
+#: implemented in this build"; a provider present but unable to import its SDK
+#: reports ``unresolved`` against the specific reference, naming the pip
+#: package. The second is true and actionable, the first would be a lie -- the
+#: build *does* implement AWS, it just cannot reach it from this machine.
 _FACTORIES: dict[str, Callable[[], SecretProvider]] = {
     "env": EnvSecretProvider,
+    "aws": AWSSecretsManagerProvider,
+    "azure": AzureKeyVaultProvider,
+    "gcp": GCPSecretManagerProvider,
+    "databricks": DatabricksSecretsProvider,
 }
 
-#: Designed for, deliberately not implemented. Named here so that the failure
-#: says "not implemented yet" rather than "unknown provider", which are two
-#: different problems with two different next actions -- and so that the set of
-#: intended providers is legible without reading a proposal document.
-PLANNED_PROVIDERS: dict[str, str] = {
-    "aws": "AWS Secrets Manager",
-    "azure": "Azure Key Vault",
-    "databricks": "Databricks secret scopes",
-}
+#: Designed for, deliberately not implemented. Empty now that the four managed
+#: stores are in ``_FACTORIES``; kept because the distinction it draws --
+#: "planned" against "unknown" -- is the reason a typo in a provider name and a
+#: provider nobody has written yet produce two different messages.
+PLANNED_PROVIDERS: dict[str, str] = {}
 
 
 def known_providers() -> list[str]:

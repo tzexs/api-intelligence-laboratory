@@ -119,6 +119,23 @@ const indexList = (rows) => el('div', { class: 'index' },
 
 const indexEmpty = (text) => el('p', { class: 'muted' }, text);
 
+/** A destination's connection in one line: what identifies it, nothing else.
+ *
+ *  The keys that say *which* warehouse — account and database — and not the six
+ *  that say how to sit inside it. A table of destinations is read to find one,
+ *  and role/schema/warehouse/user never help with that. */
+const connectionSummary = (d) => {
+  const c = d.config || {};
+  const parts = [c.account, c.database].filter(Boolean);
+  if (!parts.length) {
+    return el('span', { class: 'unknown-val' }, 'nothing configured');
+  }
+  const rest = Object.keys(c).length - parts.length;
+  return el('span', {},
+    parts.join(' · '),
+    rest > 0 ? el('span', { class: 'dim' }, `  +${rest} more`) : null);
+};
+
 /** Empty the nav column. Called by every area that lists into the content pane,
  *  so a list left over from the previous area cannot sit under the wrong one. */
 const clearNav = () => $('#api-list').replaceChildren();
@@ -263,7 +280,8 @@ const MEMBER_STATE = {
 // the interface, which made every API in the corpus invisible until somebody
 // added it to a project.
 const WORKSPACE_VIEWS = new Set(
-  ['projects', 'library', 'workspace-profiles', 'workspace-destinations'],
+  ['projects', 'library', 'workspace-profiles', 'workspace-destinations',
+    'workspace-secrets'],
 );
 
 function navHead() {
@@ -282,9 +300,17 @@ function navHead() {
     // The create action sits *above* the areas, not below them: creating a
     // project is not one more item in the list of things already created, and
     // putting it last made it read as the fourth area.
-    head.replaceChildren(
+    //
+    // Secrets has none, deliberately: a value never enters this process through
+    // the interface, so there is nothing here to create.
+    // `replaceChildren` stringifies a null into the text "null" — unlike `el`,
+    // which drops it. Secrets has no create action, so the slot has to be
+    // absent rather than empty.
+    head.replaceChildren(...[
       el('h2', {}, 'Workspace'),
-      el('button', { class: 'btn wide create', onclick: create[1] }, create[0]),
+      create
+        ? el('button', { class: 'btn wide create', onclick: create[1] }, create[0])
+        : null,
       el('button', {
         class: 'btn ghost wide' + (S.view === 'projects' ? ' on' : ''),
         onclick: () => backToProjects(),
@@ -300,7 +326,12 @@ function navHead() {
       el('button', {
         class: 'btn ghost wide' + (S.view === 'workspace-destinations' ? ' on' : ''),
         onclick: () => showWorkspaceDestinations(),
-      }, 'Destinations'));
+      }, 'Destinations'),
+      el('button', {
+        class: 'btn ghost wide' + (S.view === 'workspace-secrets' ? ' on' : ''),
+        onclick: () => showSecrets(),
+      }, 'Secrets'),
+    ].filter(Boolean));
     return;
   }
   head.replaceChildren(
@@ -377,6 +408,97 @@ async function showApis() {
       : indexEmpty('No APIs yet. Add one from a document, or describe one by hand.'),
     el('div', { class: 'actions' },
       el('button', { class: 'btn primary', onclick: () => showNewApi() }, '+ Add API'))));
+}
+
+/** Every credential reference the workspace declares, and whether it resolves.
+ *
+ *  An inventory, not a store. There is no form here and no POST behind it: a
+ *  credential is *named* in the corpus and *lives* somewhere else, and a screen
+ *  that accepted a value would be the one place that invariant broke.
+ *
+ *  What it answers is the question an operator actually has — which of the
+ *  credentials this workspace needs can this machine reach — which is a
+ *  property of the machine and changes without the corpus changing at all.
+ */
+async function showSecrets() {
+  S.view = 'workspace-secrets';
+  S.projectId = null; S.project = null;
+  S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
+  $('#endpoint-pane').hidden = true;
+  location.hash = '#/secrets';
+  navHead();
+  clearNav();
+  crumbs();
+
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, 'Secrets'),
+      el('div', { class: 'ws-sub' }, 'references · never values')),
+    el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Checking…')));
+
+  let data;
+  try {
+    data = await api('/api/secrets');
+  } catch (e) {
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'banner blocked' },
+        el('b', {}, 'Could not list secrets'), e.message)));
+    return;
+  }
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, 'Secrets'),
+      el('div', { class: 'ws-sub' }, 'references · never values')),
+    el('p', { class: 'muted' },
+      'Every credential this workspace names, and whether this machine can '
+      + 'reach it. Nothing here holds a value and nothing here accepts one — a '
+      + 'reference is committed, shown and logged; the value is fetched at '
+      + 'request time, behind the redactor, and never enters this process’s '
+      + 'memory except to be sent.'),
+    el('div', { class: 'banner info' },
+      el('b', {}, 'absent and unresolved are different answers'),
+      '“The store answered and there is nothing there” sends you to add a '
+      + 'secret. “We could not ask” sends you to fix a credential, a network or '
+      + 'a missing SDK. Reporting the second as the first is how somebody ends '
+      + 'up populating a vault entry that already existed.'),
+    el('h3', {}, 'Providers'),
+    el('p', { class: 'muted' },
+      'A reference is ‘provider:path’. With no prefix it is an environment '
+      + 'variable, which is what most of the corpus uses.'),
+    el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'provider'), el('th', {}, 'reference looks like'),
+        el('th', {}, 'needs'))),
+      el('tbody', {}, SECRET_PROVIDERS.map(([id, example, needs]) => el('tr', {},
+        el('td', { class: 'mono' }, id),
+        el('td', { class: 'mono dim' }, example),
+        el('td', { class: 'dim' }, needs))))),
+    el('h3', {}, `In use (${data.secrets.length})`),
+    data.secrets.length
+      ? el('table', { class: 'rows' },
+        el('thead', {}, el('tr', {},
+          el('th', {}, 'reference'), el('th', {}, 'provider'),
+          el('th', {}, 'state'), el('th', {}, 'used by'))),
+        el('tbody', {}, data.secrets.map((s) => el('tr', {},
+          el('td', { class: 'mono' }, s.ref),
+          el('td', { class: 'mono dim' }, s.provider || '—'),
+          el('td', {},
+            credentialPill(s),
+            s.redaction_risk
+              ? el('div', { class: 'field-note cred-missing' },
+                'too short for the redactor to mask — it would be written into '
+                + 'evidence verbatim')
+              : null,
+            s.detail ? el('div', { class: 'field-note' }, s.detail) : null),
+          el('td', { class: 'dim' },
+            ...s.used_by.map((u) => el('div', {}, `${u.kind} · ${u.name}`)))))))
+      : el('p', { class: 'muted' },
+        'No credential references yet. They appear here as soon as an API, a '
+        + 'target or a profile names one.')));
 }
 
 /** The workspace's profiles, reached without going through a project. */
@@ -500,7 +622,16 @@ async function showWorkspaceDestinations() {
         el('thead', {}, el('tr', {},
           el('th', {}, 'name'), el('th', {}, 'type'), el('th', {}, 'connection'),
           el('th', {}, 'credential'), el('th', {}, ''))),
-        el('tbody', {}, data.destinations.map((d) => el('tr', {},
+        el('tbody', {}, data.destinations.flatMap((d) => [el('tr', {
+          class: 'clickable' + (S.openDestination === d.id ? ' sel' : ''),
+          onclick: (ev) => {
+            // A click on `test`, `delete` or the name button is that action,
+            // not a row selection.
+            if (ev.target.closest('button')) return;
+            S.openDestination = S.openDestination === d.id ? null : d.id;
+            showWorkspaceDestinations();
+          },
+        },
           el('td', {},
             el('button', {
               class: 'btn ghost', style: 'padding:1px 8px',
@@ -511,10 +642,12 @@ async function showWorkspaceDestinations() {
                 `not configured yet: ${d.missing_config.join(', ')}`)
               : null),
           el('td', { class: 'mono' }, d.type),
-          el('td', { class: 'mono' },
-            Object.entries(d.config || {}).length
-              ? Object.entries(d.config).map(([k, v]) => el('div', {}, `${k}=${v}`))
-              : el('span', { class: 'unknown-val' }, 'nothing configured')),
+          // Collapsed by default. Six connection keys per row turned a list of
+          // two destinations into forty lines, and the question this table
+          // answers — which destinations exist, and can they be reached — needs
+          // none of them. The detail is one click away and stays out of the way
+          // until somebody is looking at that row.
+          el('td', { class: 'mono' }, connectionSummary(d)),
           el('td', {},
             d.auth && d.auth.state === 'ok'
               ? credentialPill(d.auth.credential)
@@ -537,7 +670,24 @@ async function showWorkspaceDestinations() {
                 await api(`/api/destinations/${d.id}`, { method: 'DELETE' });
                 showWorkspaceDestinations();
               },
-            }, 'delete'))))))
+            }, 'delete'))),
+          // The detail, only for the row that is open.
+          S.openDestination === d.id
+            ? el('tr', { class: 'detail-row' },
+              el('td', { colspan: '5' },
+                el('h4', {}, 'Connection'),
+                Object.entries(d.config || {}).length
+                  ? el('dl', { class: 'kv' },
+                    ...Object.entries(d.config).flatMap(([k, v]) => [
+                      el('dt', {}, k), el('dd', {}, v),
+                    ]))
+                  : el('p', { class: 'muted' }, 'Nothing configured yet.'),
+                el('p', { class: 'field-note' },
+                  'Connection metadata only. No credential appears here or in '
+                  + 'the file behind it — the password is reached through the '
+                  + 'profile above, by reference.')))
+            : null,
+        ].filter(Boolean))))
       : el('p', { class: 'muted' }, 'None yet.'),
     el('div', { id: 'destination-test' }),
     ...(data.errors || []).map((e) => el('div', { class: 'banner warn' },
@@ -1096,6 +1246,19 @@ const PROFILE_LABELS = {
 };
 
 const EXECUTABLE_TYPES = new Set(['none', 'api_key_header', 'api_key_query', 'bearer']);
+
+/* The stores a reference can address. `needs` is what this machine must have
+ * installed to *ask* — its absence reports `unresolved` against the reference,
+ * never `absent`, because "we could not ask" is not "there is nothing there". */
+const SECRET_PROVIDERS = [
+  ['env', 'OCM_API_KEY  ·  env:OCM_API_KEY', 'nothing — the process environment'],
+  ['aws', 'aws:prod/lab/ocm#api_key', 'boto3, and ambient AWS credentials'],
+  ['azure', 'azure:https://v.vault.azure.net/#ocm-key',
+    'azure-keyvault-secrets, azure-identity'],
+  ['gcp', 'gcp:projects/123/secrets/ocm/versions/latest',
+    'google-cloud-secret-manager'],
+  ['databricks', 'databricks:lab-scope#ocm-key', 'databricks-sdk'],
+];
 
 const FIELD_LABELS = {
   parameter: 'Parameter',
@@ -4039,6 +4202,11 @@ async function loadHistory() {
 
     if (parts[0] === 'apis') {
       await showApis();
+      return;
+    }
+
+    if (parts[0] === 'secrets') {
+      await showSecrets();
       return;
     }
 

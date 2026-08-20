@@ -301,6 +301,15 @@ def create_app(root: Path | None = None) -> FastAPI:
     def discard_draft(draft_id: str) -> dict[str, Any]:
         return workbench.discard_draft(draft_id)
 
+    @app.get("/api/secrets")
+    def list_secrets() -> dict[str, Any]:
+        """Every credential reference the workspace declares, and its state.
+
+        An inventory. There is deliberately no POST: a value never enters this
+        process through the interface.
+        """
+        return workbench.secrets()
+
     @app.post("/api/apis/manual")
     def create_api_manual_route(payload: ManualApiPayload) -> dict[str, Any]:
         """Create an API nobody has a document for. SOAP, or simply undocumented."""

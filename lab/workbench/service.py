@@ -2502,6 +2502,66 @@ class Workbench:
             "api": self._catalog_entry(self.api(result.api_id)),
         }
 
+    # -- secrets -----------------------------------------------------------
+
+    def secrets(self) -> dict[str, Any]:
+        """Every credential reference the workspace declares, and its state.
+
+        Deliberately an *inventory*, not a store. Nothing here accepts a value
+        and there is no field one could be typed into: the invariant the whole
+        laboratory rests on is that a credential is named here and lives
+        somewhere else. What this answers is the question an operator actually
+        has -- "which of the credentials this workspace needs can this machine
+        reach?" -- which is a property of the machine, not of the corpus.
+
+        Status is read through ``AuthConfig.credential()``, the same seam the
+        endpoint and profile screens use. That is not incidental: the resolver
+        itself is deliberately out of this package's reach, because a module
+        that can call ``resolve`` is a module that can obtain a value, and
+        ``tests/test_secrets.py`` asserts structurally that this one cannot.
+
+        The three states are the point. ``absent`` means the store answered and
+        there is nothing there; ``unresolved`` means we could not ask. Sending
+        somebody to populate a vault entry that already exists is the failure
+        that distinction prevents.
+        """
+        rows: dict[str, dict[str, Any]] = {}
+
+        def note(raw: str | None, kind: str, name: str) -> None:
+            if not raw:
+                return
+            row = rows.get(raw)
+            if row is None:
+                state = AuthConfig(secret_ref=raw, mode=AuthMode.BEARER).credential()
+                row = rows[raw] = {**state.to_json(), "ref": raw, "used_by": []}
+            row["used_by"].append({"kind": kind, "name": name})
+
+        for api_id in self.api_ids():
+            try:
+                bench_api = self.api(api_id)
+            except WorkbenchError:
+                continue
+            auth = bench_api.spec.auth
+            if auth.env_var:
+                note(f"env:{auth.env_var}", "api", api_id)
+            note(auth.secret_ref, "api", api_id)
+            for target in bench_api.targets:
+                if not target.auth:
+                    continue
+                label = f"{api_id} · {target.id}"
+                if target.auth.env_var:
+                    note(f"env:{target.auth.env_var}", "target", label)
+                note(target.auth.secret_ref, "target", label)
+
+        for profile in profiles_mod.load_profiles(self.root).profiles:
+            note(profile.secret_ref, "profile", profile.name)
+
+        return {
+            "secrets": sorted(
+                rows.values(), key=lambda r: (r.get("provider") or "", r["ref"])
+            ),
+        }
+
     # -- APIs described by hand --------------------------------------------
 
     def create_api_manual(

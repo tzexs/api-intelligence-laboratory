@@ -542,3 +542,17 @@ table.ladder td { border-bottom: 1px solid var(--line-soft); vertical-align: top
    siblings, not a hierarchy, because a profile is not reached through a
    project. */
 .btn.wide.on { background: var(--bg-sel); border-color: var(--accent-line); color: var(--fg); }
+
+/* ── an expanded table row ──────────────────────────────────── */
+
+/* Detail for the row a person selected. Connection metadata is six keys wide;
+   shown inline it turned a two-destination table into forty lines and buried
+   the question the table answers — which destinations exist, and can they be
+   reached. */
+tr.detail-row td {
+  background: var(--bg-input); padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+}
+tr.detail-row h4 { margin-top: 0; }
+tr.detail-row .kv { grid-template-columns: 150px 1fr; }
+tr.sel td { background: var(--bg-sel); }

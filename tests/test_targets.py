@@ -334,17 +334,23 @@ def test_a_target_pointing_off_the_allowlist_is_refused_at_load(root: Path):
     assert "allowed_hosts" in str(exc.value)
 
 
-def test_a_target_naming_an_unimplemented_secret_provider_is_refused_at_load(root: Path):
+def test_a_target_naming_an_unknown_secret_provider_is_refused_at_load(root: Path):
+    """A typo in a provider name fails at load, not at request time.
+
+    `aws:` and friends now resolve, so the case worth guarding is the one that
+    never will: a provider nobody has written. It must be refused here rather
+    than becoming an `absent` credential three screens later.
+    """
     _write(root, targets={
         "targets": [{
             "id": "vaulted",
             "base_url": ALPHA,
-            "auth": {"mode": "bearer", "secret_ref": "aws:prod/peer/token"},
+            "auth": {"mode": "bearer", "secret_ref": "hashivault:prod/peer/token"},
         }]
     })
     with pytest.raises(BenchError) as exc:
         load_bench_api(root, "demo")
-    assert "not implemented" in str(exc.value)
+    assert "unknown secret provider" in str(exc.value)
 
 
 # ---------------------------------------------------------------------------
