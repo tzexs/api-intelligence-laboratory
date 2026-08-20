@@ -98,7 +98,8 @@ def _analyze(client: TestClient, url: str = SPEC_URL, name: str | None = None) -
     return response.json()
 
 
-def _create(client: TestClient, draft: dict, *, project: str | None = None, **overrides):
+def _create(client: TestClient, draft: dict, *, project: str | None = None,
+            selected_endpoints: list[str] | None = None, **overrides):
     p = draft["proposal"]
     config = {
         "api_id": p["api_id"]["value"],
@@ -118,9 +119,10 @@ def _create(client: TestClient, draft: dict, *, project: str | None = None, **ov
         "approved_hosts": True,
     }
     config.update(overrides)
-    return client.post("/api/apis", json={
-        "draft_id": draft["draft_id"], "config": config, "project": project,
-    })
+    body = {"draft_id": draft["draft_id"], "config": config, "project": project}
+    if selected_endpoints is not None:
+        body["selected_endpoints"] = selected_endpoints
+    return client.post("/api/apis", json=body)
 
 
 # ---------------------------------------------------------------------------
@@ -597,3 +599,78 @@ def test_the_created_definition_is_the_document_that_was_analysed(
     assert len(artifacts) == 1
     assert artifacts[0]["id"] == created["artifact_id"]
     assert artifacts[0]["uri"] == SPEC_URL
+
+
+# ---------------------------------------------------------------------------
+# Choosing which operations an import brings in
+# ---------------------------------------------------------------------------
+
+MULTI_OP_SPEC: dict = {
+    "openapi": "3.0.1",
+    "info": {"title": "Many Ops API", "version": "1.0"},
+    "servers": [{"url": API_HOST}],
+    "paths": {
+        "/wanted": {"get": {"responses": {"200": {"description": "ok"}}}},
+        "/unwanted": {"get": {"responses": {"200": {"description": "ok"}}}},
+        "/also-unwanted": {"get": {"responses": {"200": {"description": "ok"}}}},
+    },
+}
+
+
+@pytest.fixture
+def multi_op_specs():
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(SPEC_URL).mock(
+            return_value=httpx.Response(200, json=MULTI_OP_SPEC)
+        )
+        yield mock
+
+
+def test_the_analysis_names_every_operation_it_found(
+    client: TestClient, multi_op_specs
+):
+    """Counting them is what the summary needs; the review step needs their names."""
+    draft = _analyze(client)
+    ids = [op["id"] for op in draft["operations"]]
+    assert ids == ["get__wanted", "get__unwanted", "get__also_unwanted"]
+    assert draft["operations"][0]["method"] == "GET"
+    assert draft["operations"][0]["path"] == "/wanted"
+
+
+def test_unselected_operations_are_imported_and_switched_off(
+    client: TestClient, root: Path, multi_op_specs
+):
+    """The definitions stay on disk. Only `disabled` says nobody chose them.
+
+    Findings 0006 measures what a provider documents against what the corpus
+    holds, so filtering the *import* would destroy the denominator. This writes
+    a disable list instead.
+    """
+    draft = _analyze(client)
+    response = _create(client, draft, selected_endpoints=["get__wanted"])
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["endpoint_count"] == 3
+    assert body["disabled_count"] == 2
+
+    api_dir = root / "corpus" / body["api_id"]
+    assert len(list((api_dir / "endpoints").glob("*.yaml"))) == 3
+
+    bench = yaml.safe_load((api_dir / "bench.yaml").read_text("utf-8"))
+    assert sorted(bench["disabled"]) == ["get__also_unwanted", "get__unwanted"]
+
+
+def test_sending_no_selection_still_enables_everything(
+    client: TestClient, root: Path, multi_op_specs
+):
+    """`None` means "the client did not choose", which is not "chose nothing".
+
+    A client written before the selection step existed keeps working exactly as
+    it did, and no bench.yaml is invented for it.
+    """
+    draft = _analyze(client)
+    body = _create(client, draft).json()
+
+    assert body["disabled_count"] == 0
+    assert not (root / "corpus" / body["api_id"] / "bench.yaml").exists()

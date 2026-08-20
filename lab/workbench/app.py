@@ -98,6 +98,10 @@ class CreateApiPayload(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
     #: Which project to add the new API to, when the flow started inside one.
     project: str | None = None
+    #: Endpoint ids to enable. ``None`` means every operation the document
+    #: declares — the behaviour before a selection step existed, and what a
+    #: client that does not send the field still gets.
+    selected_endpoints: list[str] | None = None
 
 
 class ProfilePayload(BaseModel):
@@ -262,7 +266,10 @@ def create_app(root: Path | None = None) -> FastAPI:
     def create_api_route(payload: CreateApiPayload) -> dict[str, Any]:
         """Create the API from a reviewed draft, import it, and add it to a project."""
         return workbench.create_api_from_draft(
-            payload.draft_id, config=payload.config, project=payload.project
+            payload.draft_id,
+            config=payload.config,
+            project=payload.project,
+            selected_endpoints=payload.selected_endpoints,
         )
 
     @app.get("/api/apis/{api_id}/targets")

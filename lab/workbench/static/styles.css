@@ -203,6 +203,30 @@ p, .welcome p, .welcome-rules, .field-note.dim {
    heading, because it divides a list rather than naming the area. */
 h2.group { padding: 14px 8px 4px; font-size: 10px; color: var(--fg-faint); }
 h2.group:first-child { padding-top: 4px; }
+
+/* ── choosing which operations an import brings in ──────────── */
+
+/* Scrolls rather than growing: a 318-operation specification would otherwise
+   push the security approval and the create button below several screens of
+   checkboxes, and the approval is the one thing that must not be easy to miss. */
+.op-picker {
+  max-height: 320px; overflow-y: auto;
+  border: 1px solid var(--line); border-radius: 5px; background: var(--bg-input);
+}
+.op-row {
+  display: flex; align-items: baseline; gap: 8px; padding: 4px 9px;
+  border-bottom: 1px solid var(--line-soft); cursor: pointer;
+}
+.op-row:last-child { border-bottom: none; }
+.op-row:hover { background: var(--bg-hover); }
+.op-row input { width: auto; flex: none; align-self: center; }
+.op-row .op-path { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+.op-row .op-sum {
+  font-family: var(--sans); font-size: 11px; color: var(--fg-faint);
+  margin-left: auto; padding-left: 12px; text-align: right;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%;
+}
+.op-row.dep .op-path { color: var(--fg-faint); text-decoration: line-through; }
 /* Deliberately colourless. A tag organises; it never carries a verdict, and
    giving it a hue would put it in the same register as `basis` and `status`,
    which do. */

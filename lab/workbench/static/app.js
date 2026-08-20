@@ -2108,6 +2108,62 @@ function reviewCard(draft) {
         : null));
   }
 
+  // -- which operations to bring in --------------------------------------
+  //
+  // Everything the document declares is imported either way; this chooses what
+  // is *enabled*. Deselecting writes bench.yaml's `disabled`, so the surface
+  // audit can still report what the provider documents against what we call.
+  const ops = draft.operations || [];
+  if (ops.length) {
+    S.draftSelection = new Set(ops.map((o) => o.id));
+    card.append(el('h3', {}, 'Endpoints'));
+    card.append(el('p', { class: 'muted' },
+      `This document declares ${ops.length} operation${ops.length === 1 ? '' : 's'}. `
+      + 'Choose the ones this project will actually call. The rest stay on disk '
+      + 'and stay counted — they are simply switched off, and you can turn any of '
+      + 'them back on later.'));
+
+    const count = el('span', { class: 'dim' });
+    const list = el('div', { class: 'op-picker' });
+    const sync = () => {
+      count.textContent =
+        `${S.draftSelection.size} of ${ops.length} selected`;
+    };
+    for (const op of ops) {
+      const box = el('input', {
+        type: 'checkbox', checked: true,
+        onchange: (e) => {
+          if (e.target.checked) S.draftSelection.add(op.id);
+          else S.draftSelection.delete(op.id);
+          sync();
+        },
+      });
+      list.append(el('label', { class: 'op-row' + (op.deprecated ? ' dep' : '') },
+        box,
+        el('span', { class: `method ${op.method}` }, op.method),
+        el('span', { class: 'op-path' }, op.path),
+        op.summary ? el('span', { class: 'op-sum' }, op.summary) : null));
+    }
+    const setAll = (on) => {
+      S.draftSelection = new Set(on ? ops.map((o) => o.id) : []);
+      for (const box of list.querySelectorAll('input')) box.checked = on;
+      sync();
+    };
+    card.append(el('div', { class: 'actions', style: 'margin:6px 0 8px' },
+      el('button', { class: 'btn ghost', onclick: () => setAll(true) }, 'Select all'),
+      el('button', { class: 'btn ghost', onclick: () => setAll(false) }, 'Select none'),
+      count));
+    card.append(list);
+    sync();
+    if (ops.length > 50) {
+      card.append(el('div', { class: 'banner info' },
+        el('b', {}, `${ops.length} operations is a menu, not an instruction`),
+        'Importing every one of them is how a project ends up with hundreds of '
+        + 'endpoints nobody chose. Narrowing now costs nothing later — the '
+        + 'definitions stay on disk either way.'));
+    }
+  }
+
   // -- the security boundary ---------------------------------------------
   card.append(el('h3', {}, 'Security boundary'));
   card.append(el('p', { class: 'muted' },
@@ -2170,8 +2226,14 @@ async function doCreateApi() {
   box.append(busy);
   try {
     const created = await post('/api/apis', {
-      draft_id: draft.draft_id, config, project: S.projectId,
+      draft_id: draft.draft_id,
+      config,
+      project: S.projectId,
+      // `null`, not an empty array: "the client did not choose" and "the client
+      // chose nothing" are different, and only the first should mean "all".
+      selected_endpoints: S.draftSelection ? [...S.draftSelection] : null,
     });
+    S.draftSelection = null;
     S.draft = null;
     S.project = await api(`/api/projects/${S.projectId}`);
     renderProjectNav();
@@ -2181,7 +2243,11 @@ async function doCreateApi() {
       el('dl', { class: 'kv' },
         el('dt', {}, 'name'), el('dd', {}, created.name),
         el('dt', {}, 'id'), el('dd', {}, created.api_id),
-        el('dt', {}, 'endpoints'), el('dd', {}, `${created.endpoint_count} imported`),
+        el('dt', {}, 'endpoints'), el('dd', {},
+          `${created.endpoint_count} imported`,
+          created.disabled_count
+            ? `, ${created.disabled_count} left switched off`
+            : ''),
         el('dt', {}, 'specification'), el('dd', {},
           created.spec_uri
             || 'uploaded document, stored content-addressed in the corpus'),

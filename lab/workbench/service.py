@@ -28,7 +28,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from lab.bench import evidence as evidence_mod
+from lab.bench import registry as bench_mod
 from lab.bench.constraints import applicable_constraints
 from lab.bench.constraints import check as check_constraints
 from lab.bench.evidence import RunOrigin
@@ -60,6 +63,7 @@ from lab.discover import (
     analyse,
     api_slug,
     create_api,
+    enumerate_operations,
     fetch_spec,
     free_api_id,
     parse_spec,
@@ -135,6 +139,11 @@ class SpecDraft:
     analysis: Any
     proposal: Any
     created_at: datetime
+    #: Every operation the document declares, as ``{id, method, path, summary}``.
+    #: Enumerated at analysis time so the review step can offer a choice, and
+    #: carried on the draft so the list reviewed and the list imported come from
+    #: one reading of one document.
+    operations: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2316,6 +2325,7 @@ class Workbench:
             raise WorkbenchError(str(exc)) from exc
 
         analysis = analyse(doc, spec_url=uri)
+        operations = tuple(enumerate_operations(doc))
         display_name = (name or "").strip() or analysis.title or "Untitled API"
         try:
             api_id = free_api_id(self.root, display_name)
@@ -2331,6 +2341,7 @@ class Workbench:
             analysis=analysis,
             proposal=proposal,
             created_at=datetime.now(UTC),
+            operations=operations,
         )
         self.drafts[draft.id] = draft
 
@@ -2343,6 +2354,7 @@ class Workbench:
             "media_type": media_type,
             "analysis": analysis.to_json(),
             "proposal": proposal.to_json(),
+            "operations": [dict(op) for op in operations],
         }
 
     def analyse_spec(self, url: str, *, name: str | None = None) -> dict[str, Any]:
@@ -2385,7 +2397,12 @@ class Workbench:
         return {"discarded": draft_id}
 
     def create_api_from_draft(
-        self, draft_id: str, *, config: dict[str, Any], project: str | None = None
+        self,
+        draft_id: str,
+        *,
+        config: dict[str, Any],
+        project: str | None = None,
+        selected_endpoints: list[str] | None = None,
     ) -> dict[str, Any]:
         """Create the API from a reviewed proposal, and add it to a project.
 
@@ -2451,6 +2468,9 @@ class Workbench:
         except DiscoveryError as exc:
             raise WorkbenchError(str(exc)) from exc
 
+        disabled = self._write_endpoint_selection(
+            result.api_id, draft.operations, selected_endpoints
+        )
         self.drafts.pop(draft_id, None)
 
         added_to: str | None = None
@@ -2467,8 +2487,55 @@ class Workbench:
             "server": result.server,
             "warnings": result.warnings,
             "project": added_to,
+            "disabled_count": len(disabled),
             "api": self._catalog_entry(self.api(result.api_id)),
         }
+
+    def _write_endpoint_selection(
+        self,
+        api_id: str,
+        operations: tuple[dict[str, Any], ...],
+        selected: list[str] | None,
+    ) -> tuple[str, ...]:
+        """Record the unselected operations as ``bench.yaml``'s ``disabled``.
+
+        Everything the document declares is still imported. That is deliberate
+        and it is the whole reason this writes a *disable list* rather than
+        filtering the import: Findings 0006 reports the gap between what a
+        provider documents and what the corpus holds, and discarding the
+        operations nobody picked would destroy the denominator that measurement
+        needs. `BenchConfig.disabled` already exists for exactly this — "large
+        specifications contain plenty of operations nobody intends to call".
+
+        A re-import therefore does not resurrect what was deselected: the
+        endpoint files come back, and this file goes on saying they are off.
+        """
+        if selected is None:
+            return ()
+        wanted = set(selected)
+        disabled = tuple(
+            op["id"] for op in operations if op["id"] not in wanted
+        )
+        if not disabled:
+            return ()
+
+        api_dir = self.root / "corpus" / api_id
+        path = api_dir / bench_mod.BENCH_CONFIG_FILENAME
+        existing = bench_mod.load_bench_config(api_dir)
+        merged = tuple(dict.fromkeys((*existing.disabled, *disabled)))
+        raw = existing.model_dump(mode="python", exclude_defaults=True)
+        raw["disabled"] = list(merged)
+        path.write_text(
+            "# Per-API investigation defaults.\n"
+            "#\n"
+            "# `disabled` holds the operations that were not selected when this API\n"
+            "# was imported. They are still on disk, and still counted by the surface\n"
+            "# audit -- what a provider documents is a fact whether or not we called\n"
+            "# it. This file records that nobody chose them.\n\n"
+            + yaml.safe_dump(raw, sort_keys=False, allow_unicode=True),
+            encoding="utf-8",
+        )
+        return merged
 
     def project_runs(self, project_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
         """Runs this project asked for, newest first.
