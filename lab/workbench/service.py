@@ -1523,6 +1523,8 @@ class Workbench:
             "description": profile.description,
             "type": profile.type,
             "category": profile.category,
+            "bound_api": profile.bound_api,
+            "tags": list(profile.tags),
             "parameter": profile.parameter,
             "scheme": profile.scheme,
             "scopes": list(profile.scopes),
@@ -1631,6 +1633,12 @@ class Workbench:
             "description": config.get("description") or None,
             "type": str(config.get("type") or "none"),
             "category": str(config.get("category") or "both"),
+            # Only meaningful for the source side. A destination is reached by
+            # id, not by API, so a binding stored on one would be a field the
+            # matcher can never consult.
+            "bound_api": (config.get("bound_api") or None)
+            if str(config.get("category") or "both") != "destination" else None,
+            "tags": tuple(config.get("tags") or ()),
             "parameter": (config.get("parameter") or None),
             "secret_ref": (config.get("secret_ref") or None),
             "notes": config.get("notes") or None,

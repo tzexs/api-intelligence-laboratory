@@ -131,6 +131,29 @@ class AuthProfile(BaseModel):
     scopes: tuple[str, ...] = ()
     #: Where the credential lives, in provider form. Never the credential.
     secret_ref: str | None = None
+
+    #: The API this profile answers, when it answers only one. ``None`` means
+    #: workspace-wide.
+    #:
+    #: A second axis, not a third :attr:`category`. Which *side* a profile
+    #: authenticates and how *far* it reaches are different questions, and
+    #: collapsing them costs ``category`` its only power: asked whether an
+    #: "api"-category profile is usable for ``source``, the answer would have to
+    #: be yes -- an API is the source -- and a value that can never answer no
+    #: enforces nothing.
+    #:
+    #: Open Charge Map's key answers Open Charge Map and nothing else. That is
+    #: this field, and it is what stops the key being offered on an Elexon
+    #: request. Only meaningful for ``source``; a destination is reached by id,
+    #: not by API.
+    bound_api: str | None = None
+
+    #: Free strings, for filtering a list. Same rule as a project's:
+    #: **nothing may ever resolve by tag.** A tag must never decide which
+    #: profile answers a request -- that is what :attr:`category` and
+    #: :attr:`bound_api` are for, and they are checked.
+    tags: tuple[str, ...] = ()
+
     notes: str | None = None
 
     created_at: datetime = Field(default_factory=now)
@@ -152,6 +175,24 @@ class AuthProfile(BaseModel):
             )
         return v
 
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _clean_tags(cls, v: Any) -> Any:
+        """Strip, drop blanks, de-duplicate case-insensitively, keep order."""
+        if v is None:
+            return ()
+        if isinstance(v, str):
+            v = [v]
+        seen: set[str] = set()
+        out: list[str] = []
+        for tag in v:
+            cleaned = str(tag).strip()
+            if not cleaned or cleaned.lower() in seen:
+                continue
+            seen.add(cleaned.lower())
+            out.append(cleaned)
+        return tuple(out)
+
     def usable_for(self, side: str) -> bool:
         """Whether this profile may authenticate the given side.
 
@@ -160,6 +201,18 @@ class AuthProfile(BaseModel):
         a warehouse credential and reported as configured.
         """
         return self.category == BOTH or self.category == side
+
+    def answers_api(self, api_id: str | None) -> bool:
+        """Whether this profile may be offered for a request against ``api_id``.
+
+        An unbound profile answers anything. A bound one answers only its own
+        API -- and answers *nothing* when the caller names no API at all, since
+        "which API is this for?" being unknown is not a reason to offer a
+        credential that only works for one.
+        """
+        if self.bound_api is None:
+            return True
+        return api_id is not None and self.bound_api == api_id
 
     @property
     def executable(self) -> bool:

@@ -226,7 +226,13 @@ const MEMBER_STATE = {
   invalid: { tone: 'cred-missing', note: 'the corpus entry does not load' },
 };
 
-const WORKSPACE_VIEWS = new Set(['projects', 'workspace-profiles', 'workspace-destinations']);
+// `library` is the APIs area: the corpus, browsable without going through a
+// project. It was already reachable by URL (`#/elexon`) and had no way in from
+// the interface, which made every API in the corpus invisible until somebody
+// added it to a project.
+const WORKSPACE_VIEWS = new Set(
+  ['projects', 'library', 'workspace-profiles', 'workspace-destinations'],
+);
 
 function navHead() {
   const head = $('#nav-head');
@@ -236,6 +242,7 @@ function navHead() {
     // one — a project references them, and several projects reference the same.
     const create = {
       'projects': ['+ Create Project', showCreateProject],
+      'library': ['+ Add API', () => showNewApi()],
       'workspace-profiles': ['+ Create Profile', () => showProfileForm()],
       'workspace-destinations': ['+ Create Destination', () => showDestinationForm()],
     }[S.view];
@@ -251,6 +258,10 @@ function navHead() {
         onclick: () => backToProjects(),
       }, 'Projects'),
       el('button', {
+        class: 'btn ghost wide' + (S.view === 'library' ? ' on' : ''),
+        onclick: () => showApis(),
+      }, 'APIs'),
+      el('button', {
         class: 'btn ghost wide' + (S.view === 'workspace-profiles' ? ' on' : ''),
         onclick: () => showWorkspaceProfiles(),
       }, 'Authentication Profiles'),
@@ -258,12 +269,6 @@ function navHead() {
         class: 'btn ghost wide' + (S.view === 'workspace-destinations' ? ' on' : ''),
         onclick: () => showWorkspaceDestinations(),
       }, 'Destinations'));
-    return;
-  }
-  if (S.view === 'library') {
-    head.replaceChildren(
-      el('button', { class: 'crumb-back', onclick: () => backToProjects() }, '← Projects'),
-      el('h2', {}, 'Library'));
     return;
   }
   head.replaceChildren(
@@ -285,6 +290,41 @@ async function backToProjects() {
   crumbs();
 }
 
+/** The corpus, browsable without a project.
+ *
+ *  An API exists whether or not any project references it -- `corpus/` says so
+ *  on disk -- and until this area existed the interface could only reach one
+ *  through a project that had already adopted it. Read-and-configure, not
+ *  investigate: a request still needs a project, because a saved request
+ *  belongs to one, and the workspace says so rather than half-opening a screen
+ *  that cannot save.
+ */
+async function showApis() {
+  S.view = 'library';
+  S.projectId = null; S.project = null;
+  S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
+  S.savedRequestId = null; S.savedRequestName = null;
+  $('#endpoint-pane').hidden = true;
+  $('#welcome').hidden = true;
+  location.hash = '#/apis';
+  navHead();
+  await loadApis();
+  crumbs();
+
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, 'APIs'),
+      el('div', { class: 'ws-sub' }, 'the corpus · shared by every project')),
+    el('p', { class: 'muted' },
+      'Every API the laboratory holds, whether or not a project references it. '
+      + 'Pick one to browse its endpoints and what is known about them.'),
+    el('p', { class: 'muted' },
+      'Saving a request needs a project, because a saved request belongs to '
+      + 'one. Open a project to keep anything you build here.')));
+}
+
 /** The workspace's profiles, reached without going through a project. */
 async function showWorkspaceProfiles() {
   S.view = 'workspace-profiles';
@@ -301,13 +341,33 @@ async function showWorkspaceProfiles() {
     list.append(el('p', { class: 'muted', style: 'padding:0 6px' },
       'No profiles yet.'));
   }
-  for (const p of data.profiles) {
-    list.append(el('button', {
-      class: 'api-item', onclick: () => showProfile(p.id),
-    },
-      el('span', { class: 'name' }, p.name),
-      el('span', { class: 'meta' + (p.executable ? '' : ' cred-missing') },
-        p.type, p.executable ? '' : ' · unsupported')));
+
+  // Grouped by side, and inside the source side by whether a profile is bound
+  // to one API. The three headings are the three an operator thinks in; the
+  // model underneath still keeps them as two axes, so `usable_for` goes on
+  // refusing what it always refused.
+  const groups = [
+    ['APIs', data.profiles.filter((p) => p.bound_api)],
+    ['Source', data.profiles.filter((p) => !p.bound_api && p.category !== 'destination')],
+    ['Destination', data.profiles.filter((p) => !p.bound_api && p.category === 'destination')],
+  ];
+
+  for (const [heading, members] of groups) {
+    if (!members.length) continue;
+    list.append(el('h2', { class: 'group' }, heading));
+    for (const p of members) {
+      list.append(el('button', {
+        class: 'api-item', onclick: () => showProfile(p.id),
+      },
+        el('span', { class: 'name' }, p.name),
+        el('span', { class: 'meta' + (p.executable ? '' : ' cred-missing') },
+          p.bound_api ? `${p.bound_api} · ` : '',
+          p.type, p.executable ? '' : ' · unsupported'),
+        (p.tags || []).length
+          ? el('span', { class: 'tags' },
+            ...p.tags.map((t) => el('span', { class: 'tag' }, t)))
+          : null));
+    }
   }
 
   $('#welcome').hidden = true;
@@ -1032,16 +1092,52 @@ function credentialPill(c) {
 }
 
 /** Step 1: the type. Step 2: only the fields that type gives meaning to. */
-function showProfileForm(existing = null) {
+/* The three choices an operator makes, over the two axes the model keeps.
+ *
+ * "API" is not a third category — asked whether an api-category profile is
+ * usable for `source`, the answer would have to be yes, and a value that can
+ * never answer no enforces nothing. So the picker offers three and stores two:
+ * which side (category) and how far it reaches (bound_api). */
+const PROFILE_SCOPES = [
+  ['api', 'One API'],
+  ['source', 'Source connections — any API'],
+  ['destination', 'Destination connections'],
+  ['both', 'Either side'],
+];
+
+const profileScope = (d) => {
+  if (d.category === 'destination') return 'destination';
+  if (d.category === 'both') return 'both';
+  return d.bound_api ? 'api' : 'source';
+};
+
+function applyProfileScope(d, scope) {
+  if (scope === 'api') { d.category = 'source'; d.bound_api = d.bound_api || ''; return; }
+  d.category = scope === 'both' ? 'both' : scope;
+  d.bound_api = null;
+}
+
+async function showProfileForm(existing = null) {
   $('#welcome').hidden = true;
   const ws = $('#workspace');
   ws.hidden = false;
   S.profileDraft = existing
-    ? { category: 'both', ...existing, scopes: (existing.scopes || []).join(' ') }
+    ? {
+      category: 'both', bound_api: null, ...existing,
+      scopes: (existing.scopes || []).join(' '),
+      tags: (existing.tags || []).join(', '),
+    }
     : {
-      name: '', type: 'none', category: 'both', parameter: '', scheme: 'Bearer',
-      scopes: '', secret_ref: '',
+      name: '', type: 'none', category: 'both', bound_api: null, parameter: '',
+      scheme: 'Bearer', scopes: '', secret_ref: '', tags: '',
     };
+
+  // The binding picker needs the corpus. Fetched once here rather than per
+  // render, and tolerated as empty: a workspace with no APIs can still create a
+  // profile, it just has nothing to bind one to.
+  if (!S.apis) {
+    try { S.apis = (await api('/api/apis')).apis; } catch { S.apis = []; }
+  }
 
   const render = () => {
     const d = S.profileDraft;
@@ -1059,19 +1155,48 @@ function showProfileForm(existing = null) {
       el('label', {}, 'Used for'),
       el('div', {},
         el('select', {
-          id: 'pf-category',
-          onchange: (e) => { d.category = e.target.value; },
-        }, [
-          ['both', 'Either side'],
-          ['source', 'Source connections'],
-          ['destination', 'Destination connections'],
-        ].map(([v, label]) => el('option', {
-          value: v, selected: v === d.category ? '' : null,
+          id: 'pf-scope',
+          onchange: (e) => { applyProfileScope(d, e.target.value); render(); },
+        }, PROFILE_SCOPES.map(([v, label]) => el('option', {
+          value: v, selected: v === profileScope(d) ? '' : null,
         }, label))),
         el('div', { class: 'field-note' },
           'A warehouse password and an API key are both credentials and are not '
           + 'interchangeable. A destination will only offer profiles usable on its '
           + 'side, so a source key cannot be selected as a warehouse credential.')),
+      // The binding, and only when the scope calls for one. Two axes: which
+      // side a profile authenticates, and how far it reaches. Open Charge Map's
+      // key answers Open Charge Map and nothing else — that is this field, and
+      // it is what stops the key being offered on an Elexon request.
+      profileScope(d) === 'api'
+        ? el('label', { for: 'pf-bound' }, 'API', el('span', { class: 'req' }, ' *'))
+        : null,
+      profileScope(d) === 'api'
+        ? el('div', {},
+          el('select', {
+            id: 'pf-bound',
+            onchange: (e) => { d.bound_api = e.target.value || null; },
+          },
+          el('option', { value: '' }, '— choose an API —'),
+          (S.apis || []).map((a) => el('option', {
+            value: a.id, selected: a.id === d.bound_api ? '' : null,
+          }, a.id))),
+          el('div', { class: 'field-note' },
+            'This profile is offered only for requests against this API. '
+            + 'Leave the scope on "Source" instead if the credential answers more '
+            + 'than one.'))
+        : null,
+      el('label', { for: 'pf-tags' }, 'Tags'),
+      el('div', {},
+        el('input', {
+          type: 'text', id: 'pf-tags', value: d.tags || '',
+          placeholder: 'prod, billing',
+          oninput: (e) => { d.tags = e.target.value; },
+        }),
+        el('div', { class: 'field-note dim' },
+          'Comma separated. Tags filter lists — no tag ever decides which '
+          + 'profile answers a request. That is what "Used for" is for, and it '
+          + 'is checked.')),
       el('label', {}, 'Authentication type'),
       el('div', {},
         el('select', {
@@ -1550,11 +1675,23 @@ async function saveProfile(existing) {
     name: d.name,
     type: d.type,
     category: d.category || 'both',
+    bound_api: d.bound_api || null,
+    tags: (d.tags || '').split(',').map((t) => t.trim()).filter(Boolean),
     parameter: d.parameter || null,
     scheme: d.scheme || null,
     scopes: (d.scopes || '').split(/\s+/).filter(Boolean),
     secret_ref: d.secret_ref || null,
   };
+  // A scope of "One API" with no API chosen would silently store an unbound
+  // profile — the opposite of what was asked for.
+  if (profileScope(d) === 'api' && !body.bound_api) {
+    $('#profile-error').replaceChildren(
+      el('div', { class: 'banner warn' },
+        el('b', {}, 'Choose an API'),
+        'This profile is scoped to one API, so it needs to say which. Pick one, '
+        + 'or change "Used for" to "Source connections — any API".'));
+    return;
+  }
   try {
     if (existing) {
       await api(`/api/profiles/${existing.id}`, {
@@ -3704,6 +3841,11 @@ async function loadHistory() {
 
   try {
     const parts = (location.hash || '').replace(/^#\/?/, '').split('/').filter(Boolean);
+
+    if (parts[0] === 'apis') {
+      await showApis();
+      return;
+    }
 
     if (parts[0] === 'profiles') {
       await showWorkspaceProfiles();

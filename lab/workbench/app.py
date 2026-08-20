@@ -113,6 +113,10 @@ class ProfilePayload(BaseModel):
     #: ``both`` is the default so an existing client that does not send the
     #: field keeps creating profiles that work exactly where they did.
     category: str = "both"
+    #: The API this profile answers, when it answers only one. A second axis
+    #: beside ``category``, not a third value of it — see AuthProfile.bound_api.
+    bound_api: str | None = None
+    tags: list[str] = Field(default_factory=list)
     description: str | None = None
     parameter: str | None = None
     scheme: str | None = None
