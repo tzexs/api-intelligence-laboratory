@@ -307,7 +307,14 @@ def load_plan(root: Path, project_id: str, plan_id: str) -> IngestionPlan:
 # ---------------------------------------------------------------------------
 
 
-def create_project(root: Path, name: str, *, notes: str | None = None) -> Project:
+def create_project(
+    root: Path,
+    name: str,
+    *,
+    description: str | None = None,
+    tags: tuple[str, ...] | list[str] | None = None,
+    notes: str | None = None,
+) -> Project:
     """A new project. Refuses to reuse an existing directory.
 
     An id collision raises rather than suffixing, unlike a saved request:
@@ -321,7 +328,13 @@ def create_project(root: Path, name: str, *, notes: str | None = None) -> Projec
     if (project_dir(root, project_id) / PROJECT_FILENAME).exists():
         raise ProjectError(f"a project with id {project_id!r} already exists")
 
-    project = Project(id=project_id, name=name.strip(), notes=notes)
+    project = Project(
+        id=project_id,
+        name=name.strip(),
+        description=(description or "").strip() or None,
+        tags=tuple(tags or ()),
+        notes=notes,
+    )
     save_project(root, project)
     # Created up front so the layout is legible on disk before anything is
     # saved into it, and so the project is obviously the owner of the directory.

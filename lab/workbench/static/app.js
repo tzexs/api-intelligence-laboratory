@@ -235,13 +235,17 @@ function navHead() {
     // destination is reached *through* a project, because neither is owned by
     // one — a project references them, and several projects reference the same.
     const create = {
-      'projects': ['+ Create Project', createProject],
+      'projects': ['+ Create Project', showCreateProject],
       'workspace-profiles': ['+ Create Profile', () => showProfileForm()],
       'workspace-destinations': ['+ Create Destination', () => showDestinationForm()],
     }[S.view];
 
+    // The create action sits *above* the areas, not below them: creating a
+    // project is not one more item in the list of things already created, and
+    // putting it last made it read as the fourth area.
     head.replaceChildren(
       el('h2', {}, 'Workspace'),
+      el('button', { class: 'btn wide create', onclick: create[1] }, create[0]),
       el('button', {
         class: 'btn ghost wide' + (S.view === 'projects' ? ' on' : ''),
         onclick: () => backToProjects(),
@@ -253,8 +257,7 @@ function navHead() {
       el('button', {
         class: 'btn ghost wide' + (S.view === 'workspace-destinations' ? ' on' : ''),
         onclick: () => showWorkspaceDestinations(),
-      }, 'Destinations'),
-      el('button', { class: 'btn ghost wide', onclick: create[1] }, create[0]));
+      }, 'Destinations'));
     return;
   }
   if (S.view === 'library') {
@@ -492,22 +495,75 @@ async function loadProjects() {
           `${p.api_count} API${p.api_count === 1 ? '' : 's'}`,
           ` · ${p.endpoint_count} ep`,
           p.saved_request_count ? ` · ${p.saved_request_count} saved` : '',
-          p.run_count ? ` · ${p.run_count} runs` : '')));
+          p.run_count ? ` · ${p.run_count} runs` : ''),
+      p.description ? el('span', { class: 'desc' }, p.description) : null,
+      (p.tags || []).length
+        ? el('span', { class: 'tags' },
+          ...p.tags.map((t) => el('span', { class: 'tag' }, t)))
+        : null));
   }
 }
 
-async function createProject() {
-  const name = prompt('Project name');
-  if (name === null) return;
-  if (!name.trim()) { toast('A project needs a name.'); return; }
-  try {
-    const created = await post('/api/projects', { name });
-    await loadProjects();
-    await openProject(created.id);
-    toast(`Project "${created.name}" created.`);
-  } catch (e) {
-    toast(e.message);
+/** The create-project screen. A form in the workspace, not a browser prompt:
+ *  a project now carries a description and tags, and `prompt()` can collect
+ *  exactly one string with no room to say what any of them mean. */
+function showCreateProject() {
+  S.view = 'projects';
+  $('#welcome').hidden = true;
+  $('#endpoint-pane').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+
+  const name = el('input', { type: 'text', id: 'np-name', placeholder: 'Rent roll ingestion' });
+  const description = el('input', {
+    type: 'text', id: 'np-description',
+    placeholder: 'One line. Shown wherever this project is listed.',
+  });
+  const tags = el('input', {
+    type: 'text', id: 'np-tags', placeholder: 'billing, eu, spike',
+  });
+
+  const submit = async () => {
+    if (!name.value.trim()) { toast('A project needs a name.'); return; }
+    try {
+      const created = await post('/api/projects', {
+        name: name.value.trim(),
+        description: description.value.trim() || null,
+        tags: tags.value.split(',').map((t) => t.trim()).filter(Boolean),
+      });
+      await loadProjects();
+      await openProject(created.id);
+      toast(`Project "${created.name}" created.`);
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+  // Enter submits from any field: this form is three inputs and a button, and
+  // reaching for the mouse to finish it is friction with no purpose.
+  for (const field of [name, description, tags]) {
+    field.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') submit(); });
   }
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, 'New project'),
+      el('div', { class: 'ws-sub' },
+        'A project references APIs. Nothing about an API is copied into it.')),
+    el('div', { class: 'grid', style: 'margin-top:18px' },
+      el('label', { for: 'np-name' }, 'Name', el('span', { class: 'req' }, ' *')),
+      el('div', {}, name),
+      el('label', { for: 'np-description' }, 'Description'),
+      el('div', {}, description),
+      el('label', { for: 'np-tags' }, 'Tags'),
+      el('div', {}, tags,
+        el('div', { class: 'field-note dim' },
+          'Comma separated. Tags filter lists and nothing else — no tag ever '
+          + 'selects a credential or decides what gets sent.'))),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: submit }, 'Create project'),
+      el('button', { class: 'btn ghost', onclick: () => backToProjects() }, 'Cancel'))));
+
+  name.focus();
 }
 
 async function openProject(projectId) {
@@ -3642,6 +3698,10 @@ async function loadHistory() {
  * project is navigation context, not a second identity for the API.
  */
 (async function boot() {
+  // Static markup, so it is wired once here rather than on every render of the
+  // projects landing.
+  $('#welcome-create').addEventListener('click', () => showCreateProject());
+
   try {
     const parts = (location.hash || '').replace(/^#\/?/, '').split('/').filter(Boolean);
 

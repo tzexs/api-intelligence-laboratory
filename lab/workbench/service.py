@@ -1293,6 +1293,8 @@ class Workbench:
                 {
                     "id": project.id,
                     "name": project.name,
+                    "description": project.description,
+                    "tags": list(project.tags),
                     "notes": project.notes,
                     "api_count": len(members),
                     "endpoint_count": sum(m["endpoint_count"] for m in members),
@@ -1329,6 +1331,8 @@ class Workbench:
         return {
             "id": project.id,
             "name": project.name,
+            "description": project.description,
+            "tags": list(project.tags),
             "notes": project.notes,
             "created_at": project.created_at.isoformat(),
             "updated_at": project.updated_at.isoformat(),
@@ -2119,9 +2123,18 @@ class Workbench:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
 
-    def create_project(self, name: str, notes: str | None = None) -> dict[str, Any]:
+    def create_project(
+        self,
+        name: str,
+        notes: str | None = None,
+        *,
+        description: str | None = None,
+        tags: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
         try:
-            project = projects_mod.create_project(self.root, name, notes=notes)
+            project = projects_mod.create_project(
+                self.root, name, description=description, tags=tags, notes=notes
+            )
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project.id)

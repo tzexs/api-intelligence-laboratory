@@ -189,6 +189,24 @@ p, .welcome p, .welcome-rules, .field-note.dim {
                   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .api-item .cred-missing { color: var(--warn); }
 
+/* A project's description: proportional, because it is the one sentence on this
+   column somebody wrote as prose rather than as a count. Two lines maximum --
+   the list is for choosing a project, not for reading about one. */
+.api-item .desc {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; font-family: var(--sans); font-size: 11px;
+  color: var(--fg-dim); margin-top: 3px; line-height: 1.4;
+}
+.api-item .tags { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 5px; }
+/* Deliberately colourless. A tag organises; it never carries a verdict, and
+   giving it a hue would put it in the same register as `basis` and `status`,
+   which do. */
+.tag {
+  font-family: var(--mono); font-size: 10px; padding: 0 5px; border-radius: 3px;
+  background: var(--bg-input); border: 1px solid var(--line); color: var(--fg-faint);
+  white-space: nowrap;
+}
+
 /* ── endpoint explorer ──────────────────────────────────────── */
 
 .search { padding: 0 12px 8px; flex: none; }
@@ -240,6 +258,17 @@ textarea { resize: vertical; min-height: 70px; }
 /* ── workspace ──────────────────────────────────────────────── */
 
 .welcome { padding: 40px; max-width: 620px; }
+/* The create action, top-right of the area it creates into. Baseline-aligned
+   with the heading rather than centred, so the button sits on the same line the
+   eye is already reading. */
+.welcome-head { display: flex; align-items: baseline; justify-content: space-between;
+                gap: 16px; margin-bottom: 12px; }
+.welcome-head h1 { margin: 0; }
+/* The create action in the nav column. Solid, because it is the one thing in
+   that column that makes something rather than navigating somewhere. */
+.btn.wide.create { background: var(--bg-sel); border-color: var(--accent-line);
+                   color: var(--fg); margin-bottom: 10px; }
+.btn.wide.create:hover { background: #2c313d; border-color: var(--fg-dim); }
 .welcome p { color: var(--fg-dim); line-height: 1.7; }
 .welcome-rules { color: var(--fg-dim); line-height: 1.9; padding-left: 18px; }
 .welcome-rules strong { color: var(--fg); font-family: var(--mono); font-weight: 600; }

@@ -73,6 +73,8 @@ class ProjectPayload(BaseModel):
     """A new project. Nothing about an API can be declared here."""
 
     name: str
+    description: str | None = None
+    tags: list[str] = []
     notes: str | None = None
 
 
@@ -408,7 +410,12 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.post("/api/projects")
     def create_project(payload: ProjectPayload) -> dict[str, Any]:
-        return workbench.create_project(payload.name, payload.notes)
+        return workbench.create_project(
+            payload.name,
+            payload.notes,
+            description=payload.description,
+            tags=tuple(payload.tags),
+        )
 
     @app.get("/api/projects/{project_id}")
     def get_project(project_id: str) -> dict[str, Any]:

@@ -216,6 +216,17 @@ class Project(BaseModel):
 
     id: str
     name: str
+    #: One line, shown wherever the project is listed. Deliberately not the same
+    #: field as ``notes``: a description says what the project is and is read by
+    #: somebody deciding whether to open it; notes are working scratch and are
+    #: read by whoever wrote them. Collapsing the two makes one of them unusable.
+    description: str | None = None
+    #: Free strings, for filtering a list. **Nothing may ever resolve by tag.**
+    #: A tag must never select a credential, scope a request or decide what is
+    #: sent -- it is the first field in this model that exists purely to
+    #: organise, and the rule keeping it harmless is that no code path may read
+    #: it except to filter what a person is looking at.
+    tags: tuple[str, ...] = ()
     notes: str | None = None
     members: tuple[Membership, ...] = ()
     #: Destinations this project writes to, by reference. The source side is
@@ -224,6 +235,29 @@ class Project(BaseModel):
     destinations: tuple[DestinationRef, ...] = ()
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _clean_tags(cls, v: Any) -> Any:
+        """Strip, drop blanks, and de-duplicate case-insensitively.
+
+        Order is preserved rather than sorted: the order a person typed their
+        tags in is information, and re-ordering it on save makes the file churn
+        for no reason.
+        """
+        if v is None:
+            return ()
+        if isinstance(v, str):
+            v = [v]
+        seen: set[str] = set()
+        out: list[str] = []
+        for tag in v:
+            cleaned = str(tag).strip()
+            if not cleaned or cleaned.lower() in seen:
+                continue
+            seen.add(cleaned.lower())
+            out.append(cleaned)
+        return tuple(out)
 
     def has(self, api_id: str) -> bool:
         return any(m.api == api_id for m in self.members)
