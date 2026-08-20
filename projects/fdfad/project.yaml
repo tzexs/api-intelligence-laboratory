@@ -1,0 +1,17 @@
+# A project: one investigation's organisation. Created through the workbench.
+#
+# This file holds membership and nothing else. Every API named here is a
+# REFERENCE to corpus/<api>/, which owns the base URL, the host allowlist, the
+# budget, the auth block, the endpoints and the targets. Nothing about an API is
+# copied into a project, so the same API can belong to any number of projects
+# and they cannot disagree about what it is.
+#
+# Saved requests live beside this file, under requests/.
+
+id: fdfad
+name: fdfad
+notes: null
+members: []
+destinations: []
+created_at: '2026-08-20T16:32:09.931653+00:00'
+updated_at: '2026-08-20T16:32:09.931665+00:00'
