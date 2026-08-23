@@ -23,25 +23,33 @@ from lab.runtime.secrets.vaults import (
     AzureKeyVaultProvider,
     DatabricksSecretsProvider,
     GCPSecretManagerProvider,
+    SnowflakeSecretsProvider,
 )
 
 #: Implemented, and therefore usable.
 #:
-#: The four vaults are listed here whether or not their SDKs are installed, and
+#: The five vaults are listed here whether or not their SDKs are installed, and
 #: that is deliberate. A provider missing from this table raises "not
 #: implemented in this build"; a provider present but unable to import its SDK
 #: reports ``unresolved`` against the specific reference, naming the pip
 #: package. The second is true and actionable, the first would be a lie -- the
 #: build *does* implement AWS, it just cannot reach it from this machine.
+#:
+#: ``snowflake`` is implemented in the same sense and answers differently on
+#: purpose: it can say whether a secret object exists and can never produce its
+#: value, because Snowflake does not return one to a client session. That is a
+#: property of the product, and it belongs in the table as a provider that
+#: reports ``unresolved`` honestly rather than outside it as a silent gap.
 _FACTORIES: dict[str, Callable[[], SecretProvider]] = {
     "env": EnvSecretProvider,
     "aws": AWSSecretsManagerProvider,
     "azure": AzureKeyVaultProvider,
     "gcp": GCPSecretManagerProvider,
     "databricks": DatabricksSecretsProvider,
+    "snowflake": SnowflakeSecretsProvider,
 }
 
-#: Designed for, deliberately not implemented. Empty now that the four managed
+#: Designed for, deliberately not implemented. Empty now that the managed
 #: stores are in ``_FACTORIES``; kept because the distinction it draws --
 #: "planned" against "unknown" -- is the reason a typo in a provider name and a
 #: provider nobody has written yet produce two different messages.

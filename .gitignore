@@ -11,6 +11,17 @@ __pycache__/
 .env.*
 !.env.example
 
+# The database mirror. Not tracked, and the reason is the same one that makes
+# the evidence tree tracked: `corpus/`, `projects/` and `evidence/` ARE the
+# record, and this file is a derived copy of them plus accounts and telemetry.
+# Committing it would put password verifiers and a usage trail in git.
+workbench.db
+workbench.db-journal
+# WAL mode writes two companions beside it. Same reasoning, same exclusion.
+workbench.db-wal
+workbench.db-shm
+*.sqlite3
+
 # NOTE: runs/, knowledge/ and reports/ are deliberately NOT ignored.
 # Proposal 0001 section 1.1: committing derived artefacts is what makes
 # corpus-wide conclusion diffs visible in git.

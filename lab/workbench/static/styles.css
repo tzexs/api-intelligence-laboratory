@@ -285,7 +285,8 @@ tr.group-row td {
 /* ── endpoint explorer ──────────────────────────────────────── */
 
 .search { padding: 0 12px 8px; flex: none; }
-input[type=search], input[type=text], input[type=date], input[type=number], select, textarea {
+input[type=search], input[type=text], input[type=password], input[type=date],
+input[type=number], select, textarea {
   width: 100%; background: var(--bg-input); border: 1px solid var(--line);
   border-radius: 4px; color: var(--fg); padding: 6px 8px;
   font-family: var(--mono); font-size: 12px;
@@ -375,7 +376,7 @@ textarea { resize: vertical; min-height: 70px; }
 .tab:hover { color: var(--fg-dim); }
 .tab.on { color: var(--fg); border-bottom-color: var(--fg); }
 .tab .badge { color: var(--fg-faint); font-family: var(--mono); font-size: 11px;
-              text-transform: none; letter-spacing: 0; }
+              text-transform: none; letter-spacing: 0; margin-left: 6px; }
 
 /* ── parameter grid ─────────────────────────────────────────── */
 
@@ -525,6 +526,303 @@ table.rows tr.sel td { background: var(--bg-sel); }
 
 .split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 @media (max-width: 1100px) { .split { grid-template-columns: 1fr; } }
+
+/* ── the home screen ────────────────────────────────────────── */
+
+/* Counts, and they are the least of what this screen is for — see `showHome`.
+   A tile is a button because every one of them is a way into the area that owns
+   the number; a tile that is not is `.flat` and says so by not lifting on
+   hover, rather than by looking identical and doing nothing. */
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+         gap: 8px; margin: 16px 0 6px; }
+.stat {
+  display: flex; flex-direction: column; gap: 2px; text-align: left;
+  background: var(--bg-raised); border: 1px solid var(--line); border-radius: 5px;
+  padding: 11px 13px; cursor: pointer; font: inherit; color: var(--fg);
+}
+.stat:hover { background: var(--bg-hover); border-color: var(--accent-line); }
+.stat.flat { cursor: default; }
+.stat.flat:hover { background: var(--bg-raised); border-color: var(--line); }
+.stat-n { font-size: 21px; font-weight: 600; letter-spacing: -.02em;
+          font-variant-numeric: tabular-nums; }
+.stat-l { font-size: 11px; color: var(--fg-dim); }
+.stat-s { font-size: 10px; color: var(--fg-faint); }
+
+/* Three numbers, never one. A tri-state summarised as a percentage would hide
+   the only distinction that changes what somebody does next. */
+.cred-line { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline;
+             padding: 9px 2px 2px; font-size: 12px; }
+.cred-line .field-note { margin: 0; flex-basis: 100%; }
+
+/* An attention row. The dot carries severity; the row does not, because a list
+   of rows each tinted end-to-end reads as an error screen, and most of what is
+   here is configuration somebody has not finished yet. */
+.index-row.attn { align-items: flex-start; }
+.index-row.attn .index-desc.plain { font-family: var(--sans); font-style: normal;
+                                    color: var(--fg-dim); }
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+       margin-right: 7px; vertical-align: middle; }
+.dot.blocked { background: var(--bad); }
+.dot.warn { background: var(--warn); }
+
+/* A description under a name inside a table cell, in prose type. `.index-desc`
+   is italic monospace for an id; a sentence is neither. */
+.index-desc.plain { font-family: var(--sans); font-style: normal; font-size: 11px;
+                    color: var(--fg-faint); }
+
+/* A count column. Right-aligned so the digits line up against each other rather
+   than against the words beside them. */
+table.rows th.n, table.rows td.n { text-align: right; }
+
+/* A credential this machine cannot present. Amber, not red: it is a state of
+   the machine, and the endpoint it blocks is still there. */
+.cred-missing { color: var(--warn); }
+
+/* ── one row design, four areas ─────────────────────────────── */
+
+/* The name column carries a name, a sentence and sometimes tags, so it is the
+   one column with a width: left to itself it took half the table and pushed the
+   data — which is what the table is for — off the right edge. */
+table.rows th.w-name, table.rows td.w-name { width: 210px; max-width: 210px; }
+table.rows th.w-menu, table.rows td.w-menu { width: 34px; text-align: right; }
+/* A column holding one button. Wide enough that its label stays on one line —
+   "Link\nGoogle" is a button that looks broken. */
+table.rows th.w-action, table.rows td.w-action { width: 130px; text-align: right;
+                                                 white-space: nowrap; }
+/* A date is one token. Wrapped over two lines it stops being scannable, which
+   is the only thing a date column is for. */
+table.rows td.w-date { white-space: nowrap; }
+/* A chip holds one name. Long ones are cut rather than wrapped — the full name
+   is in the tooltip, and a two-line chip breaks the row's rhythm. */
+table.rows .chip {
+  white-space: nowrap; max-width: 190px; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* A state, as a word and a dot. The dot is not decoration: it is what makes the
+   state readable to somebody who cannot tell amber from green. */
+.pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-family: var(--mono); font-size: 11px; padding: 1px 8px 1px 6px;
+  border-radius: 10px; border: 1px solid var(--line); background: var(--bg-raised);
+  white-space: nowrap;
+}
+.pill.ok { color: var(--ok); border-color: #2c4c3a; }
+.pill.warn { color: var(--warn); border-color: #57492a; }
+.pill.bad { color: var(--bad); border-color: #5e3336; }
+.pill.dim { color: var(--fg-faint); }
+.pill .dot { margin: 0; }
+
+/* Names as blocks, with the whole set on hover. A project with nine APIs cannot
+   show nine names and stay a table; it shows two and opens the rest when
+   somebody rests on the cell. */
+.chips { display: inline-flex; flex-wrap: wrap; gap: 4px; position: relative; }
+.chips .chip.more { color: var(--fg-faint); }
+.chip.warn { color: var(--warn); border-color: #57492a; }
+.chips-all {
+  display: none; position: absolute; top: calc(100% + 4px); left: 0; z-index: 30;
+  flex-wrap: wrap; gap: 4px; max-width: 340px; padding: 8px;
+  background: var(--bg-raised); border: 1px solid var(--accent-line);
+  border-radius: 5px; box-shadow: 0 6px 20px rgba(0, 0, 0, .5);
+}
+.chips:hover .chips-all { display: flex; }
+
+/* Everything you can do to a row, behind one control at the end of it. A row of
+   four buttons is four decisions offered before anybody has chosen the thing
+   they apply to. */
+.row-menu { position: relative; display: inline-block; }
+.row-dots { padding: 2px 7px; letter-spacing: .08em; line-height: 1; }
+.row-menu-panel {
+  position: absolute; right: 0; top: calc(100% + 3px); z-index: 40;
+  min-width: 190px; padding: 4px;
+  background: var(--bg-raised); border: 1px solid var(--accent-line);
+  border-radius: 5px; box-shadow: 0 8px 24px rgba(0, 0, 0, .55);
+  display: flex; flex-direction: column;
+}
+.row-menu-panel[hidden] { display: none; }
+.row-menu-item {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+  background: none; border: 0; color: var(--fg-dim); cursor: pointer;
+  font: inherit; font-size: 11px; text-align: left; padding: 6px 9px;
+  border-radius: 4px; white-space: nowrap;
+}
+.row-menu-item:hover { background: var(--bg-hover); color: var(--fg); }
+.row-menu-item.danger { color: var(--bad); }
+.row-menu-item.danger:hover { background: #2e1f22; }
+/* Disabled and *visible*, with the reason beside it: an action that vanishes
+   when you cannot use it leaves you wondering whether it exists. */
+.row-menu-item.off { color: var(--fg-faint); cursor: not-allowed; }
+.row-menu-item.off:hover { background: none; color: var(--fg-faint); }
+.row-menu-note { color: var(--fg-faint); font-size: 10px; }
+
+/* ── the explainer a form carries ───────────────────────────── */
+
+/* Closed by default and one click from open. An operator who knows what a
+   SOAPAction is should never have to scroll past a paragraph explaining it;
+   somebody meeting the word for the first time should not have to leave the
+   form to find out. */
+.learn { margin: 18px 0 4px; }
+.learn-toggle {
+  background: none; border: 1px solid var(--line); border-radius: 4px;
+  color: var(--fg-dim); cursor: pointer; font: inherit; font-size: 11px;
+  padding: 6px 11px;
+}
+.learn-toggle:hover { background: var(--bg-hover); color: var(--fg); }
+.learn-body {
+  margin-top: 10px; border: 1px solid var(--line); border-radius: 5px;
+  background: var(--bg-raised); padding: 4px;
+}
+.learn-body[hidden] { display: none; }
+.learn-topic { border-bottom: 1px solid var(--line-soft); }
+.learn-topic:last-child { border-bottom: none; }
+.learn-head {
+  width: 100%; text-align: left; background: none; border: 0; cursor: pointer;
+  color: var(--fg); font: inherit; font-size: 12px; font-weight: 600;
+  padding: 10px 12px;
+}
+.learn-head:hover { color: var(--fg); background: var(--bg-hover); }
+.learn-head::before { content: '▸ '; color: var(--fg-faint); }
+.learn-detail { padding: 0 12px 12px 24px; }
+.learn-detail[hidden] { display: none; }
+.learn-item { display: grid; grid-template-columns: 190px 1fr; gap: 10px;
+              padding: 6px 0; align-items: baseline; }
+.learn-term { font-family: var(--mono); font-size: 11px; color: var(--fg-dim); }
+.learn-text { font-family: var(--sans); font-size: 12px; color: var(--fg-faint);
+              line-height: 1.6; }
+@media (max-width: 900px) { .learn-item { grid-template-columns: 1fr; gap: 2px; } }
+
+/* ── the portal ─────────────────────────────────────────────── */
+
+/* What somebody meets before the platform. It takes the whole screen because
+   there is nothing behind it to look at yet — the nav column and the workspace
+   are what you get *after* this — and a login form floating inside the
+   application chrome reads like a panel you could ignore. */
+body.portal-open .pane-apis,
+body.portal-open .legend,
+body.portal-open .crumbs { display: none; }
+
+.portal {
+  min-height: 100%; display: flex; flex-direction: column; align-items: center;
+  padding: 5vh 24px 40px;
+}
+.portal-card {
+  width: 100%; max-width: 460px;
+  background: var(--bg-raised); border: 1px solid var(--line);
+  border-radius: 8px; padding: 30px 32px 32px;
+}
+.portal-brand { font-size: 10px; letter-spacing: .12em; color: var(--fg-faint);
+                margin-bottom: 20px; }
+.portal-brand strong { color: var(--fg-dim); font-weight: 600; }
+.portal-card h1 { font-size: 19px; margin-bottom: 20px; }
+.portal-card h3 { margin-top: 22px; }
+.portal-card .field-note { max-width: none; }
+
+/* The other intention, top right of the card, where somebody who came to the
+   wrong one looks first. Not a pair of tabs: tabs say "two views of one thing",
+   and signing in and signing up are not that. */
+.portal-switch {
+  width: 100%; max-width: 460px; text-align: right; margin-bottom: 14px;
+  color: var(--fg-faint); font-size: 12px;
+}
+
+/* Providers first. For most people the fastest true answer to "who are you" is
+   an account they are already signed in to somewhere else; the password below
+   is the fallback and reads as one. */
+.providers { display: flex; flex-direction: column; gap: 9px; }
+.provider-btn {
+  display: flex; align-items: center; gap: 11px; width: 100%;
+  background: var(--bg-hover); border: 1px solid var(--line-soft);
+  border-radius: 6px; padding: 11px 14px; cursor: pointer;
+  color: var(--fg); font: inherit; font-size: 12px;
+}
+.provider-btn:hover { background: var(--bg-sel); border-color: var(--accent-line); }
+.provider-btn:focus-visible { outline: 1px solid var(--fg); outline-offset: 1px; }
+.provider-mark { display: inline-flex; width: 17px; height: 17px; flex: none; }
+.provider-mark svg { width: 100%; height: 100%; }
+.provider-label { flex: 1; text-align: left; }
+/* Not configured on this machine: shown, dimmed, and labelled — a hidden button
+   reads as a missing feature rather than as an unconfigured one. */
+.provider-btn.off { opacity: .5; }
+.provider-btn.off:hover { background: var(--bg-hover); border-color: var(--line-soft); }
+.provider-note { font-size: 10px; color: var(--fg-faint); letter-spacing: .04em; }
+
+.portal-card .or-rule { margin: 20px 0; }
+
+.portal-fields { display: flex; flex-direction: column; gap: 6px; }
+.portal-fields label { font-size: 12px; color: var(--fg-dim); margin-top: 8px; }
+.portal-fields label:first-child { margin-top: 0; }
+.portal-forgot { align-self: flex-start; margin-top: 8px; font-size: 11px; }
+.portal-submit { margin-top: 20px; padding: 11px 12px; }
+
+.portal-local { margin-top: 22px; padding-top: 14px;
+                border-top: 1px solid var(--line-soft); }
+.wide-action { width: 100%; }
+
+/* A door this machine has not been given the keys for. Shown, not hidden: a
+   missing button reads as a missing feature, and it took a screenshot from
+   somebody else's product to discover that. */
+button.btn.off { opacity: .45; }
+button.btn.off:hover { background: none; color: var(--fg-faint);
+                       border-color: transparent; }
+
+/* A button that reads as a link: an action inside a sentence. */
+.link-button {
+  background: none; border: 0; padding: 0; color: var(--fg-dim); cursor: pointer;
+  font: inherit; text-decoration: underline; text-underline-offset: 2px;
+}
+.link-button:hover { color: var(--fg); }
+.link-button.strong { color: var(--fg); font-weight: 600; }
+
+/* ── the profile menu ───────────────────────────────────────── */
+
+/* Top right, where an account belongs. It left the nav column because that
+   column moves you between areas, and a role badge sitting among six
+   destinations reads like a seventh. */
+.identity-slot { flex: none; margin-left: 12px; }
+.identity-wrap { position: relative; }
+.identity-button {
+  width: 28px; height: 28px; border-radius: 50%;
+  background: var(--bg-hover); border: 1px solid var(--line-soft);
+  color: var(--fg-dim); font: inherit; font-size: 10px; font-weight: 600;
+  letter-spacing: .02em; cursor: pointer; display: grid; place-items: center;
+}
+.identity-button:hover { background: var(--bg-sel); color: var(--fg);
+                         border-color: var(--accent-line); }
+.identity-panel {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 60;
+  width: 268px; padding: 4px;
+  background: var(--bg-raised); border: 1px solid var(--accent-line);
+  border-radius: 6px; box-shadow: 0 10px 30px rgba(0, 0, 0, .6);
+}
+.identity-panel[hidden] { display: none; }
+.identity-who { padding: 11px 11px 9px; border-bottom: 1px solid var(--line-soft); }
+.identity-name { font-weight: 600; font-size: 13px; }
+.identity-who .pill { margin-top: 7px; }
+.identity-section { padding: 9px 11px; border-bottom: 1px solid var(--line-soft); }
+.identity-section:last-child { border-bottom: none; padding: 4px; }
+.identity-label { font-size: 10px; text-transform: uppercase; letter-spacing: .1em;
+                  color: var(--fg-faint); margin-bottom: 7px; }
+
+/* Two states, side by side, with the current one lit. A dropdown would hide
+   which one you are in behind a click. */
+.role-switch { display: flex; gap: 0; border: 1px solid var(--line);
+               border-radius: 5px; overflow: hidden; }
+.role-option {
+  flex: 1; background: none; border: 0; border-right: 1px solid var(--line);
+  color: var(--fg-faint); cursor: pointer; font: inherit; font-size: 11px;
+  padding: 6px 0;
+}
+.role-option:last-child { border-right: 0; }
+.role-option:hover { background: var(--bg-hover); color: var(--fg); }
+.role-option.on { background: var(--bg-sel); color: var(--fg); font-weight: 600; }
+
+.identity-item {
+  display: block; width: 100%; text-align: left; background: none; border: 0;
+  color: var(--fg-dim); cursor: pointer; font: inherit; font-size: 11px;
+  padding: 7px 9px; border-radius: 4px;
+}
+.identity-item:hover { background: var(--bg-hover); color: var(--fg); }
+.identity-item.danger { color: var(--bad); }
+.identity-item.danger:hover { background: #2e1f22; }
 
 /* ── execution-state ladder ─────────────────────────────────── */
 

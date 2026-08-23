@@ -19,6 +19,13 @@
 'use strict';
 
 const S = {
+  // Who is using this workbench, from `/api/auth/me`. With no accounts declared
+  // `required` is false and `is_admin` is true: one local operator on their own
+  // machine, which is what this instrument was before accounts existed.
+  me: { required: false, user: null, is_admin: true },
+  // Which library is on screen: mine, the Store, or the review queue.
+  libraryTab: 'mine',
+  library: null,
   // What the left column is showing: the list of projects, one project's APIs,
   // or the whole corpus (reachable from Add API, and the pre-project behaviour).
   view: 'projects',
@@ -119,6 +126,111 @@ const indexList = (rows) => el('div', { class: 'index' },
 
 const indexEmpty = (text) => el('p', { class: 'muted' }, text);
 
+/* ── the pieces every table is built from ──────────────────────
+ *
+ * Four areas list things a person acts on — projects, APIs, profiles,
+ * destinations — and until now each one invented its own row: a button here, a
+ * link there, `delete` as bare text at the end of a line. Four dialects of the
+ * same sentence. These are the words all four use now, so a row learned in one
+ * area reads in the next.
+ */
+
+//: The menu currently open, if any. One at a time: two open menus over a table
+//: is two sets of actions with no way to tell which row either belongs to.
+let openMenu = null;
+
+function closeRowMenu() {
+  if (openMenu) { openMenu.hidden = true; openMenu = null; }
+}
+document.addEventListener('click', closeRowMenu);
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeRowMenu(); });
+
+/** The ⋯ at the end of a row: everything you can do to that row, in one place.
+ *
+ *  Actions live behind it rather than along the row because a table is read to
+ *  *find* something, and a line of four buttons per row is four decisions
+ *  offered before anybody has chosen the thing they apply to. `danger` marks the
+ *  ones that remove something; `disabled` keeps an action visible with the
+ *  reason it cannot be used, which is more useful than an item that is not
+ *  there at all.
+ */
+function rowMenu(items, { vertical = false } = {}) {
+  const panel = el('div', { class: 'row-menu-panel', hidden: true },
+    ...items.filter(Boolean).map((item) => el('button', {
+      class: 'row-menu-item' + (item.danger ? ' danger' : '')
+        + (item.disabled ? ' off' : ''),
+      title: item.title || null,
+      onclick: (ev) => {
+        ev.stopPropagation();
+        if (item.disabled) return;
+        closeRowMenu();
+        item.onclick();
+      },
+    }, item.label,
+      item.note ? el('span', { class: 'row-menu-note' }, item.note) : null)));
+
+  const dots = el('button', {
+    class: 'btn ghost row-dots', title: 'More',
+    onclick: (ev) => {
+      ev.stopPropagation();
+      const wasOpen = !panel.hidden;
+      closeRowMenu();
+      if (!wasOpen) { panel.hidden = false; openMenu = panel; }
+    },
+  }, vertical ? '⋮' : '···');
+
+  return el('div', { class: 'row-menu' }, dots, panel);
+}
+
+/** A state, with its colour carrying the meaning rather than decorating it.
+ *
+ *  `ok` runs, `bad` is stopped on purpose, `warn` is unfinished. Three tones for
+ *  three different next actions — and the dot is there so the state survives
+ *  being read by somebody who cannot tell the three colours apart. */
+const STATE_HELP = {
+  active: 'Has an API, something saved to run, and somewhere to put the result.',
+  paused: 'Locked. Nothing may be sent on this project’s behalf — not a request, '
+    + 'not a plan, and not a schedule when schedules exist.',
+  missing_apis: 'No API is set, so there is nothing to call.',
+  missing_source: 'No saved request, so there is nothing to run yet.',
+  missing_destination: 'No destination, so a result has nowhere to land.',
+  missing_source_and_destination: 'Nothing saved to run, and nowhere to put a '
+    + 'result. The APIs are there.',
+};
+
+const statusPill = (state) => el('span', {
+  class: `pill ${state.tone}`, title: STATE_HELP[state.id] || null,
+},
+  el('span', { class: `dot ${state.tone}` }, ''), state.label);
+
+/** Names as blocks, with the whole set on hover.
+ *
+ *  A project with nine APIs cannot show nine names in a column and stay a table.
+ *  It shows the first two and says how many more; resting on the cell opens the
+ *  full list. `-` for none, because an empty cell reads as a rendering fault
+ *  and "none yet" is a sentence where the rest of the row is data. */
+function chipList(items, { limit = 2 } = {}) {
+  if (!items.length) return el('span', { class: 'dim' }, '-');
+  const chip = (item) => el('span', {
+    class: 'chip' + (item.tone ? ` ${item.tone}` : ''),
+    title: item.title || null,
+  }, item.label);
+  const rest = items.length - limit;
+  return el('span', { class: 'chips' },
+    ...items.slice(0, limit).map(chip),
+    rest > 0 ? el('span', { class: 'chip more' }, `+${rest}`) : null,
+    rest > 0
+      ? el('span', { class: 'chips-all' }, ...items.map(chip))
+      : null);
+}
+
+/** A number that is zero, shown as `-`.
+ *
+ *  Zero endpoints and zero runs are true, and a column of noughts is still a
+ *  column somebody has to read past to find the rows that have something in
+ *  them. `-` is the same fact, quieter. */
+const count = (n) => (n ? String(n) : el('span', { class: 'dim' }, '-'));
+
 /** An area's heading, with its create action on the right of the same line.
  *
  *  The action belongs beside the thing it creates into, not in the nav column:
@@ -158,6 +270,208 @@ const connectionSummary = (d) => {
  *  so a list left over from the previous area cannot sit under the wrong one. */
 const clearNav = () => $('#api-list').replaceChildren();
 
+/* ── what any of this means ────────────────────────────────────
+ *
+ * Connecting to an API is a small pile of vocabulary — protocol, auth mode,
+ * pagination style, media type — and every one of those words decides something
+ * about the request that gets sent. Somebody meeting them at the moment they
+ * have to fill in a form is being asked to choose between things they have not
+ * been told apart.
+ *
+ * So the explanations live *in* the create flows rather than in a manual: each
+ * form carries the concepts it asks about, closed by default, one click from
+ * open. Two rules keep them honest:
+ *
+ *   1. every entry says what the laboratory *does* with the answer, not just
+ *      what the word means. "SOAP is XML over POST" is trivia; "we will send an
+ *      envelope and a SOAPAction header, and the credential travels inside the
+ *      body" is what changes what you type;
+ *   2. where the answer is genuinely unknown, it says so. Pagination declared by
+ *      a parameter name is a guess, and the form that collects it says as much.
+ */
+
+const LEARN = {
+  protocol: {
+    title: 'Protocol — how the request is shaped',
+    body: [
+      ['rest_get', 'Everything travels in the URL: path and query parameters. '
+        + 'Nothing has a body. This is most public APIs, and it is the only '
+        + 'shape that is safe to retry blindly, because a GET is not supposed '
+        + 'to change anything.'],
+      ['rest_json', 'A POST, PUT or PATCH with a JSON body. The parameters you '
+        + 'fill in become fields in that document rather than query string '
+        + 'entries. The laboratory will not send one unless the API declares '
+        + 'the method as permitted — write methods are refused by default.'],
+      ['soap', 'An XML envelope posted to one URL, with the operation named in '
+        + 'a SOAPAction header rather than in the path. Yardi and RealPage are '
+        + 'both this. Two consequences: the credential usually travels *inside* '
+        + 'the envelope rather than in a header, and the response is XML, so '
+        + 'the record you want is somewhere in a nested document.'],
+    ],
+  },
+  authentication: {
+    title: 'Authentication — what the provider demands',
+    body: [
+      ['none', 'The API answers without a credential. Not the same as "we have '
+        + 'no key": if the provider requires one and you say none, every request '
+        + 'comes back 401 and the laboratory will report it as a provider '
+        + 'refusal rather than as your configuration.'],
+      ['api_key_header', 'A key in a named header — X-API-Key, Ocp-Apim-'
+        + 'Subscription-Key. You name the header; the value comes from a '
+        + 'reference at request time.'],
+      ['api_key_query', 'A key as a query parameter. Worth knowing: it ends up '
+        + 'in URLs, so the laboratory redacts it before writing evidence, and '
+        + 'you should assume the provider logs it.'],
+      ['bearer', 'Authorization: Bearer <token>. The scheme word varies — OCPI '
+        + 'sends Token, some providers want ApiKey — which is why it is a field '
+        + 'rather than a constant.'],
+      ['basic', 'A user and a password, base64 in the Authorization header. '
+        + 'Some providers make the "user" a compound of several fields; that is '
+        + 'the basic_composite profile type.'],
+      ['oauth2 / client credentials', 'You exchange an id and a secret for a '
+        + 'short-lived token, then send the token. Two calls where the others '
+        + 'need one, and the token expires — which is why it is a profile type '
+        + 'and not something you paste in.'],
+    ],
+  },
+  credentials: {
+    title: 'Credentials — references, never values',
+    body: [
+      ['What you type here', 'A reference: env:OCM_API_KEY, aws:prod/lab/ocm'
+        + '#api_key, azure:<vault-url>#name. It is committed, shown and logged '
+        + 'safely, because it is not the secret.'],
+      ['Where the value lives', 'In your shell, or in AWS, Azure, GCP, '
+        + 'Databricks or Snowflake. The laboratory reads it once, at the moment '
+        + 'a request is built, behind the redactor, and never writes it down.'],
+      ['absent vs unresolved', '"The store answered and there is nothing there" '
+        + 'sends you to create a secret. "We could not ask" sends you to fix a '
+        + 'credential, a network or a missing SDK. The workbench never merges '
+        + 'the two — populating a vault entry that already existed is the '
+        + 'mistake that distinction prevents.'],
+    ],
+  },
+  pagination: {
+    title: 'Pagination — how a list is broken up',
+    body: [
+      ['page_number / offset', 'You ask for page 3, or for records starting at '
+        + '200. Simple, and quietly unreliable while the underlying data '
+        + 'changes: a record inserted between two calls shifts everything.'],
+      ['cursor / continuation token', 'The provider hands back an opaque marker '
+        + 'to send next time. Stable across changes, and the only thing you can '
+        + 'do with the marker is send it back.'],
+      ['link header', 'The next URL is in a Link header rather than in the body. '
+        + 'GitHub does this while also accepting a page parameter, which is '
+        + 'exactly why a parameter name is not evidence of a mechanism.'],
+      ['unknown', 'The default, and an honest one. A style guessed from a '
+        + 'parameter name is a candidate the pagination experiment is meant to '
+        + 'try to falsify — not a fact about the API.'],
+    ],
+  },
+  response: {
+    title: 'Response — what comes back, and where the records are',
+    body: [
+      ['json / xml / csv', 'One operation often serves several. Elexon serves '
+        + 'all three from the same path, so the Accept header is an '
+        + 'experimental variable here rather than a constant.'],
+      ['Where the records are', 'A 2xx with a body is not "data": the records '
+        + 'may be under results, items, data, or nested three levels down. The '
+        + 'laboratory records candidates and asks you to confirm which one is '
+        + 'the dataset — it does not guess, because guessing is how a pipeline '
+        + 'silently loads the wrong rows.'],
+      ['Empty is a finding', '"Answered 2xx with no records" and "nobody looked '
+        + 'at the payload" are different states, and the surface funnel keeps '
+        + 'them apart.'],
+    ],
+  },
+  hosts: {
+    title: 'Allowed hosts — the thing that fails closed',
+    body: [
+      ['What it does', 'Every request is checked against this list before it '
+        + 'leaves. A base URL typo, a redirect to somewhere else, an endpoint '
+        + 'with its own server — all of them are refused unless the host is '
+        + 'here.'],
+      ['Why you approve it explicitly', 'It is the one setting whose absence '
+        + 'has no safe default. The form asks you to confirm the list rather '
+        + 'than deriving it from the base URL, because deriving it would make '
+        + 'the check agree with the typo.'],
+    ],
+  },
+  budget: {
+    title: 'Request budget — how much this may cost',
+    body: [
+      ['max requests', 'The run aborts at this many. It does not throttle and '
+        + 'then continue: a run that quietly spent 900 requests instead of 20 '
+        + 'is how a rate limit becomes a bill.'],
+      ['minimum interval', 'Seconds between requests. Politeness, and the '
+        + 'cheapest way to avoid being the reason a partner turns the key off.'],
+    ],
+  },
+  destination: {
+    title: 'Destinations — where the result lands',
+    body: [
+      ['Configuration, not credentials', 'Account, warehouse, database, schema, '
+        + 'role. The password comes from an authentication profile, by '
+        + 'reference — there is no field for one here.'],
+      ['append vs replace', 'Replace truncates first, so re-running leaves the '
+        + 'table holding exactly what this load put there. There is no '
+        + 'incremental mode, because incremental needs a record identity the '
+        + 'laboratory has measured it cannot yet establish.'],
+    ],
+  },
+  project: {
+    title: 'Projects — what they are and what they are not',
+    body: [
+      ['A project references APIs', 'Nothing about an API is copied into it, so '
+        + 'the same API can sit in as many projects as you like without them '
+        + 'being able to disagree about what it is.'],
+      ['A saved request is your layer', 'It stores what *you* chose — '
+        + 'parameters, headers, the window — on top of the endpoint definition. '
+        + 'Correct a default in the corpus and every saved request that relied '
+        + 'on it is corrected too.'],
+      ['Paused is a lock', 'Not a label. Nothing may be sent on a paused '
+        + 'project’s behalf, including by a schedule.'],
+    ],
+  },
+};
+
+/** The explainer a form carries: closed, one click from open, never in the way.
+ *
+ *  An accordion rather than a link to documentation, because the question is
+ *  asked *while filling in the field* and a new tab is where that question goes
+ *  to die. */
+function learnPanel(ids, { title = 'What do these mean?' } = {}) {
+  const topics = ids.map((id) => [id, LEARN[id]]).filter(([, t]) => t);
+  if (!topics.length) return null;
+  S.learnOpen = S.learnOpen || {};
+
+  const body = el('div', { class: 'learn-body', hidden: !S.learnPanelOpen });
+  for (const [id, topic] of topics) {
+    const detail = el('div', { class: 'learn-detail', hidden: !S.learnOpen[id] },
+      ...topic.body.map(([term, text]) => el('div', { class: 'learn-item' },
+        el('span', { class: 'learn-term' }, term),
+        el('span', { class: 'learn-text' }, text))));
+    body.append(el('div', { class: 'learn-topic' },
+      el('button', {
+        class: 'learn-head',
+        onclick: () => {
+          S.learnOpen[id] = !S.learnOpen[id];
+          detail.hidden = !S.learnOpen[id];
+        },
+      }, topic.title),
+      detail));
+  }
+
+  return el('div', { class: 'learn' },
+    el('button', {
+      class: 'learn-toggle',
+      onclick: () => {
+        S.learnPanelOpen = body.hidden;
+        body.hidden = !S.learnPanelOpen;
+      },
+    }, `? ${title}`),
+    body);
+}
+
 /* ── transport ─────────────────────────────────────────────── */
 
 async function api(path, options) {
@@ -176,7 +490,21 @@ async function api(path, options) {
   const text = await res.text();
   let data;
   try { data = text ? JSON.parse(text) : {}; } catch { data = { error: text }; }
-  if (!res.ok) throw new Error(data.error || data.detail || `HTTP ${res.status}`);
+  // A session that has expired, or a workbench that gained accounts while this
+  // page was open. Both look the same from here and have the same answer: show
+  // the door rather than a screen full of failed panels.
+  if (res.status === 401 && !path.startsWith('/api/auth/')) {
+    S.me = { ...S.me, required: true, user: null, is_admin: false };
+    renderPortal(data.error || 'Sign in to use this workbench.');
+  }
+  if (!res.ok) {
+    const failure = new Error(data.error || data.detail || `HTTP ${res.status}`);
+    // Tagged so a caller's own error banner does not paint over the portal we
+    // just rendered. "Cannot reach the backend" is a lie about a 401, and it is
+    // the lie that sends somebody to check whether the server is running.
+    failure.unauthorized = res.status === 401;
+    throw failure;
+  }
   return data;
 }
 
@@ -298,9 +626,115 @@ const MEMBER_STATE = {
 // the interface, which made every API in the corpus invisible until somebody
 // added it to a project.
 const WORKSPACE_VIEWS = new Set(
-  ['projects', 'library', 'workspace-profiles', 'workspace-destinations',
-    'workspace-secrets'],
+  ['home', 'projects', 'library', 'workspace-profiles', 'workspace-destinations',
+    'workspace-secrets', 'workspace-access', 'account'],
 );
+
+/* ── the profile menu ──────────────────────────────────────────
+ *
+ * Everything about *you* is here and nowhere else: your details, the role you
+ * are working as, and the way out. It left the nav column deliberately — that
+ * column moves you between areas, and an account is not an area. A role badge
+ * sitting among six destinations reads like a seventh.
+ */
+
+const initials = (name) => (name || '?')
+  .split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
+
+/** The role this session is working as. One place, so nothing can disagree. */
+const workingRole = () => (S.me.is_admin ? 'admin' : 'user');
+
+/** Switch role, and be honest about which kind of switch it was.
+ *
+ *  Signed in: it writes the role onto the account, so a reload keeps it.
+ *  No accounts: there is nothing to write to, so it changes only what this page
+ *  shows — enough to walk through the admin screens and see what is missing,
+ *  which is exactly what it is for. The interface says which of the two
+ *  happened rather than letting somebody assume it was stored. */
+async function setRole(role) {
+  if (role === workingRole()) return;
+  if (S.me.user) {
+    try {
+      await post('/api/auth/role', { role });
+      S.me = await api('/api/auth/me');
+      toast(`You are working as ${role} now.`);
+    } catch (e) {
+      toast(e.message, { sticky: true });
+      return;
+    }
+  } else {
+    S.me = { ...S.me, is_admin: role === 'admin' };
+    toast(`Previewing the interface as ${role}. Nothing is stored — this `
+      + 'workbench has no accounts yet.');
+  }
+  renderIdentity();
+  // The areas gate on the role, so whatever is on screen is drawn again.
+  if (S.view === 'library') await showApis();
+  else if (S.view === 'workspace-access') await showAccess();
+  else navHead();
+}
+
+function renderIdentity() {
+  const slot = $('#identity');
+  if (!slot) return;
+
+  const user = S.me.user;
+  const label = user ? user.name : 'Local operator';
+  const panel = el('div', { class: 'identity-panel', hidden: true },
+    el('div', { class: 'identity-who' },
+      el('div', { class: 'identity-name' }, label),
+      user
+        ? el('div', { class: 'field-note' }, user.email || user.id)
+        : el('div', { class: 'field-note' }, 'no accounts declared · every privilege'),
+      el('span', { class: `pill ${S.me.is_admin ? 'ok' : 'dim'}` }, workingRole())),
+
+    el('div', { class: 'identity-section' },
+      el('div', { class: 'identity-label' }, 'Working as'),
+      el('div', { class: 'role-switch' },
+        ...['user', 'admin'].map((role) => el('button', {
+          class: 'role-option' + (workingRole() === role ? ' on' : ''),
+          onclick: (ev) => { ev.stopPropagation(); setRole(role); },
+        }, role))),
+      el('div', { class: 'field-note' }, S.me.user
+        ? 'Stored on your account, so a reload keeps it. Only an admin may '
+          + 'credential an API into the Store.'
+        : 'Preview only, because there is no account to store it on. It changes '
+          + 'what this page shows and nothing else.')),
+
+    el('div', { class: 'identity-section' },
+      el('button', {
+        class: 'identity-item',
+        onclick: (ev) => { ev.stopPropagation(); closeRowMenu(); showAccount(); },
+      }, 'Account settings — password, Google, Outlook'),
+      // Accounts left the nav column: who may sign in is not one of the things
+      // the work is made of. It is here, with everything else about people.
+      (!S.me.required || S.me.is_admin)
+        ? el('button', {
+          class: 'identity-item',
+          onclick: (ev) => { ev.stopPropagation(); closeRowMenu(); showAccess(); },
+        }, 'Accounts — who may sign in')
+        : null,
+      // Always here, signed in or not. Working without an account is still a
+      // state somebody is *in* — the way out is back to the portal, where the
+      // other ways in are — and a menu that offers no exit leaves reloading the
+      // page as the only idea.
+      el('button', {
+        class: 'identity-item danger',
+        onclick: (ev) => { ev.stopPropagation(); closeRowMenu(); signOut(); },
+      }, user ? 'Sign out' : 'Leave local mode — back to sign in')));
+
+  const button = el('button', {
+    class: 'identity-button', title: `${label} · working as ${workingRole()}`,
+    onclick: (ev) => {
+      ev.stopPropagation();
+      const wasOpen = !panel.hidden;
+      closeRowMenu();
+      if (!wasOpen) { panel.hidden = false; openMenu = panel; }
+    },
+  }, user ? initials(user.name) : '◉');
+
+  slot.replaceChildren(el('div', { class: 'identity-wrap' }, button, panel));
+}
 
 function navHead() {
   const head = $('#nav-head');
@@ -309,8 +743,15 @@ function navHead() {
     // (see `wsHead`), beside the thing it creates into: a button that *makes*
     // something, sitting among five that *go* somewhere, reads as a sixth
     // destination.
-    head.replaceChildren(
+    // `replaceChildren(null)` inserts the literal string "null" — the same trap
+    // `append` exists to avoid. Filtered here because one of these entries is
+    // conditional on the role.
+    head.replaceChildren(...[
       el('h2', {}, 'Workspace'),
+      el('button', {
+        class: 'btn ghost wide' + (S.view === 'home' ? ' on' : ''),
+        onclick: () => showHome(),
+      }, 'Home'),
       el('button', {
         class: 'btn ghost wide' + (S.view === 'projects' ? ' on' : ''),
         onclick: () => backToProjects(),
@@ -318,7 +759,7 @@ function navHead() {
       el('button', {
         class: 'btn ghost wide' + (S.view === 'library' ? ' on' : ''),
         onclick: () => showApis(),
-      }, 'APIs'),
+      }, 'API Library'),
       el('button', {
         class: 'btn ghost wide' + (S.view === 'workspace-profiles' ? ' on' : ''),
         onclick: () => showWorkspaceProfiles(),
@@ -330,12 +771,792 @@ function navHead() {
       el('button', {
         class: 'btn ghost wide' + (S.view === 'workspace-secrets' ? ' on' : ''),
         onclick: () => showSecrets(),
-      }, 'Secrets'));
+      }, 'Secrets'),
+      // Accounts are deliberately not an area. This column is the workspace —
+      // the things the work is made of — and who may sign in is not one of
+      // them. It lives behind the profile menu, with everything else about
+      // people, and the portal is where somebody meets it first.
+    ].filter(Boolean));
+    renderIdentity();
     return;
   }
+  renderIdentity();
   head.replaceChildren(
     el('button', { class: 'crumb-back', onclick: () => backToProjects() }, '← Projects'),
     el('h2', {}, S.project ? S.project.name : S.projectId));
+}
+
+/** Everything an area screen has to forget before it draws.
+ *
+ *  Six screens were each clearing the same seven fields, which is six places
+ *  for one of them to be missed — and a stale `S.apiId` under a new area is how
+ *  a screen ends up rendering one thing and linking to another. */
+function leaveForArea(view, hash) {
+  S.view = view;
+  S.projectId = null; S.project = null;
+  S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
+  S.savedRequestId = null; S.savedRequestName = null;
+  $('#endpoint-pane').hidden = true;
+  $('#welcome').hidden = true;
+  location.hash = hash;
+  navHead();
+  clearNav();
+  crumbs();
+}
+
+/** The workspace in one screen: what exists, what is wrong, what happened.
+ *
+ *  The landing screen, and the counts are the least of it. What makes a home
+ *  worth the pane is the middle section: a credential this machine cannot
+ *  reach, a destination half configured, a project pointing at an API that is
+ *  no longer in the corpus. Every one of those is invisible from an area list
+ *  until you open the exact row it lives on, and every one of them is a run
+ *  that fails later rather than a mistake caught now.
+ *
+ *  Nothing here is a new fact — `/api/home` is assembled from the same calls
+ *  the areas use — so a state repaired anywhere disappears from here without
+ *  this screen being told, and it can never develop its own opinion about the
+ *  workspace.
+ */
+async function showHome() {
+  leaveForArea('home', '#/home');
+
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    wsHead('Home', 'the workspace, and what it needs from you'),
+    el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Reading…')));
+
+  let data;
+  try {
+    data = await api('/api/home');
+  } catch (e) {
+    // A 401 has already rendered the portal. Reporting it as an unreachable
+    // backend as well would send somebody to restart a server that is fine.
+    if (e.unauthorized) return;
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'banner blocked' },
+        el('b', {}, 'Cannot reach the workbench backend'), e.message)));
+    return;
+  }
+
+  const c = data.counts;
+  const tile = (n, label, sub, go) => el('button', {
+    class: 'stat' + (go ? '' : ' flat'), onclick: go || null,
+  },
+    el('span', { class: 'stat-n' }, String(n)),
+    el('span', { class: 'stat-l' }, label),
+    sub ? el('span', { class: 'stat-s' }, sub) : null);
+
+  // Where an attention item sends you. The area that owns the fact, opened at
+  // it where opening at it is possible — a destination is a row on a list, a
+  // project is a screen of its own.
+  const GO = {
+    projects: (it) => (it.project_id ? openProject(it.project_id) : backToProjects()),
+    apis: (it) => (it.api_id ? selectApi(it.api_id) : showApis()),
+    destinations: () => showWorkspaceDestinations(),
+    profiles: () => showWorkspaceProfiles(),
+    secrets: () => showSecrets(),
+  };
+
+  const blocked = data.attention.filter((a) => a.severity === 'blocked').length;
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    wsHead('Home', 'the workspace, and what it needs from you',
+      createAction('+ New project', () => showCreateProject())),
+
+    el('div', { class: 'stats' },
+      tile(c.projects, 'projects', null, () => backToProjects()),
+      tile(c.apis, 'APIs', `${c.endpoints} endpoints`, () => showApis()),
+      tile(c.runs, 'runs', `${c.saved_requests} saved requests`, null),
+      tile(c.destinations, 'destinations', null, () => showWorkspaceDestinations()),
+      tile(c.profiles, 'auth profiles', null, () => showWorkspaceProfiles()),
+      tile(c.secrets, 'credentials', `${c.declared_secrets} declared`,
+        () => showSecrets())),
+
+    // The credential line is a summary of a tri-state, so it is rendered as
+    // three numbers and never as one. "9 of 11 available" would hide the only
+    // distinction that changes what somebody does about the other two.
+    el('div', { class: 'cred-line' },
+      el('span', { class: 'dim' }, 'credentials  '),
+      el('span', { class: 'will-send' }, `✓ ${data.credentials.present} available`),
+      el('span', { class: 'cred-missing' }, `○ ${data.credentials.absent} absent`),
+      el('span', { class: 'unknown-val' },
+        `? ${data.credentials.unresolved} unresolved`),
+      el('span', { class: 'field-note' },
+        'absent means the store answered and there is nothing there; unresolved '
+        + 'means we could not ask.')),
+
+    el('h3', {}, `Needs attention (${data.attention.length})`),
+    // Above the list rather than below it: it says how to read the list, and a
+    // legend under 17 rows is a legend nobody reaches.
+    blocked
+      ? el('div', { class: 'banner blocked' },
+        el('b', {}, `${blocked} of these will stop a run`),
+        'They are listed first. The rest are configuration you can finish later.')
+      : null,
+    data.attention.length
+      ? el('div', { class: 'index' },
+        ...data.attention.map((it) => el('button', {
+          class: 'index-row attn ' + it.severity,
+          onclick: () => (GO[it.view] || (() => {}))(it),
+        },
+          el('div', { class: 'index-main' },
+            el('span', { class: 'index-name' },
+              el('span', { class: `dot ${it.severity}` }, ''), it.title),
+            el('span', { class: 'index-desc plain' }, it.detail)),
+          el('div', { class: 'index-meta' }, el('span', { class: 'dim' }, it.view)))))
+      : el('p', { class: 'muted' },
+        'Nothing. Every credential this workspace names resolves, every '
+        + 'destination is configured, and every reference points at something '
+        + 'that exists.'),
+
+    el('h3', {}, 'Recent runs'),
+    data.recent_runs.length
+      ? el('table', { class: 'rows' },
+        el('thead', {}, el('tr', {},
+          el('th', {}, 'started'), el('th', {}, 'api'), el('th', {}, 'asked by'),
+          el('th', {}, 'requests'), el('th', {}, 'run'))),
+        el('tbody', {}, data.recent_runs.map((r) => el('tr', {
+          class: 'clickable',
+          onclick: () => selectApi(r.api_id),
+        },
+          el('td', { class: 'mono' }, (r.started_at || '').replace('T', ' ').slice(0, 19)
+            || el('span', { class: 'unknown-val' }, 'unknown')),
+          el('td', { class: 'mono' }, r.api_id),
+          // A run recorded before origins existed carries no project. That is
+          // unknown, and it is rendered as unknown rather than as "nobody".
+          el('td', {}, r.project
+            ? el('span', {}, r.project,
+              r.saved_request
+                ? el('span', { class: 'dim' }, ` · ${r.saved_request}`) : null)
+            : el('span', { class: 'unknown-val' }, 'unknown')),
+          el('td', { class: 'mono' }, String(r.request_count),
+            r.dry_run ? el('span', { class: 'dim' }, ' dry') : null),
+          el('td', { class: 'mono dim' }, r.run_id.replace('run-', ''))))))
+      : el('p', { class: 'muted' },
+        'No runs yet. Open a project, pick an endpoint, and execute one.'),
+
+    el('h3', {}, 'What this instrument guarantees'),
+    el('ul', { class: 'welcome-rules' },
+      el('li', {}, el('strong', {}, 'Unknown is shown as unknown.'),
+        ' A gap in a specification is never rendered as none or false.'),
+      el('li', {}, el('strong', {}, 'Interpretation is labelled.'),
+        ' A value guessed from a parameter name and a value the provider stated '
+        + 'never look alike.'),
+      el('li', {}, el('strong', {}, 'Blocked is a result.'),
+        ' A missing credential does not make an endpoint disappear.'),
+      el('li', {}, el('strong', {}, 'Secrets stay where they live.'),
+        ' The workbench holds references and never values — not in a file, not '
+        + 'in a form, not in this page.'))));
+}
+
+/* ── who is using this ─────────────────────────────────────────
+ *
+ * Authentication is on exactly when an account exists. With none declared this
+ * is what it has always been: one local operator, every screen open. The
+ * interface says which of the two it is rather than leaving somebody to guess
+ * from the absence of a login form.
+ */
+
+/* The two provider marks, inline.
+ *
+ * Colour in this interface is semantic — basis, method, status and outcome own
+ * the palette — and these are the one exception. They are not the laboratory
+ * saying anything; they are somebody else's identity mark, and a "Sign in with
+ * Google" button without the G is a button people hesitate over.
+ *
+ * Inline SVG rather than a URL: the page must not fetch anything from a third
+ * party to draw itself, least of all the screen where somebody is about to
+ * type a password. Nothing here phones home. */
+const PROVIDER_MARK = {
+  google: '<svg viewBox="0 0 48 48" aria-hidden="true">'
+    + '<path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 '
+    + '30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 '
+    + '9.5z"/>'
+    + '<path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-'
+    + '.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>'
+    + '<path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-'
+    + '4.59l-7.98-6.19C.92 16.46 0 20.12 0 24s.92 7.54 2.56 10.78l7.97-6.19z"/>'
+    + '<path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 '
+    + '1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 '
+    + '14.62 48 24 48z"/></svg>',
+  microsoft: '<svg viewBox="0 0 23 23" aria-hidden="true">'
+    + '<path fill="#f25022" d="M1 1h10v10H1z"/>'
+    + '<path fill="#7fba00" d="M12 1h10v10H12z"/>'
+    + '<path fill="#00a4ef" d="M1 12h10v10H1z"/>'
+    + '<path fill="#ffb900" d="M12 12h10v10H12z"/></svg>',
+};
+
+/** Whether this browser has chosen to work without an account.
+ *
+ *  Only meaningful while no account exists. It lives in `sessionStorage` rather
+ *  than in a cookie or a file: it is a decision about *this sitting*, not a
+ *  configuration, and it should not quietly outlive the tab it was made in. */
+const LOCAL_MODE = 'lab_local_operator';
+const localMode = () => sessionStorage.getItem(LOCAL_MODE) === '1';
+
+/** The portal: what somebody meets before the platform.
+ *
+ *  Every way in is here and nowhere else — a password, Google, a one-time link,
+ *  and on a workbench with no accounts yet, the form that creates the first one.
+ *  It replaces the whole screen rather than sitting inside it, because there is
+ *  nothing behind it to look at: the nav column and the workspace are what you
+ *  get *after* this.
+ *
+ *  The setup case is the one worth designing carefully. A fresh install has no
+ *  account, so requiring a sign-in would leave nobody able to sign in; offering
+ *  only "continue" would mean nobody ever creates one. So it offers both, says
+ *  what each does, and the local-operator route is explicit rather than a
+ *  default that quietly leaves the door open.
+ */
+function showPortal(message = null) {
+  if (S.me.required || !localMode()) return renderPortal(message);
+  return renderPortal(message);
+}
+
+function renderPortal(message = null, tone = 'warn') {
+  S.view = 'portal';
+  $('#endpoint-pane').hidden = true;
+  $('#welcome').hidden = true;
+  $('#nav-head').replaceChildren();
+  clearNav();
+  $('#crumbs').replaceChildren();
+  $('#identity').replaceChildren();
+  document.body.classList.add('portal-open');
+  return renderSignInPortal(message, tone);
+}
+
+
+/** The portal: sign in, or sign up. Nothing else is on this screen.
+ *
+ *  Two tabs, because they are two intentions and a person arrives with exactly
+ *  one of them. Sign in asks for an address and a password and nothing more —
+ *  every earlier version of this screen also explained the account model, which
+ *  is the right content in the wrong place: somebody at a login form wants to
+ *  get in, and the explanation belongs where the decision is made.
+ *
+ *  Google and Outlook do both jobs with one button. The provider proves the
+ *  address; if no account has it, one is created, already confirmed — there is
+ *  nothing left for a confirmation email to establish.
+ */
+function renderSignInPortal(message = null, tone = 'warn') {
+  const mode = S.portalTab === 'signup' ? 'signup' : 'signin';
+
+  const email = el('input', {
+    type: 'text', id: 'li-user', placeholder: 'you@company.com',
+    value: S.portalEmail || '',
+  });
+  const password = el('input', { type: 'password', id: 'li-password' });
+  const confirmation = el('input', { type: 'password', id: 'li-confirm' });
+
+  const remember = () => { S.portalEmail = email.value.trim(); };
+
+  const signIn = async () => {
+    if (!email.value.trim()) { toast('Which account?'); return; }
+    remember();
+    try {
+      await post('/api/auth/login', {
+        user: email.value.trim(), password: password.value,
+      });
+    } catch (e) {
+      toast(e.message, { sticky: true });
+      return;
+    } finally {
+      // Out of the DOM the moment the request is made, whatever happened. This
+      // field is the only place in this page a password ever exists.
+      password.value = '';
+    }
+    S.me = await api('/api/auth/me');
+    await enterPlatform();
+  };
+
+  const signUp = async () => {
+    if (!email.value.trim()) { toast('An account needs an email address.'); return; }
+    if (password.value !== confirmation.value) {
+      toast('The two passwords do not match.');
+      return;
+    }
+    remember();
+    try {
+      const result = await post('/api/auth/signup', {
+        email: email.value.trim(),
+        password: password.value,
+        confirmation: confirmation.value,
+        // The browser knows which address this workbench was actually reached
+        // on; a link to 127.0.0.1 is useless in an inbox on another machine.
+        origin: location.origin,
+      });
+      S.portalTab = 'signin';
+      // No email on this machine? The link is shown, and shown as a link —
+      // "check your email" when nothing was sent is the worst possible answer,
+      // and a URL buried in a paragraph is barely better. On a local install
+      // this *is* the confirmation step.
+      S.portalConfirmUrl = result.confirm_url || null;
+      renderPortal(
+        result.sent
+          ? result.detail
+          : 'The account exists, but this machine cannot send email. Confirm it '
+            + 'with the link below, then sign in.',
+        result.sent ? 'info' : 'warn');
+    } catch (e) {
+      toast(e.message, { sticky: true });
+    } finally {
+      password.value = '';
+      confirmation.value = '';
+    }
+  };
+
+  const submit = () => (mode === 'signup' ? signUp() : signIn());
+  for (const field of [email, password, confirmation]) {
+    field.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') submit(); });
+  }
+
+  // A one-time link by email, for somebody who cannot remember their password.
+  const forgot = async () => {
+    if (!email.value.trim()) {
+      toast('Type the email address first.');
+      return;
+    }
+    try {
+      const result = await post('/api/auth/forgot', {
+        user: email.value.trim(), origin: location.origin,
+      });
+      toast(result.detail, { sticky: true });
+    } catch (e) {
+      toast(e.message, { sticky: true });
+    }
+  };
+
+  // Both buttons, always. Hiding the one this machine has not been configured
+  // for made the feature look missing rather than unconfigured — which is
+  // exactly what happened, and it took a screenshot to find out. A disabled
+  // button that says what to set is a worse-looking screen and a better one.
+  const provider = (id, label) => {
+    const ready = Boolean(S.me[id]);
+    return el('button', {
+      class: 'provider-btn' + (ready ? '' : ' off'),
+      title: ready
+        ? null
+        : `${label} sign-in is not configured on this workbench`,
+      // A full navigation rather than a fetch: the flow *is* a redirect, and
+      // an XHR cannot show somebody a consent screen.
+      onclick: () => {
+        if (!ready) {
+          toast(`${label} sign-in is not configured on this workbench. Set `
+            + `LAB_${id === 'google' ? 'GOOGLE' : 'MICROSOFT'}_CLIENT_ID and the `
+            + 'matching client secret in the shell that starts it, then restart.',
+          { sticky: true });
+          return;
+        }
+        location.href = `/api/auth/${id}/start`;
+      },
+    },
+      el('span', { class: 'provider-mark', html: PROVIDER_MARK[id] }),
+      el('span', { class: 'provider-label' },
+        `${mode === 'signup' ? 'Sign up' : 'Sign in'} with ${label}`),
+      ready ? null : el('span', { class: 'provider-note' }, 'not configured'));
+  };
+
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'portal' },
+    // The switch between the two intentions, top right, where somebody who came
+    // to the wrong one looks first. It replaced a pair of tabs: tabs say "these
+    // are two views of the same thing", and signing in and signing up are not.
+    el('div', { class: 'portal-switch' },
+      mode === 'signup' ? 'Already have an account? ' : 'Don’t have an account? ',
+      el('button', {
+        class: 'link-button strong',
+        onclick: () => {
+          S.portalTab = mode === 'signup' ? 'signin' : 'signup';
+          renderPortal();
+        },
+      }, mode === 'signup' ? 'Sign in' : 'Sign up now')),
+
+    el('div', { class: 'portal-card' },
+      el('div', { class: 'portal-brand' },
+        'API INTELLIGENCE ', el('strong', {}, 'WORKBENCH')),
+      el('h1', {}, mode === 'signup'
+        ? 'Create your account'
+        : 'Sign into the Workbench'),
+      message ? el('div', { class: `banner ${tone}` }, message) : null,
+      S.portalConfirmUrl && mode === 'signin'
+        ? el('p', { class: 'field-note' },
+          el('a', { href: S.portalConfirmUrl }, 'Confirm this address now'))
+        : null,
+
+      // Providers first, and that is the whole point of the layout: for most
+      // people the fastest true answer to "who are you" is an account they are
+      // already signed in to somewhere else. The password is the fallback, and
+      // it reads as one.
+      el('div', { class: 'providers' },
+        provider('google', 'Google'),
+        provider('microsoft', 'Microsoft')),
+
+      el('div', { class: 'or-rule' }, 'or'),
+
+      el('div', { class: 'portal-fields' },
+        el('label', { for: 'li-user' }, 'Email'),
+        email,
+        el('label', { for: 'li-password' }, 'Password'),
+        password,
+        ...(mode === 'signup' ? [
+          el('label', { for: 'li-confirm' }, 'Confirm password'),
+          confirmation,
+          el('div', { class: 'field-note dim' },
+            'At least 10 characters. Length is the only rule — there are no '
+            + 'symbol requirements here, because they push everybody towards '
+            + 'the same six passwords.'),
+        ] : [
+          el('button', {
+            class: 'link-button portal-forgot', onclick: forgot,
+            title: S.me.email
+              ? 'Sends a one-time link that signs you in'
+              : 'Email is not configured on this workbench',
+          }, 'Forgot your password?'),
+        ])),
+
+      el('button', { class: 'btn primary wide-action portal-submit', onclick: submit },
+        mode === 'signup' ? 'Create account' : 'Sign in'),
+
+      mode === 'signup'
+        ? el('p', { class: 'field-note dim' },
+          'We send a link to that address. Follow it and you can sign in.')
+        : null,
+
+      // Kept while the product is being built, and deliberately the quietest
+      // thing on the screen: it is a way past the door, not a way through it.
+      !S.me.required
+        ? el('p', { class: 'field-note dim portal-local' },
+          el('button', {
+            class: 'link-button',
+            onclick: async () => {
+              sessionStorage.setItem(LOCAL_MODE, '1');
+              await enterPlatform();
+            },
+          }, 'Continue as the local operator'),
+          ' — no account, every privilege. This workbench has none declared yet.')
+        : null)));
+
+  email.focus();
+}
+
+/** Out of the portal and into the platform. The one place that transition lives. */
+async function enterPlatform() {
+  document.body.classList.remove('portal-open');
+  await showHome();
+}
+
+/** Out of the platform and back to the portal. Both kinds of "in" end here.
+ *
+ *  Signed in with an account: the session is dropped server-side, so the cookie
+ *  left in the browser is worth nothing. Working as the local operator: there is
+ *  no session to drop, and what ends is this browser's decision to work without
+ *  one — the same door either way. */
+async function signOut() {
+  const local = !S.me.user;
+  try {
+    await post('/api/auth/logout', {});
+  } catch {
+    // A logout that cannot reach the server still has to let go of this side:
+    // leaving somebody inside a screen they asked to leave is the worse
+    // failure, and the token dies with the process anyway.
+  }
+  sessionStorage.removeItem(LOCAL_MODE);
+  S.me = await api('/api/auth/me');
+  renderPortal(local ? null : 'Signed out.', 'info');
+}
+
+/** Your own account: who you are, and which doors open it.
+ *
+ *  The linking screen. An account is one identity with several ways in — a
+ *  password you chose, a Google address, an Outlook address — and which of them
+ *  you use on a given morning should be whichever your browser is already
+ *  signed in to. Linking is done through the same OAuth flow as signing in,
+ *  because proving you hold the address is the same act either way.
+ */
+async function showAccount(message = null, tone = 'info') {
+  leaveForArea('account', '#/account');
+
+  let data;
+  try {
+    data = await api('/api/account');
+  } catch (e) {
+    if (e.unauthorized) return;
+    throw e;
+  }
+
+  const user = data.user;
+  const linked = new Map((data.identities || []).map((i) => [i.provider, i]));
+
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    wsHead('Your account', user ? user.email || user.id : 'no account — local operator'),
+    message ? el('div', { class: `banner ${tone}` }, message) : null,
+
+    user
+      ? el('table', { class: 'rows' },
+        el('tbody', {},
+          el('tr', {}, el('td', { class: 'w-name' }, 'name'), el('td', {}, user.name)),
+          el('tr', {}, el('td', { class: 'w-name' }, 'email'),
+            el('td', { class: 'mono' }, user.email || el('span', { class: 'dim' }, '-'))),
+          el('tr', {}, el('td', { class: 'w-name' }, 'role'),
+            el('td', {}, el('span', { class: `pill ${user.is_admin ? 'ok' : 'dim'}` },
+              user.role))),
+          el('tr', {}, el('td', { class: 'w-name' }, 'password'),
+            el('td', {}, data.database_account
+              ? (user.provider === 'local'
+                ? 'set — verified against a stored digest, never a stored password'
+                : el('span', { class: 'dim' },
+                  'none — this account signs in through a provider'))
+              : el('span', { class: 'mono' }, user.password_ref || '-')))))
+      : el('p', { class: 'muted' },
+        'You are working without an account. Sign out to reach the portal, where '
+        + 'you can create one or sign in with Google or Outlook.'),
+
+    el('h3', {}, 'Ways in'),
+    // Read-only, and deliberately. There is no "link your Google account"
+    // button because there is nothing for a person to decide: somebody who
+    // signs up with their work address and then arrives through that same work
+    // account is one person, and asking them to confirm it would be asking them
+    // to do the join by hand. The first time you use a provider whose address
+    // matches this account, it is attached, and this table says so afterwards.
+    el('p', { class: 'muted' },
+      'Sign in with any of these. A provider is attached the first time you use '
+      + 'it with an address this account already has — automatically, with '
+      + 'nothing to confirm — and from then on it opens this account whatever '
+      + 'address the account itself carries.'),
+    el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', { class: 'w-name' }, 'way in'), el('th', {}, 'address'),
+        el('th', {}, 'state'), el('th', {}, 'since'))),
+      el('tbody', {},
+        el('tr', {},
+          el('td', { class: 'w-name' }, el('div', { class: 'index-name' }, 'Password')),
+          el('td', { class: 'mono' }, user ? user.email || '-' : '-'),
+          el('td', {}, data.database_account && user && user.provider === 'local'
+            ? el('span', { class: 'pill ok' }, 'set')
+            : el('span', { class: 'pill dim' }, 'none')),
+          el('td', { class: 'mono dim' }, '-')),
+        ...(data.providers || []).map((p) => {
+          const identity = linked.get(p.id);
+          return el('tr', {},
+            el('td', { class: 'w-name' }, el('div', { class: 'index-name' }, p.label)),
+            el('td', { class: 'mono' }, identity
+              ? identity.email
+              : el('span', { class: 'dim' }, '-')),
+            el('td', {},
+              identity
+                ? el('span', { class: 'pill ok' }, 'attached')
+                : el('span', { class: `pill ${p.configured ? 'dim' : 'warn'}` },
+                  p.configured ? 'not used yet' : 'not configured here'),
+              // The one setup step people get wrong, and get wrong invisibly:
+              // the provider rejects a mismatched callback with a message about
+              // a URI nobody can see. So the URI is here, ready to paste.
+              p.configured
+                ? null
+                : el('div', { class: 'field-note dim' },
+                  'Set ', el('code', {}, p.client_id_env),
+                  ' and its client secret, and register this redirect URI:',
+                  el('div', { class: 'mono' }, p.redirect_uri))),
+            el('td', { class: 'mono dim' }, identity
+              ? day(identity.linked_at) : el('span', { class: 'dim' }, '-')));
+        }))),
+
+    el('p', { class: 'field-note dim' },
+      'One address opens exactly one account here, so a provider that is already '
+      + 'attached somewhere else is refused rather than moved — otherwise '
+      + '“sign in with Google” would be a question with two answers.')));
+}
+
+/** Accounts and roles: who may sign in, and who may credential an API. */
+async function showAccess() {
+  leaveForArea('workspace-access', '#/access');
+
+  const data = await api('/api/users');
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    wsHead('Accounts', 'who may sign in to this workbench · references, never passwords',
+      createAction('+ Add account', () => showUserForm())),
+    el('p', { class: 'field-note dim' },
+      'This is the platform login and nothing else. It is not related to '
+      + 'Authentication Profiles, which are the credentials a request presents to '
+      + 'a provider — an account never reaches an API, and a profile never signs '
+      + 'anybody in.'),
+    el('div', { class: data.enabled ? 'banner info' : 'banner warn' },
+      el('b', {}, data.enabled
+        ? 'Authentication is on'
+        : 'Authentication is off — this is a single-operator workbench'),
+      data.enabled
+        ? 'Every route needs a session. Deleting the last account turns it off '
+          + 'again, which is stated rather than prevented: locking somebody out '
+          + 'of a tool on their own laptop is the worse failure.'
+        : 'No account is declared, so there is one local operator with every '
+          + 'privilege — including credentialing APIs into the Store. Declare an '
+          + 'account and the door closes for everybody, including you.'),
+    el('p', { class: 'muted' },
+      'A password is a credential, so an account names where it lives and never '
+      + 'holds it: env:LAB_PASSWORD_ADA, or a vault reference. It is read at the '
+      + 'moment somebody signs in, compared, and dropped.'),
+    el('div', { class: 'banner info' },
+      el('b', {}, 'Declaring an account is one step; the password is the other'),
+      'The workbench reads the value at the reference — it cannot write it. '
+      + 'Export it in the shell that starts the process (it reads the '
+      + 'environment at request time, so a variable exported afterwards is not '
+      + 'visible until you restart), or put it in the vault the reference names. '
+      + 'The “can sign in” column below says which accounts are ready.'),
+    el('h3', {}, `Accounts (${data.users.length})`),
+    data.users.length
+      ? el('table', { class: 'rows' },
+        el('thead', {}, el('tr', {},
+          el('th', { class: 'w-name' }, 'account'), el('th', {}, 'role'),
+          el('th', {}, 'email'), el('th', {}, 'password reference'),
+          el('th', {}, 'can sign in'), el('th', {}, 'created'),
+          el('th', { class: 'w-menu' }, ''))),
+        el('tbody', {}, data.users.map((u) => el('tr', {},
+          el('td', { class: 'w-name' },
+            el('div', { class: 'index-name' }, u.name),
+            el('div', { class: 'index-desc plain' }, u.description || u.id),
+            S.me.user && S.me.user.id === u.id
+              ? el('div', { class: 'field-note' }, 'this is you') : null),
+          el('td', {}, el('span', { class: `pill ${u.is_admin ? 'ok' : 'dim'}` }, u.role)),
+          el('td', { class: 'mono dim' },
+            u.email || el('span', { class: 'dim' }, '-')),
+          el('td', { class: 'mono dim' }, u.password_ref),
+          // The answer to "I declared an account and cannot sign in". The
+          // account is almost never the problem; the environment is.
+          el('td', {}, credentialPill({ ...u.credential, ref: null }),
+            (u.credential || {}).status === 'absent'
+              ? el('div', { class: 'field-note' },
+                'export ',
+                el('code', {},
+                  `${(u.password_ref || '').replace(/^env:/, '')}='…'`),
+                ' in the shell that starts the workbench, then restart it.')
+              : null),
+          el('td', { class: 'mono dim', title: u.created_at }, day(u.created_at)),
+          el('td', { class: 'w-menu' }, rowMenu([
+            { label: 'Edit', onclick: () => showUserForm(u) },
+            {
+              label: 'Delete',
+              danger: true,
+              onclick: async () => {
+                if (!confirm(`Delete the account "${u.name}"?\n\n`
+                  + 'Any browser signed in as them is signed out immediately. The '
+                  + 'password itself, wherever it lives, is untouched.')) return;
+                const result = await api(`/api/users/${u.id}`, { method: 'DELETE' });
+                if (result.detail) toast(result.detail, { sticky: true });
+                S.me = await api('/api/auth/me');
+                await showAccess();
+              },
+            },
+          ]))))))
+      : el('p', { class: 'muted' }, 'None yet.'),
+    ...(data.errors || []).map((e) => el('div', { class: 'banner blocked' },
+      el('b', {}, 'An account file could not be read'), e,
+      el('div', { class: 'field-note' },
+        'A users directory whose only file is broken reads as no users, which '
+        + 'would turn authentication off. Repair it.')))));
+}
+
+function showUserForm(existing = null) {
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+
+  const name = el('input', {
+    type: 'text', id: 'us-name', value: existing ? existing.name : '',
+    placeholder: 'Ada',
+  });
+  const ref = el('input', {
+    type: 'text', id: 'us-ref', value: existing ? existing.password_ref : '',
+    placeholder: 'env:LAB_PASSWORD_ADA',
+  });
+  const role = el('select', { id: 'us-role' },
+    ...['user', 'admin'].map((r) => el('option', {
+      value: r, selected: existing && existing.role === r ? '' : null,
+    }, r === 'admin'
+      ? 'admin · may credential APIs into the Store'
+      : 'user · own library, may submit to the Store')));
+  const email = el('input', {
+    type: 'text', id: 'us-email',
+    value: existing && existing.email ? existing.email : '',
+    placeholder: 'ada@example.com',
+  });
+  const description = el('input', {
+    type: 'text', id: 'us-description',
+    value: existing && existing.description ? existing.description : '',
+  });
+
+  const submit = async () => {
+    if (!name.value.trim()) { toast('An account needs a name.'); return; }
+    if (!ref.value.trim()) { toast('An account needs a password reference.'); return; }
+    const body = {
+      name: name.value.trim(),
+      role: role.value,
+      password_ref: ref.value.trim(),
+      email: email.value.trim() || null,
+      description: description.value.trim() || null,
+    };
+    try {
+      if (existing) {
+        await api(`/api/users/${existing.id}`, {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      } else {
+        await post('/api/users', body);
+      }
+      S.me = await api('/api/auth/me');
+      await showAccess();
+      toast(existing ? `${body.name} updated.` : `${body.name} can sign in once the `
+        + `password exists at ${body.password_ref}.`);
+    } catch (e) {
+      toast(e.message, { sticky: true });
+    }
+  };
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, existing ? `Edit ${existing.id}` : 'Add an account'),
+      el('div', { class: 'ws-sub' }, 'a reference to a password, never a password')),
+    el('div', { class: 'banner info' },
+      el('b', {}, 'This form cannot accept a password, and that is deliberate'),
+      'Put the value where the reference points — export LAB_PASSWORD_ADA=… in '
+      + 'the shell that starts the workbench, or in a vault. It is read at the '
+      + 'moment somebody signs in and never written anywhere.'),
+    !S.me.required && !existing
+      ? el('div', { class: 'banner warn' },
+        el('b', {}, 'This is the first account'),
+        'Creating it turns authentication on for everybody, including you. Make '
+        + 'sure the password exists at the reference before you save, or nobody '
+        + 'can sign in.')
+      : null,
+    el('div', { class: 'grid', style: 'margin-top:18px' },
+      el('label', { for: 'us-name' }, 'Name', el('span', { class: 'req' }, ' *')),
+      el('div', {}, name),
+      el('label', { for: 'us-role' }, 'Role'),
+      el('div', {}, role),
+      el('label', { for: 'us-ref' }, 'Password reference', el('span', { class: 'req' }, ' *')),
+      el('div', {}, ref,
+        el('div', { class: 'field-note dim' },
+          'provider:path. With no prefix it is an environment variable.')),
+      el('label', { for: 'us-email' }, 'Email'),
+      el('div', {}, email,
+        el('div', { class: 'field-note dim' },
+          'What Google must return for this person, and where a sign-in link is '
+          + 'sent. Matched, never trusted on its own — an account without one '
+          + 'simply cannot use either of those doors.')),
+      el('label', { for: 'us-description' }, 'Description'),
+      el('div', {}, description)),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: submit },
+        existing ? 'Save account' : 'Create account'),
+      el('button', { class: 'btn ghost', onclick: () => showAccess() }, 'Cancel'))));
+  name.focus();
 }
 
 async function backToProjects() {
@@ -344,7 +1565,7 @@ async function backToProjects() {
   S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
   S.savedRequestId = null; S.savedRequestName = null;
   $('#endpoint-pane').hidden = true;
-  location.hash = '#/';
+  location.hash = '#/projects';
   // `loadProjects` owns both panes now — it renders the index into the content
   // area, so hiding the workspace here would blank the screen it is about to
   // fill.
@@ -361,71 +1582,470 @@ async function backToProjects() {
  *  belongs to one, and the workspace says so rather than half-opening a screen
  *  that cannot save.
  */
-async function showApis() {
-  S.view = 'library';
-  S.projectId = null; S.project = null;
-  S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
-  S.savedRequestId = null; S.savedRequestName = null;
-  $('#endpoint-pane').hidden = true;
-  $('#welcome').hidden = true;
-  location.hash = '#/apis';
-  navHead();
-  clearNav();
-  crumbs();
+const LIBRARY_TABS = [
+  ['mine', 'My library'],
+  ['store', 'Store'],
+  ['review', 'Review'],
+];
 
-  const data = await api('/api/apis');
-  S.apis = data.apis;
+const LIBRARY_BLURB = {
+  mine: 'The APIs you hold: the ones you added, and the ones you took out of the '
+    + 'Store. Nobody has checked them and they do not have to be right — most '
+    + 'integration work starts with an API somebody is still figuring out. Pick '
+    + 'one to browse its endpoints; saving a request needs a project.',
+  store: 'The product library. An API is here because an admin looked at it and '
+    + 'credentialed it, and that is all publication means — the team standing '
+    + 'behind this configuration. Import one and you start from something '
+    + 'somebody vouched for instead of from a blank form.',
+  review: 'Submitted, and waiting for a decision. Approving puts an API where '
+    + 'anybody can take it, so this is the one action a user account cannot '
+    + 'perform. Declining is recorded with the reason, because the person who '
+    + 'submitted it needs the answer more than this queue needs to be short.',
+};
 
+/** The two libraries and the queue between them.
+ *
+ *  One area rather than two, because they are two readings of one set of APIs
+ *  and a person moves between them constantly: this is mine, that one is the
+ *  team's, this one of mine is waiting to become the team's. Two nav entries
+ *  would make them look like two catalogues that could disagree.
+ */
+async function showApis(tab = null) {
+  const first = S.view !== 'library';
+  leaveForArea('library', '#/apis');
+  if (tab) S.libraryTab = tab;
+  if (first && !tab) S.libraryTab = S.libraryTab || 'mine';
+
+  const data = await api('/api/library');
+  S.library = data;
+  S.apis = data.mine;
+
+  const rows = data[S.libraryTab] || [];
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('APIs', 'the corpus · shared by every project',
+    wsHead('API Library', 'what you hold · what the team has vouched for',
       createAction('+ Add API', () => showNewApi())),
-    el('p', { class: 'muted' },
-      'Every API the laboratory holds, whether or not a project references it. '
-      + 'Pick one to browse its endpoints and what is known about them. Saving a '
-      + 'request needs a project, because a saved request belongs to one.'),
-    S.apis.length
-      ? indexList(S.apis.map((a) => {
-        const cred = a.error ? null : credState(a.auth);
-        return {
-          name: a.id,
-          description: a.error ? `invalid: ${a.error}` : a.name,
-          warn: Boolean(a.error),
-          onclick: () => (a.error ? null : selectApi(a.id)),
-          meta: a.error ? [] : [
-            el('span', {}, `${a.endpoint_count} ep`),
-            a.specifications.length > 1
-              ? el('span', {}, `${a.specifications.length} specs`) : null,
-            a.run_count ? el('span', {}, `${a.run_count} runs`) : null,
-            cred.flag ? el('span', { class: 'cred-missing' }, cred.short) : null,
-          ].filter(Boolean),
-        };
-      }))
-      : indexEmpty('No APIs yet. Add one from a document, or describe one by hand.')));
+    el('div', { class: 'tabs' }, ...LIBRARY_TABS.map(([id, label]) => el('button', {
+      class: 'tab' + (S.libraryTab === id ? ' on' : ''),
+      onclick: () => showApis(id),
+    }, label,
+      data[id].length
+        ? el('span', { class: 'badge' }, String(data[id].length)) : null))),
+    el('p', { class: 'muted' }, LIBRARY_BLURB[S.libraryTab]),
+    S.libraryTab === 'review' && !S.me.is_admin
+      ? el('div', { class: 'banner info' },
+        el('b', {}, 'You can read this queue and not act on it'),
+        'Credentialing an API into the Store is an admin action. A word anybody '
+        + 'could give would not be worth anything.')
+      : null,
+    rows.length
+      ? apiTable(rows, { menu: libraryMenu, showLibrary: true })
+      : indexEmpty(EMPTY_LIBRARY[S.libraryTab]),
+    ...(data.errors || []).map((e) => el('div', { class: 'banner warn' },
+      el('b', {}, 'A library file could not be read'), e))));
+}
+
+const EMPTY_LIBRARY = {
+  mine: 'No APIs yet. Add one from a document, describe one by hand, or take one '
+    + 'out of the Store.',
+  store: 'The Store is empty. An API appears here when an admin credentials a '
+    + 'submission.',
+  review: 'Nothing is waiting. An API appears here when somebody submits it.',
+};
+
+/** What you can do to one API, which depends on which library you are looking at. */
+function libraryMenu(a) {
+  const entry = a.library || { state: 'personal' };
+  const tab = S.libraryTab;
+
+  const info = { label: 'Info', onclick: () => showApiInfo(a.id) };
+
+  if (tab === 'store') {
+    return [
+      info,
+      { label: 'Import to my library', onclick: () => libraryAction(a, 'import') },
+      S.me.is_admin
+        ? { label: 'Withdraw from Store', onclick: () => libraryAction(a, 'withdraw') }
+        : null,
+    ];
+  }
+
+  if (tab === 'review') {
+    return [
+      info,
+      {
+        label: 'Approve into the Store',
+        disabled: !S.me.is_admin,
+        note: S.me.is_admin ? null : 'admin only',
+        onclick: () => libraryAction(a, 'approve', 'Why this is fit to publish (optional)'),
+      },
+      {
+        label: 'Decline',
+        danger: true,
+        disabled: !S.me.is_admin,
+        note: S.me.is_admin ? null : 'admin only',
+        onclick: () => libraryAction(a, 'reject', 'Why — the submitter reads this'),
+      },
+    ];
+  }
+
+  return [
+    { label: 'Edit', onclick: () => showApiSettings(a.id) },
+    info,
+    entry.state === 'submitted' || entry.state === 'published'
+      ? { label: 'Withdraw', onclick: () => libraryAction(a, 'withdraw') }
+      : { label: 'Submit to the Store', onclick: () => libraryAction(a, 'submit') },
+    {
+      label: 'Delete',
+      danger: true,
+      onclick: () => deleteApi(a),
+    },
+  ];
+}
+
+async function libraryAction(a, action, prompt_for = null) {
+  let note = null;
+  if (prompt_for) {
+    note = prompt(prompt_for);
+    if (note === null) return;
+  }
+  try {
+    await post(`/api/library/${a.id}/${action}`, note ? { note } : {});
+    await showApis();
+    toast(`${a.id}: ${action} recorded.`);
+  } catch (e) {
+    toast(e.message, { sticky: true });
+  }
+}
+
+const TIERS = [['A', 'A · public, low friction'], ['B', 'B · public, credentials required'],
+  ['C', 'C · customer / consulting'], ['simulated', 'simulated · our own provider']];
+
+const AUTH_MODES = [['none', 'None'], ['bearer', 'Bearer token'],
+  ['api_key_header', 'API key · header'], ['api_key_query', 'API key · query']];
+
+/** Edit what an API *is*, which is not the same screen as what it offers.
+ *
+ *  "Edit" used to open the endpoint explorer, and that answers a different
+ *  question from the one somebody asks when they click it: the endpoints are
+ *  the API's request surface, mostly written by an importer, and what a person
+ *  wants to change by hand is the configuration around them — where it lives,
+ *  what it may contact, what it costs, how it authenticates.
+ *
+ *  Nothing an importer owns is on this form. Sources, collections and coverage
+ *  are not shown and not sent, so saving cannot quietly delete the provenance of
+ *  a document somebody fetched.
+ */
+async function showApiSettings(apiId) {
+  const a = await api(`/api/apis/${apiId}`);
+  $('#welcome').hidden = true;
+  $('#endpoint-pane').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+
+  const f = {};
+  const input = (id, value, placeholder = '') => {
+    f[id] = el('input', { type: 'text', id: `ae-${id}`, value: value ?? '', placeholder });
+    return f[id];
+  };
+  const row = (id, label, node, note = null) => [
+    el('label', { for: `ae-${id}` }, label),
+    el('div', {}, node, note ? el('div', { class: 'field-note dim' }, note) : null),
+  ];
+
+  const auth = { ...(a.auth.authentication || {}), ...(a.auth_placement || {}) };
+  const mode = el('select', { id: 'ae-auth-mode' },
+    ...AUTH_MODES.map(([v, label]) => el('option', {
+      value: v, selected: (auth.mode || 'none') === v ? '' : null,
+    }, label)));
+  const tier = el('select', { id: 'ae-tier' },
+    ...TIERS.map(([v, label]) => el('option', {
+      value: v, selected: a.tier === v ? '' : null,
+    }, label)));
+  const required = el('input', {
+    type: 'checkbox', id: 'ae-auth-required', checked: auth.required ? '' : null,
+  });
+
+  const save = async () => {
+    const v = (k) => (f[k] ? f[k].value.trim() : '');
+    try {
+      await api(`/api/apis/${apiId}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: v('name'),
+          provider: v('provider'),
+          base_url: v('base_url'),
+          documentation_url: v('documentation_url'),
+          allowed_hosts: v('hosts').split(',').map((h) => h.trim()).filter(Boolean),
+          tier: tier.value,
+          notes: v('notes'),
+          auth: {
+            mode: mode.value,
+            secret_ref: v('secret_ref'),
+            header_name: v('header_name'),
+            query_param: v('query_param'),
+            required: required.checked,
+          },
+          budget: {
+            max_requests: Number(v('max_requests')) || 1,
+            min_interval_seconds: Number(v('interval')) || 0,
+          },
+        }),
+      });
+      await showApis('mine');
+      toast(`${apiId} updated. Its endpoints are untouched.`);
+    } catch (e) {
+      toast(e.message, { sticky: true });
+    }
+  };
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, `Edit ${a.id}`),
+      el('div', { class: 'ws-sub' },
+        'the API\'s own configuration · its endpoints are a different screen')),
+    el('div', { class: 'banner info' },
+      el('b', {}, 'This edits what the API is, not what it offers'),
+      `Its ${a.endpoint_count} endpoint definition(s) are not touched, and neither `
+      + 'is anything an importer wrote — sources, collections, coverage. The file '
+      + 'is validated by the corpus loader before it is kept: if the result would '
+      + 'not load, the edit is refused and the old file stays.'),
+    el('div', { class: 'grid', style: 'margin-top:16px' },
+      ...row('name', 'Name', input('name', a.name)),
+      ...row('provider', 'Provider', input('provider', a.provider)),
+      ...row('base_url', 'Base URL', input('base_url', a.base_url)),
+      ...row('documentation_url', 'Documentation URL',
+        input('documentation_url', a.documentation_url)),
+      ...row('hosts', 'Allowed hosts',
+        input('hosts', (a.allowed_hosts || []).join(', ')),
+        'Comma separated. The only hosts a request may ever be sent to; anything '
+        + 'else fails closed. Emptying this is refused.'),
+      ...row('tier', 'Tier', tier),
+      ...row('auth-mode', 'Authentication', mode,
+        'What the provider demands. Changing it does not change what a saved '
+        + 'request sends — a profile still has to be chosen.'),
+      ...row('secret_ref', 'Credential reference',
+        input('secret_ref', a.auth.credential ? a.auth.credential.secret_ref : '',
+          'ocm/api-key · aws:prod/lab/ocm#api_key'),
+        'A reference, never a value. Setting one clears any env_var: two '
+        + 'references would be two answers to where the credential comes from.'),
+      ...row('header_name', 'Header name', input('header_name', auth.header_name)),
+      ...row('query_param', 'Query parameter', input('query_param', auth.query_param)),
+      ...row('auth-required', 'Credential required',
+        el('label', { class: 'approve' }, required,
+          ' the API cannot be called without one'),
+        'Off means the laboratory proceeds unauthenticated rather than failing — '
+        + 'GitHub at 60 requests an hour is the motivating case.'),
+      ...row('max_requests', 'Request budget',
+        input('max_requests', String(a.budget.max_requests)),
+        'The run aborts at this many rather than throttling.'),
+      ...row('interval', 'Min seconds between requests',
+        input('interval', String(a.budget.min_interval_seconds))),
+      ...row('notes', 'Notes', input('notes', a.notes))),
+    learnPanel(['authentication', 'credentials', 'hosts', 'budget'],
+      { title: 'What do these settings decide?' }),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: save }, 'Save configuration'),
+      el('button', { class: 'btn ghost', onclick: () => showApis('mine') }, 'Cancel'),
+      el('button', {
+        class: 'btn ghost', onclick: () => selectApi(apiId),
+      }, 'Open its endpoints →'))));
+}
+
+/** Everything known about one API, without leaving the library.
+ *
+ *  Info rather than Open: opening an API switches the whole screen into the
+ *  endpoint explorer, which is the right move when you are about to work on it
+ *  and far too much when you are deciding whether it is the one you meant. */
+async function showApiInfo(apiId) {
+  const a = await api(`/api/apis/${apiId}`);
+  const entry = a.library || {};
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, a.name),
+      el('div', { class: 'ws-sub' }, `${a.id} · ${a.provider} · tier ${a.tier}`)),
+    el('div', { class: 'split' },
+      el('div', { class: 'card' },
+        el('h4', {}, 'Configuration'),
+        el('dl', { class: 'kv' },
+          el('dt', {}, 'base URL'), el('dd', {}, a.base_url),
+          el('dt', {}, 'documentation'),
+          el('dd', {}, a.documentation_url || el('span', { class: 'unknown-val' }, 'unknown')),
+          el('dt', {}, 'allowed hosts'), el('dd', {}, (a.allowed_hosts || []).join(', ')),
+          el('dt', {}, 'methods'), el('dd', {}, (a.allowed_methods || []).join(' ')),
+          el('dt', {}, 'budget'),
+          el('dd', {}, `${a.budget.max_requests} requests · `
+            + `${a.budget.min_interval_seconds}s apart`),
+          el('dt', {}, 'environment'), el('dd', {}, a.environment),
+          el('dt', {}, 'curation'), el('dd', {}, a.role))),
+      el('div', { class: 'card' },
+        el('h4', {}, 'Surface'),
+        el('dl', { class: 'kv' },
+          el('dt', {}, 'endpoints'), el('dd', {}, String(a.endpoint_count)),
+          el('dt', {}, 'runnable'), el('dd', {}, String(a.runnable_count)),
+          el('dt', {}, 'runs'), el('dd', {}, String(a.run_count)),
+          el('dt', {}, 'protocol'), el('dd', {}, shapeCell(a.shape.protocols)),
+          el('dt', {}, 'pagination'), el('dd', {}, shapeCell(a.shape.pagination)),
+          el('dt', {}, 'response'), el('dd', {}, shapeCell(a.shape.response_formats)),
+          el('dt', {}, 'specifications'),
+          el('dd', {}, String(a.specifications.length))))),
+    el('div', { class: 'card' },
+      el('h4', {}, 'Library standing'),
+      el('dl', { class: 'kv' },
+        el('dt', {}, 'state'), el('dd', {}, libraryCell(a)),
+        el('dt', {}, 'owner'),
+        el('dd', {}, entry.owner || el('span', { class: 'unknown-val' },
+          'the workspace — it predates accounts')),
+        el('dt', {}, 'submitted by'),
+        el('dd', {}, entry.submitted_by || el('span', { class: 'dim' }, '-')),
+        el('dt', {}, 'reviewed by'),
+        el('dd', {}, entry.reviewed_by || el('span', { class: 'dim' }, '-')),
+        el('dt', {}, 'note'),
+        el('dd', {}, entry.review_note || el('span', { class: 'dim' }, '-')))),
+    a.notes ? el('p', { class: 'muted' }, a.notes) : null,
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: () => selectApi(a.id) },
+        'Open its endpoints →'),
+      el('button', { class: 'btn ghost', onclick: () => showApiSettings(a.id) }, 'Edit'),
+      el('button', { class: 'btn ghost', onclick: () => showApis() }, 'Back to the library'))));
+}
+
+async function deleteApi(a) {
+  if (!confirm(`Delete "${a.name}" (${a.id})?\n\n`
+    + `Its ${a.endpoint_count} endpoint definition(s) and its corpus entry are `
+    + `removed.\n\nIts ${a.run_count} recorded run(s) stay: a run is what happened, `
+    + `not what we say about the API.\n\nProjects that reference it will show it as `
+    + 'missing.')) return;
+  try {
+    const result = await api(`/api/apis/${a.id}`, { method: 'DELETE' });
+    await showApis();
+    toast(result.detail);
+  } catch (e) {
+    toast(e.message, { sticky: true });
+  }
+}
+
+/** How an API answers, in one cell, without pretending it answers one way.
+ *
+ *  An API is routinely more than one shape — Elexon serves JSON, XML and CSV
+ *  from the same operations, and a provider with two SOAP operations and six
+ *  REST ones is a fact a single label would hide. So the most common value
+ *  leads and the rest are counted beside it, with the full breakdown on hover.
+ *
+ *  `unknown` is rendered as unknown here as everywhere: an endpoint whose
+ *  definition declares no pagination style is not an endpoint without
+ *  pagination. */
+function shapeCell(list) {
+  if (!list || !list.length) return el('span', { class: 'unknown-val' }, 'unknown');
+  const [first, ...rest] = list;
+  const all = list.map((e) => `${e.name} ${e.count}`).join('\n');
+  const tone = first.name === 'unknown' ? 'unknown-val' : '';
+  return el('span', { title: all },
+    el('span', { class: tone }, first.name),
+    rest.length
+      ? el('span', { class: 'dim' }, ` +${rest.length}`)
+      : null);
+}
+
+/** The type of authentication the API declares, which is not its state.
+ *
+ *  Two different facts, kept in two columns for the reason `lab.runtime.secrets`
+ *  states at length: *authentication configured* is a property of the API and
+ *  does not change when a vault goes down; *credential available* is a property
+ *  of this machine right now. One column showing "ok" would merge them. */
+const authType = (a) => (a.auth.authentication.configured
+  ? (a.auth.authentication.mode || 'unknown')
+  : 'none');
+
+/** What the team has said about an API, if anything. */
+const LIBRARY_STATE = {
+  personal: { label: 'personal', tone: 'dim' },
+  submitted: { label: 'submitted', tone: 'warn' },
+  published: { label: 'in the Store', tone: 'ok' },
+  rejected: { label: 'declined', tone: 'bad' },
+};
+
+/** Every API in a library, with what calling one actually involves.
+ *
+ *  `menu` builds the row's actions, because the same table is the personal
+ *  library, the Store and the review queue — and what you can do to a row is the
+ *  only thing that differs between those three. */
+function apiTable(apis, { menu = null, showLibrary = false } = {}) {
+  return el('table', { class: 'rows' },
+    el('thead', {}, el('tr', {},
+      el('th', { class: 'w-name' }, 'api'), el('th', { class: 'n' }, 'endpoints'),
+      el('th', {}, 'protocol'), el('th', {}, 'authentication'),
+      el('th', {}, 'credential'), el('th', {}, 'pagination'),
+      el('th', {}, 'response'), el('th', { class: 'n' }, 'runs'),
+      showLibrary ? el('th', {}, 'library') : null,
+      el('th', { class: 'w-menu' }, ''))),
+    el('tbody', {}, apis.map((a) => (a.error
+      ? el('tr', {},
+        el('td', { class: 'mono' }, a.id),
+        el('td', { colspan: showLibrary ? '8' : '7' },
+          el('span', { class: 'cred-missing' }, `invalid: ${a.error}`)),
+        el('td', {}, menu ? rowMenu(menu(a), { vertical: true }) : null))
+      : el('tr', { class: 'clickable', onclick: () => selectApi(a.id) },
+        el('td', { class: 'w-name' },
+          el('div', { class: 'index-name mono' }, a.id),
+          el('div', { class: 'index-desc plain' }, a.name),
+          a.specifications.length > 1
+            ? el('div', { class: 'field-note' }, `${a.specifications.length} specifications`)
+            : null),
+        el('td', { class: 'n mono' }, a.endpoint_count
+          ? String(a.endpoint_count)
+          : el('span', { class: 'unknown-val', title: 'not imported yet' }, '-')),
+        el('td', { class: 'mono' }, shapeCell(a.shape.protocols)),
+        el('td', { class: 'mono' }, authType(a),
+          a.auth.authentication.required === false && a.auth.authentication.configured
+            ? el('div', { class: 'field-note' }, 'optional')
+            : null),
+        el('td', {}, credentialPill({
+          status: a.auth.authentication.configured
+            ? (a.auth.credential || {}).status : 'not_required',
+          ref: a.auth.authentication.configured ? credRef(a.auth) : null,
+        })),
+        el('td', { class: 'mono' }, shapeCell(a.shape.pagination)),
+        el('td', { class: 'mono' }, shapeCell(a.shape.response_formats)),
+        el('td', { class: 'n mono' }, count(a.run_count)),
+        showLibrary
+          ? el('td', {}, libraryCell(a))
+          : null,
+        el('td', { class: 'w-menu' },
+          menu ? rowMenu(menu(a), { vertical: true }) : null))))));
+}
+
+function libraryCell(a) {
+  const entry = a.library || { state: 'personal' };
+  const shape = LIBRARY_STATE[entry.state] || LIBRARY_STATE.personal;
+  return el('span', {},
+    el('span', { class: shape.tone === 'dim' ? 'dim' : `pill ${shape.tone}` },
+      shape.label),
+    entry.owner ? el('div', { class: 'field-note' }, `owner ${entry.owner}`) : null,
+    entry.review_note
+      ? el('div', { class: 'field-note' }, entry.review_note) : null);
 }
 
 /** Every credential reference the workspace declares, and whether it resolves.
  *
- *  An inventory, not a store. There is no form here and no POST behind it: a
- *  credential is *named* in the corpus and *lives* somewhere else, and a screen
- *  that accepted a value would be the one place that invariant broke.
+ *  An inventory, not a store. The one write on this screen adds a *reference*:
+ *  a name for where a credential lives, which is the only form of one anything
+ *  here may hold. There is no field on that form a value could go in, and the
+ *  route behind it refuses a request that invents one — a 200 for
+ *  `{"value": …}` would leave somebody believing the laboratory now keeps their
+ *  password.
  *
  *  What it answers is the question an operator actually has — which of the
  *  credentials this workspace needs can this machine reach — which is a
  *  property of the machine and changes without the corpus changing at all.
  */
 async function showSecrets() {
-  S.view = 'workspace-secrets';
-  S.projectId = null; S.project = null;
-  S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
-  $('#endpoint-pane').hidden = true;
-  location.hash = '#/secrets';
-  navHead();
-  clearNav();
-  crumbs();
+  leaveForArea('workspace-secrets', '#/secrets');
 
-  $('#welcome').hidden = true;
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
@@ -442,8 +2062,12 @@ async function showSecrets() {
     return;
   }
 
+  S.secretsData = data;
+  const declaredById = new Map(data.declared.map((d) => [d.ref, d]));
+
   ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('Secrets', 'references · never values'),
+    wsHead('Secrets', 'references · never values',
+      createAction('+ Add secret', () => showDeclareSecret())),
     el('p', { class: 'muted' },
       'Every credential this workspace names, and whether this machine can '
       + 'reach it. Nothing here holds a value and nothing here accepts one — a '
@@ -456,18 +2080,80 @@ async function showSecrets() {
       + 'secret. “We could not ask” sends you to fix a credential, a network or '
       + 'a missing SDK. Reporting the second as the first is how somebody ends '
       + 'up populating a vault entry that already existed.'),
-    el('h3', {}, 'Providers'),
+
+    el('h3', {}, 'Stores'),
     el('p', { class: 'muted' },
       'A reference is ‘provider:path’. With no prefix it is an environment '
-      + 'variable, which is what most of the corpus uses.'),
+      + 'variable, which is what most of the corpus uses. Browse asks a store '
+      + 'what it holds — names and timestamps, through each product’s own list '
+      + 'API — so a reference can be picked rather than typed from memory.'),
     el('table', { class: 'rows' },
       el('thead', {}, el('tr', {},
-        el('th', {}, 'provider'), el('th', {}, 'reference looks like'),
-        el('th', {}, 'needs'))),
-      el('tbody', {}, SECRET_PROVIDERS.map(([id, example, needs]) => el('tr', {},
-        el('td', { class: 'mono' }, id),
-        el('td', { class: 'mono dim' }, example),
-        el('td', { class: 'dim' }, needs))))),
+        el('th', {}, 'store'), el('th', {}, 'a reference looks like'),
+        el('th', {}, 'needs'), el('th', {}, ''))),
+      el('tbody', {}, data.providers.map((p) => el('tr', {},
+        el('td', { class: 'mono' }, p.id,
+          p.never_resolves
+            ? el('div', { class: 'field-note unknown-val' }, 'existence only')
+            : null),
+        el('td', { class: 'mono dim' }, p.example),
+        el('td', { class: 'dim' },
+          p.package || 'nothing — the process environment',
+          p.detail ? el('div', { class: 'field-note' }, p.detail) : null,
+          p.never_resolves
+            ? el('div', { class: 'field-note unknown-val' }, p.never_resolves)
+            : null),
+        el('td', {}, p.browsable
+          ? el('button', {
+            class: 'btn ghost',
+            onclick: () => browseStore(p),
+          }, 'browse')
+          : null))))),
+    el('div', { id: 'secret-browse' }),
+
+    // Declared before "in use", because this is the half a person owns. The
+    // other table is a consequence of what the corpus and the profiles name.
+    el('h3', {}, `Declared (${data.declared.length})`),
+    el('p', { class: 'muted' },
+      'References written down here, whether or not anything uses one yet. '
+      + 'Declaring is how you record a decision — “the Yardi password is this '
+      + 'reference” — before the API that will use it exists. It creates '
+      + 'nothing in any store and grants nothing at runtime.'),
+    data.declared.length
+      ? el('table', { class: 'rows' },
+        el('thead', {}, el('tr', {},
+          el('th', {}, 'name'), el('th', {}, 'reference'), el('th', {}, 'store'),
+          el('th', {}, 'state'), el('th', {}, 'declared'), el('th', {}, ''))),
+        el('tbody', {}, data.declared.map((d) => {
+          const state = data.secrets.find((s) => s.ref === d.ref);
+          return el('tr', {},
+            el('td', {},
+              el('div', { class: 'index-name' }, d.name),
+              d.description ? el('div', { class: 'index-desc plain' }, d.description) : null,
+              (d.tags || []).length
+                ? el('div', { class: 'tags' },
+                  ...d.tags.map((t) => el('span', { class: 'tag' }, t)))
+                : null),
+            el('td', { class: 'mono' }, d.ref),
+            el('td', { class: 'mono dim' }, d.provider),
+            el('td', {}, state ? credentialPill({ ...state, ref: null })
+              : el('span', { class: 'unknown-val' }, 'unknown')),
+            el('td', { class: 'mono dim', title: d.created_at }, day(d.created_at)),
+            el('td', {}, el('button', {
+              class: 'btn ghost',
+              onclick: async () => {
+                if (!confirm(`Remove the declaration "${d.name}"?\n\n`
+                  + 'This deletes the note, not the credential. Whatever lives at '
+                  + `${d.ref} is untouched, and anything that names that reference `
+                  + 'goes on resolving it exactly as before.')) return;
+                await api(`/api/secrets/${d.id}`, { method: 'DELETE' });
+                showSecrets();
+              },
+            }, 'remove')));
+        })))
+      : el('p', { class: 'muted' },
+        'None yet. Add one to record a credential this workspace will need.'),
+
     el('h3', {}, `In use (${data.secrets.length})`),
     data.secrets.length
       ? el('table', { class: 'rows' },
@@ -475,7 +2161,10 @@ async function showSecrets() {
           el('th', {}, 'reference'), el('th', {}, 'provider'),
           el('th', {}, 'state'), el('th', {}, 'used by'))),
         el('tbody', {}, data.secrets.map((s) => el('tr', {},
-          el('td', { class: 'mono' }, s.ref),
+          el('td', { class: 'mono' }, s.ref,
+            declaredById.has(s.ref)
+              ? el('div', { class: 'field-note' }, declaredById.get(s.ref).name)
+              : null),
           el('td', { class: 'mono dim' }, s.provider || '—'),
           el('td', {},
             credentialPill(s),
@@ -489,20 +2178,193 @@ async function showSecrets() {
             ...s.used_by.map((u) => el('div', {}, `${u.kind} · ${u.name}`)))))))
       : el('p', { class: 'muted' },
         'No credential references yet. They appear here as soon as an API, a '
-        + 'target or a profile names one.')));
+        + 'target or a profile names one.'),
+
+    ...(data.errors || []).map((e) => el('div', { class: 'banner warn' },
+      el('b', {}, 'A declared secret file could not be read'), e))));
+}
+
+/** Ask a store what it holds, and let a row become a declaration.
+ *
+ *  The point of this panel is that the operator leaves it holding a *reference*.
+ *  Getting a vault path exactly right from memory is how somebody ends up with
+ *  `prod/lab/yardi#pass` reported as absent beside the `#password` that was
+ *  there all along — and then creates a second secret to fix it.
+ *
+ *  A failure is always a sentence, never an empty list: "the vault is
+ *  unreachable" and "the vault is empty" are the same distinction `absent` and
+ *  `unresolved` draw for a single reference, one level up. */
+async function browseStore(provider) {
+  const panel = $('#secret-browse');
+  const scope = el('input', {
+    type: 'text', id: 'browse-scope', value: S.browseScope || '',
+    placeholder: provider.scope_example || '',
+  });
+
+  const run = async () => {
+    S.browseScope = scope.value.trim();
+    body.replaceChildren(el('p', { class: 'muted' },
+      el('span', { class: 'spinner' }), ` Asking ${provider.label}…`));
+    let data;
+    try {
+      data = await api(`/api/secrets/browse?provider=${encodeURIComponent(provider.id)}`
+        + `&scope=${encodeURIComponent(S.browseScope)}`);
+    } catch (e) {
+      body.replaceChildren(el('div', { class: 'banner warn' },
+        el('b', {}, 'Nothing was read'), e.message,
+        el('div', { class: 'field-note' },
+          'Nothing is known about what is there. This is not “the store is '
+          + 'empty”.')));
+      return;
+    }
+    body.replaceChildren(
+      el('p', { class: 'muted' },
+        `${data.entries.length} secret${data.entries.length === 1 ? '' : 's'}`
+        + `${data.truncated ? ` (the first ${data.limit}; narrow the scope)` : ''}`
+        + '. Names and timestamps only — no value was fetched.'),
+      ...(data.warnings || []).map((w) => el('div', { class: 'banner warn' },
+        el('b', {}, 'This store cannot hand over a value'), w)),
+      data.entries.length
+        ? el('table', { class: 'rows' },
+          el('thead', {}, el('tr', {},
+            el('th', {}, 'name'), el('th', {}, 'reference'),
+            el('th', {}, 'updated'), el('th', {}, ''))),
+          el('tbody', {}, data.entries.map((e) => el('tr', {},
+            el('td', {}, e.name,
+              e.detail ? el('div', { class: 'field-note' }, e.detail) : null),
+            el('td', { class: 'mono dim' }, e.ref),
+            el('td', { class: 'mono dim', title: e.updated_at || '' },
+              e.updated_at ? day(e.updated_at) : el('span', { class: 'dim' }, '—')),
+            el('td', {}, el('button', {
+              class: 'btn ghost',
+              onclick: () => showDeclareSecret({ ref: e.ref, name: e.name }),
+            }, 'declare'))))))
+        : el('p', { class: 'muted' },
+          `${provider.label} answered, and there is nothing at this scope.`));
+  };
+  scope.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') run(); });
+
+  const body = el('div', {});
+  panel.replaceChildren(el('div', { class: 'card' },
+    el('h4', {}, `Browse ${provider.label}`),
+    el('p', { class: 'muted' },
+      `Through ${provider.package || 'the process environment'}, with whatever `
+      + 'credentials this machine already has. The laboratory sends nothing of '
+      + 'its own and fetches no value.'),
+    provider.scope_label
+      ? el('div', { class: 'grid' },
+        el('label', { for: 'browse-scope' }, provider.scope_label,
+          provider.scope_required ? el('span', { class: 'req' }, ' *') : null),
+        el('div', {}, scope,
+          el('div', { class: 'field-note' }, provider.scope_required
+            ? 'Required: this store has no ambient default, so asking without one '
+              + 'would be guessing which store to read.'
+            : 'Optional. Narrows what comes back.')))
+      : null,
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: run }, 'Browse'),
+      el('button', {
+        class: 'btn ghost',
+        onclick: () => panel.replaceChildren(),
+      }, 'Close')),
+    body));
+  panel.scrollIntoView({ block: 'nearest' });
+  if (!provider.scope_required || S.browseScope) run();
+}
+
+/** Declare a reference. The one write on this screen, and it writes a name.
+ *
+ *  There is deliberately no value field, and no “test” that fetches one: the
+ *  state column already answers whether this machine can reach the reference,
+ *  through the same status call every other screen uses. A form that could
+ *  accept a secret would be the single place the laboratory's central invariant
+ *  broke, and it would break it in the most convenient possible way. */
+function showDeclareSecret(prefill = {}) {
+  S.view = 'workspace-secrets';
+  $('#welcome').hidden = true;
+  $('#endpoint-pane').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+
+  const name = el('input', {
+    type: 'text', id: 'ds-name', value: prefill.name || '',
+    placeholder: 'Yardi SOAP password',
+  });
+  const ref = el('input', {
+    type: 'text', id: 'ds-ref', value: prefill.ref || '',
+    placeholder: 'aws:prod/lab/yardi#password',
+  });
+  const description = el('input', {
+    type: 'text', id: 'ds-description',
+    placeholder: 'One line. What this credential is for.',
+  });
+  const tags = el('input', { type: 'text', id: 'ds-tags', placeholder: 'yardi, prod' });
+
+  const submit = async () => {
+    if (!name.value.trim()) { toast('A declared secret needs a name.'); return; }
+    if (!ref.value.trim()) { toast('A declared secret needs a reference.'); return; }
+    try {
+      await post('/api/secrets', {
+        name: name.value.trim(),
+        ref: ref.value.trim(),
+        description: description.value.trim() || null,
+        tags: tags.value.split(',').map((t) => t.trim()).filter(Boolean),
+      });
+      await showSecrets();
+      toast(`Declared "${name.value.trim()}". Its value stays where it lives.`);
+    } catch (e) {
+      toast(e.message, { sticky: true });
+    }
+  };
+  for (const field of [name, ref, description, tags]) {
+    field.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') submit(); });
+  }
+
+  const providers = (S.secretsData && S.secretsData.providers) || [];
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, 'Declare a secret'),
+      el('div', { class: 'ws-sub' },
+        'A reference to where a credential lives. Never the credential.')),
+    el('div', { class: 'banner info' },
+      el('b', {}, 'This form cannot accept a value, and that is deliberate'),
+      'Put the value in the store with its own tool — aws secretsmanager '
+      + 'put-secret-value, az keyvault secret set, gcloud secrets versions add, '
+      + 'databricks secrets put, CREATE SECRET, or an export in the shell that '
+      + 'starts this process. The workbench then reads whether it is there, and '
+      + 'resolves it once, at the transport, behind the redactor.'),
+    el('div', { class: 'grid', style: 'margin-top:18px' },
+      el('label', { for: 'ds-name' }, 'Name', el('span', { class: 'req' }, ' *')),
+      el('div', {}, name),
+      el('label', { for: 'ds-ref' }, 'Reference', el('span', { class: 'req' }, ' *')),
+      el('div', {}, ref,
+        el('div', { class: 'field-note dim' },
+          'provider:path. With no prefix it is an environment variable.'),
+        providers.length
+          ? el('div', { class: 'field-note dim' },
+            ...providers.map((p) => el('div', { class: 'mono' }, p.example)))
+          : null),
+      el('label', { for: 'ds-description' }, 'Description'),
+      el('div', {}, description),
+      el('label', { for: 'ds-tags' }, 'Tags'),
+      el('div', {}, tags,
+        el('div', { class: 'field-note dim' },
+          'Comma separated. Tags filter lists and nothing else — no tag ever '
+          + 'selects a credential.'))),
+    learnPanel(['credentials'], { title: 'How credentials work here' }),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: submit }, 'Declare'),
+      el('button', { class: 'btn ghost', onclick: () => showSecrets() }, 'Cancel'))));
+
+  (prefill.ref ? name : ref).focus();
 }
 
 /** The workspace's profiles, reached without going through a project. */
 async function showWorkspaceProfiles() {
-  S.view = 'workspace-profiles';
-  S.projectId = null; S.project = null;
-  S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
-  $('#endpoint-pane').hidden = true;
-  location.hash = '#/profiles';
-  navHead();
+  leaveForArea('workspace-profiles', '#/profiles');
 
   const data = await api('/api/profiles');
-  clearNav();
 
   // Grouped by side, and inside the source side by whether a profile is bound
   // to one API. The three headings are the three an operator thinks in; the
@@ -518,28 +2380,41 @@ async function showWorkspaceProfiles() {
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('Authentication Profiles', 'workspace level · shared by every project',
+    wsHead('Authentication Profiles',
+      'how the laboratory authenticates to a provider · not how you sign in here',
       createAction('+ Create Profile', () => showProfileForm())),
     el('p', { class: 'muted' },
-      'How you authenticate, described once. A profile is owned by nobody: not by '
-      + 'an API, whose requirement says what the provider demands, and not by a '
-      + 'project, because the same key answers endpoints across several. It names a '
-      + 'credential by reference and never holds one.'),
+      'How you authenticate to somebody else, described once. A profile is owned '
+      + 'by nobody: not by an API, whose requirement says what the provider '
+      + 'demands, and not by a project, because the same key answers endpoints '
+      + 'across several. It names a credential by reference and never holds one.'),
+    // Two things called authentication, and they must never be confused. One is
+    // the key this laboratory presents to Yardi; the other is the password that
+    // gets a person into this workbench. Nothing here can do the second.
+    el('p', { class: 'field-note dim' },
+      'These are the credentials a request carries — an API key, a bearer token, '
+      + 'a warehouse password. They are not accounts: no profile can sign anybody '
+      + 'in, and no account is ever presented to a provider. Who may sign in to '
+      + 'this workbench lives under your profile menu, in Accounts.'),
+    // The same table the library and the projects use: a name with its
+    // description under it, states as pills, and every action behind the ⋯ at
+    // the end of the row.
     data.profiles.length
       ? el('table', { class: 'rows' },
         el('thead', {}, el('tr', {},
-          el('th', {}, 'name'), el('th', {}, 'type'), el('th', {}, 'sends'),
-          el('th', {}, 'credential'), el('th', {}, ''))),
+          el('th', { class: 'w-name' }, 'profile'), el('th', {}, 'type'),
+          el('th', {}, 'sends'), el('th', {}, 'credential'),
+          el('th', { class: 'w-menu' }, ''))),
         // One tbody per group, so the three headings an operator asked for are
         // rows in the table they label rather than a second list somewhere else.
         ...groups.filter(([, m]) => m.length).map(([heading, members]) => el('tbody', {},
           el('tr', { class: 'group-row' },
             el('td', { colspan: '5' }, heading)),
-          ...members.map((pr) => el('tr', {},
-          el('td', {}, el('button', {
-            class: 'btn ghost', style: 'padding:1px 8px',
-            onclick: () => showProfile(pr.id),
-          }, pr.name),
+          ...members.map((pr) => el('tr', {
+            class: 'clickable', onclick: () => showProfile(pr.id),
+          },
+          el('td', { class: 'w-name' },
+            el('div', { class: 'index-name' }, pr.name),
             pr.bound_api
               ? el('div', { class: 'field-note' }, 'answers ', el('code', {}, pr.bound_api))
               : null,
@@ -554,17 +2429,22 @@ async function showWorkspaceProfiles() {
           el('td', { class: 'mono' }, pr.type),
           el('td', { class: 'mono' }, profileSends(pr)),
           el('td', {}, credentialPill(pr.credential)),
-          el('td', {}, el('button', {
-            class: 'btn ghost',
-            onclick: async () => {
-              if (!confirm(`Delete profile "${pr.name}"?\n\n`
-                + 'Saved requests in ANY project that selected it keep the selection '
-                + 'and report it as missing — nothing is silently sent '
-                + 'unauthenticated.')) return;
-              await api(`/api/profiles/${pr.id}`, { method: 'DELETE' });
-              showWorkspaceProfiles();
+          el('td', { class: 'w-menu' }, rowMenu([
+            { label: 'Edit', onclick: () => showProfileForm(pr) },
+            { label: 'Info', onclick: () => showProfile(pr.id) },
+            {
+              label: 'Delete',
+              danger: true,
+              onclick: async () => {
+                if (!confirm(`Delete profile "${pr.name}"?\n\n`
+                  + 'Saved requests in ANY project that selected it keep the selection '
+                  + 'and report it as missing — nothing is silently sent '
+                  + 'unauthenticated.')) return;
+                await api(`/api/profiles/${pr.id}`, { method: 'DELETE' });
+                showWorkspaceProfiles();
+              },
             },
-          }, 'delete')))))))
+          ])))))))
       : el('p', { class: 'muted' }, 'None yet.'),
     ...(data.errors || []).map((e) => el('div', { class: 'banner warn' },
       el('b', {}, 'A profile file could not be read'), e))));
@@ -581,17 +2461,10 @@ async function showWorkspaceProfiles() {
  * decision belongs.
  */
 async function showWorkspaceDestinations() {
-  S.view = 'workspace-destinations';
-  S.projectId = null; S.project = null;
-  S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
-  $('#endpoint-pane').hidden = true;
-  location.hash = '#/destinations';
-  navHead();
+  leaveForArea('workspace-destinations', '#/destinations');
 
   const data = await api('/api/destinations');
-  clearNav();
 
-  $('#welcome').hidden = true;
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
@@ -606,23 +2479,22 @@ async function showWorkspaceDestinations() {
     data.destinations.length
       ? el('table', { class: 'rows' },
         el('thead', {}, el('tr', {},
-          el('th', {}, 'name'), el('th', {}, 'type'), el('th', {}, 'connection'),
-          el('th', {}, 'credential'), el('th', {}, ''))),
+          el('th', { class: 'w-name' }, 'destination'), el('th', {}, 'type'),
+          el('th', {}, 'connection'), el('th', {}, 'credential'),
+          el('th', { class: 'w-menu' }, ''))),
         el('tbody', {}, data.destinations.flatMap((d) => [el('tr', {
           class: 'clickable' + (S.openDestination === d.id ? ' sel' : ''),
           onclick: (ev) => {
-            // A click on `test`, `delete` or the name button is that action,
-            // not a row selection.
+            // A click inside the row menu is that action, not a row selection.
             if (ev.target.closest('button')) return;
             S.openDestination = S.openDestination === d.id ? null : d.id;
             showWorkspaceDestinations();
           },
         },
-          el('td', {},
-            el('button', {
-              class: 'btn ghost', style: 'padding:1px 8px',
-              onclick: () => showDestinationForm(d),
-            }, d.name),
+          el('td', { class: 'w-name' },
+            el('div', { class: 'index-name' }, d.name),
+            d.description
+              ? el('div', { class: 'index-desc plain' }, d.description) : null,
             d.missing_config.length
               ? el('div', { class: 'field-note cred-missing' },
                 `not configured yet: ${d.missing_config.join(', ')}`)
@@ -639,15 +2511,19 @@ async function showWorkspaceDestinations() {
               ? credentialPill(d.auth.credential)
               : el('span', { class: 'unknown-val' },
                 (d.auth && d.auth.detail) || 'no profile')),
-          el('td', {},
+          el('td', { class: 'w-menu' }, rowMenu([
+            { label: 'Edit', onclick: () => showDestinationForm(d) },
             d.type === 'snowflake'
-              ? el('button', {
-                class: 'btn ghost',
+              ? {
+                label: 'Test connection',
+                note: d.ready_to_test ? null : 'not configured',
+                disabled: !d.ready_to_test,
                 onclick: () => testDestination({ ...d, destination_id: d.id }),
-              }, 'test')
+              }
               : null,
-            el('button', {
-              class: 'btn ghost',
+            {
+              label: 'Delete',
+              danger: true,
               onclick: async () => {
                 if (!confirm(`Delete destination "${d.name}"?\n\n`
                   + 'Projects and ingestion plans in ANY project that reference it '
@@ -656,7 +2532,8 @@ async function showWorkspaceDestinations() {
                 await api(`/api/destinations/${d.id}`, { method: 'DELETE' });
                 showWorkspaceDestinations();
               },
-            }, 'delete'))),
+            },
+          ]))),
           // The detail, only for the row that is open.
           S.openDestination === d.id
             ? el('tr', { class: 'detail-row' },
@@ -684,13 +2561,16 @@ async function showWorkspaceDestinations() {
 async function loadProjects() {
   navHead();
   clearNav();
+  crumbs();
   let data;
   try {
     data = await api('/api/projects');
   } catch (e) {
-    // The backend being unreachable is reported in the content area, where the
-    // rest of this screen is. Left in place rather than auto-hidden: an empty
-    // screen with no explanation reads as "the site is broken".
+    // A 401 has already put the portal on screen; anything else is reported in
+    // the content area, where the rest of this screen is. Left in place rather
+    // than auto-hidden: an empty screen with no explanation reads as "the site
+    // is broken".
+    if (e.unauthorized) throw e;
     $('#welcome').hidden = true;
     $('#workspace').hidden = false;
     $('#workspace').replaceChildren(el('div', { class: 'workspace' },
@@ -712,21 +2592,100 @@ async function loadProjects() {
       + 'into it, so the same API can sit in as many projects as you like '
       + 'without them being able to disagree about what it is.'),
     S.projects.length
-      ? indexList(S.projects.map((p) => ({
-        name: p.name,
-        description: p.error || p.description,
-        tags: p.tags,
-        warn: Boolean(p.error),
-        onclick: () => openProject(p.id),
-        meta: p.error ? [] : [
-          el('span', {}, `${p.api_count} API${p.api_count === 1 ? '' : 's'}`),
-          el('span', {}, `${p.endpoint_count} ep`),
-          p.saved_request_count ? el('span', {}, `${p.saved_request_count} saved`) : null,
-          p.run_count ? el('span', {}, `${p.run_count} runs`) : null,
-        ].filter(Boolean),
-      })))
+      ? projectTable(S.projects)
       : indexEmpty('No projects yet. Create one, then add an API to it.')));
 }
+
+/** A date as a date. The time is kept in the tooltip, not in the column.
+ *
+ *  Two timestamp columns at full ISO precision are 50 characters of noise for a
+ *  question — "is this recent?" — that the day answers. The full value is one
+ *  hover away for the rare case where the minute matters. */
+const day = (iso) => (iso || '').slice(0, 10);
+
+/** Every project, as a table: what it is, what is in it, and when it moved.
+ *
+ *  A list of names and counts answers "how many projects are there". The
+ *  question actually being asked at this screen is "which one is mine", and
+ *  that is settled by the APIs a project holds and by when it was last touched
+ *  — so both are columns rather than something you learn by opening each one.
+ *
+ *  The member APIs are *names*, resolved through the same call the project
+ *  screen uses, so a reference that no longer resolves is shown as broken here
+ *  too instead of quietly thinning the list. */
+function projectTable(projects) {
+  return el('table', { class: 'rows' },
+    el('thead', {}, el('tr', {},
+      el('th', { class: 'w-name' }, 'project'), el('th', {}, 'status'),
+      el('th', {}, 'APIs'), el('th', { class: 'n' }, 'API quantity'),
+      el('th', { class: 'n' }, 'endpoints'), el('th', { class: 'n' }, 'runs'),
+      el('th', {}, 'created'), el('th', {}, 'updated'), el('th', { class: 'w-menu' }, ''))),
+    el('tbody', {}, projects.map((p) => (p.error
+      ? el('tr', {},
+        el('td', {}, el('span', { class: 'index-name' }, p.name)),
+        el('td', { colspan: '7' }, el('span', { class: 'cred-missing' }, p.error)),
+        el('td', {}, rowMenu([deleteProjectItem(p)])))
+      : el('tr', { class: 'clickable', onclick: () => openProject(p.id) },
+        el('td', { class: 'w-name' },
+          el('div', { class: 'index-name' }, p.name),
+          p.description ? el('div', { class: 'index-desc plain' }, p.description) : null,
+          (p.tags || []).length
+            ? el('div', { class: 'tags' },
+              ...p.tags.map((t) => el('span', { class: 'tag' }, t)))
+            : null,
+          p.saved_request_count
+            ? el('div', { class: 'field-note' },
+              `${p.saved_request_count} saved request`
+              + `${p.saved_request_count === 1 ? '' : 's'}`)
+            : null),
+        el('td', {}, statusPill(p.state)),
+        el('td', {}, chipList(p.apis.map((m) => ({
+          label: m.name,
+          tone: m.state === 'available' ? null : 'warn',
+          title: m.state === 'available' ? m.api_id : `${m.api_id} — ${m.state}`,
+        })))),
+        el('td', { class: 'n mono' }, count(p.api_count)),
+        el('td', { class: 'n mono' }, count(p.endpoint_count)),
+        el('td', { class: 'n mono' }, count(p.run_count)),
+        el('td', { class: 'mono dim w-date', title: p.created_at }, day(p.created_at)),
+        el('td', { class: 'mono dim w-date', title: p.updated_at }, day(p.updated_at)),
+        el('td', { class: 'w-menu' }, rowMenu([
+          {
+            label: 'Status',
+            disabled: true,
+            note: p.state.id === 'paused' ? 'paused' : 'not wired yet',
+            title: 'Pausing locks a project: nothing may be sent on its behalf. '
+              + 'The switch is not wired to this menu yet.',
+            onclick: () => {},
+          },
+          deleteProjectItem(p),
+        ])))))));
+}
+
+/** Delete, with what it does and does not touch said before it happens.
+ *
+ *  A project owns its saved requests and its plans, and those go with it. It
+ *  does not own its runs: a run recorded what was actually sent and what came
+ *  back, and deleting the asker cannot make that un-happen. The confirmation
+ *  says so, because "delete project" reads like it takes the history too. */
+const deleteProjectItem = (p) => ({
+  label: 'Delete',
+  danger: true,
+  onclick: async () => {
+    if (!confirm(`Delete project "${p.name}"?\n\n`
+      + `Its ${p.saved_request_count || 0} saved request(s) and its plans go with `
+      + `it.\n\nIts ${p.run_count || 0} recorded run(s) stay: a run is what `
+      + `happened, not what the project says. They become unattributed.\n\n`
+      + 'This cannot be undone.')) return;
+    try {
+      await api(`/api/projects/${p.id}`, { method: 'DELETE' });
+      await loadProjects();
+      toast(`Project "${p.name}" deleted. Its runs are still in the evidence tree.`);
+    } catch (e) {
+      toast(e.message, { sticky: true });
+    }
+  },
+});
 
 /** The create-project screen. A form in the workspace, not a browser prompt:
  *  a project now carries a description and tags, and `prompt()` can collect
@@ -783,6 +2742,7 @@ function showCreateProject() {
         el('div', { class: 'field-note dim' },
           'Comma separated. Tags filter lists and nothing else — no tag ever '
           + 'selects a credential or decides what gets sent.'))),
+    learnPanel(['project'], { title: 'What a project is, and is not' }),
     el('div', { class: 'actions' },
       el('button', { class: 'btn primary', onclick: submit }, 'Create project'),
       el('button', { class: 'btn ghost', onclick: () => backToProjects() }, 'Cancel'))));
@@ -1278,18 +3238,11 @@ const PROFILE_LABELS = {
 
 const EXECUTABLE_TYPES = new Set(['none', 'api_key_header', 'api_key_query', 'bearer']);
 
-/* The stores a reference can address. `needs` is what this machine must have
- * installed to *ask* — its absence reports `unresolved` against the reference,
- * never `absent`, because "we could not ask" is not "there is nothing there". */
-const SECRET_PROVIDERS = [
-  ['env', 'OCM_API_KEY  ·  env:OCM_API_KEY', 'nothing — the process environment'],
-  ['aws', 'aws:prod/lab/ocm#api_key', 'boto3, and ambient AWS credentials'],
-  ['azure', 'azure:https://v.vault.azure.net/#ocm-key',
-    'azure-keyvault-secrets, azure-identity'],
-  ['gcp', 'gcp:projects/123/secrets/ocm/versions/latest',
-    'google-cloud-secret-manager'],
-  ['databricks', 'databricks:lab-scope#ocm-key', 'databricks-sdk'],
-];
+/* The stores a reference can address used to be listed here. They come from
+ * `/api/secrets` now — the server builds that table by constructing each
+ * provider it has registered, so a store added to the registry appears in the
+ * interface with no edit here, and one removed cannot linger as a store this
+ * page still offers. */
 
 const FIELD_LABELS = {
   parameter: 'Parameter',
@@ -1471,6 +3424,8 @@ async function showProfileForm(existing = null) {
         + 'worked out by matching it against what each endpoint requires — you do not '
         + 'attach it to an API here.'),
       grid,
+      learnPanel(['authentication', 'credentials'],
+        { title: 'Which type do I need?' }),
       el('div', { class: 'actions' },
         el('button', { class: 'btn primary', onclick: () => saveProfile(existing) },
           existing ? 'Save profile' : 'Create Profile'),
@@ -1610,6 +3565,8 @@ async function showDestinationForm(existing = null) {
           ? ' A new destination is added to this project as well as the workspace.'
           : ' Created at the workspace level; open a project to use it there.'),
       grid,
+      learnPanel(['destination', 'credentials'],
+        { title: 'What a destination holds, and what it does not' }),
       el('div', { class: 'actions' },
         el('button', { class: 'btn primary', onclick: () => saveDestination(existing) },
           existing ? 'Save destination' : 'Create Destination'),
@@ -2094,6 +4051,8 @@ function showManualApi() {
     el('label', { class: 'approve' },
       el('input', { type: 'checkbox', id: 'ma-approve' }),
       ' I have read the hosts above and approve them for runtime execution'),
+    learnPanel(['protocol', 'authentication', 'credentials', 'hosts', 'budget'],
+      { title: 'New to this? What each of these decides' }),
     el('div', { class: 'actions' },
       el('button', { class: 'btn primary', onclick: submit }, 'Create API'),
       el('button', { class: 'btn ghost', onclick: () => showAddApi() }, 'Cancel'))));
@@ -2661,7 +4620,17 @@ async function selectApi(apiId) {
   // The left column keeps showing whatever context we came in through: a
   // project's members, or the library. Re-deriving it from the corpus here
   // would silently drop the user out of their project.
-  if (S.view === 'project') renderProjectNav(); else await loadApis();
+  if (S.view === 'project') {
+    renderProjectNav();
+  } else {
+    // Reached from Home — a recent run, or an API that needs attention. What
+    // is now on screen is the corpus, so the area marked in the column has to
+    // be the corpus too: leaving `Home` highlighted over a list of APIs marks
+    // a place the user is no longer standing.
+    S.view = 'library';
+    navHead();
+    await loadApis();
+  }
   await loadEndpoints();
   renderMethodFilters();
   await showApiOverview();
@@ -4213,7 +6182,9 @@ async function loadHistory() {
 
 /* Routes, all linkable:
  *
- *   #/                                projects
+ *   #/                                home
+ *   #/home                            home
+ *   #/projects                        projects
  *   #/p/<project>                     one project
  *   #/p/<project>/a/<api>[/<endpoint>]
  *   #/p/<project>/r/<saved request>
@@ -4224,12 +6195,52 @@ async function loadHistory() {
  * project is navigation context, not a second identity for the API.
  */
 (async function boot() {
-  // Static markup, so it is wired once here rather than on every render of the
-  // projects landing.
-  $('#welcome-create').addEventListener('click', () => showCreateProject());
-
   try {
+    // Before anything else: is there a door, and are we through it? Every other
+    // call in this file assumes an answer to that, and a screen full of 401s is
+    // a worse way to find out than being shown the login form.
+    S.me = await api('/api/auth/me');
+
+    // The portal is the front door, and it is the *first* thing rendered. Two
+    // cases reach it: nobody is signed in, and nobody has an account yet. The
+    // third — a browser that already chose to work without accounts, this
+    // sitting — goes straight through.
+    const failure = (location.hash.match(/[?&]error=([^&]*)/) || [])[1];
+    const confirmed = (location.hash.match(/[?&]confirmed=([^&]*)/) || [])[1];
+    if ((S.me.required && !S.me.user) || (!S.me.required && !localMode())) {
+      if (confirmed) {
+        S.portalEmail = decodeURIComponent(confirmed);
+        renderPortal(
+          `${S.portalEmail} is confirmed. Sign in with the password you chose.`,
+          'info');
+      } else {
+        renderPortal(failure ? decodeURIComponent(failure) : null);
+      }
+      return;
+    }
+    document.body.classList.remove('portal-open');
+
     const parts = (location.hash || '').replace(/^#\/?/, '').split('/').filter(Boolean);
+
+    if (parts[0] === 'access') {
+      await showAccess();
+      return;
+    }
+
+    if (parts[0].startsWith('account')) {
+      await showAccount();
+      return;
+    }
+
+    if (parts[0] === 'home') {
+      await showHome();
+      return;
+    }
+
+    if (parts[0] === 'projects') {
+      await loadProjects();
+      return;
+    }
 
     if (parts[0] === 'apis') {
       await showApis();
@@ -4273,7 +6284,10 @@ async function loadHistory() {
       return;
     }
 
-    await loadProjects();
+    // `#/` is the home now, and every link written before it existed still
+    // works: those all carry a path, and a bare hash was the one route with
+    // nothing in it to preserve.
+    await showHome();
   } catch (e) {
     toast(e.message, { sticky: true });
   }

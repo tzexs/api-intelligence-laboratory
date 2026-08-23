@@ -18,6 +18,7 @@ whole-file, one entity per file, no partial updates and no merging.
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -345,6 +346,62 @@ def create_project(
 def save_project(root: Path, project: Project) -> Project:
     _write(project_dir(root, project.id) / PROJECT_FILENAME, dump_project(project))
     return project
+
+
+#: Files an operating system leaves in a directory without being asked. Removing
+#: them is not the same as removing somebody's work, and the distinction matters
+#: here: a project that was ever opened in Finder has a ``.DS_Store`` in it, and
+#: without this a perfectly ordinary delete ends in "this directory still holds
+#: files this laboratory did not write" — about a file nobody wrote on purpose.
+OS_LITTER: frozenset[str] = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
+
+
+def _clear_os_litter(directory: Path) -> None:
+    for path in directory.iterdir():
+        if path.name in OS_LITTER and path.is_file():
+            path.unlink()
+
+
+def delete_project(root: Path, project_id: str) -> None:
+    """Remove a project: its file, its saved requests and its plans.
+
+    What it deliberately does not touch is ``evidence/``. A run is a record of
+    something that actually happened -- bytes that were actually sent and
+    actually came back -- and the project is only who asked for it. Deleting the
+    asker cannot make the request un-happen, and a laboratory that erased its own
+    observations because somebody tidied a list would be worth very little.
+
+    Those runs become unattributed, which the interface renders as ``unknown``
+    rather than as "nobody": the origin they carry names a project that is gone,
+    and that is a true statement about the past.
+    """
+    target = project_dir(root, _check_id(project_id, label="project"))
+    if not (target / PROJECT_FILENAME).exists():
+        raise ProjectError(f"unknown project {project_id!r}")
+
+    # Contents first, and only the ones this module wrote. `rmtree` would
+    # remove whatever else happened to be in the directory, which for a path
+    # derived from a URL is more power than this needs.
+    for name in (REQUESTS_DIRNAME, PLANS_DIRNAME):
+        sub = target / name
+        if sub.exists():
+            for path in sub.glob("*.yaml"):
+                path.unlink()
+            _clear_os_litter(sub)
+            with suppress(OSError):
+                sub.rmdir()
+    (target / PROJECT_FILENAME).unlink()
+    _clear_os_litter(target)
+    try:
+        target.rmdir()
+    except OSError as exc:
+        # Something else is in there -- a note, an export, a stray file. The
+        # project is gone; leaving the directory is better than deleting a file
+        # nobody here put there.
+        raise ProjectError(
+            f"project {project_id!r} is removed, but {target} still holds files "
+            f"this laboratory did not write: {exc}"
+        ) from exc
 
 
 def add_member(root: Path, project_id: str, api_id: str) -> Project:

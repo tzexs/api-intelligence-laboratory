@@ -19,6 +19,11 @@
     <span class="basis observed">observed</span>
     <span class="basis absent">unknown</span>
   </div>
+  <!-- Who you are, and everything that is about you: your details, which role
+       you are working as, and the way out. In the top bar rather than in the
+       nav column, because the column is for moving between areas and an account
+       is not an area. -->
+  <div class="identity-slot" id="identity"></div>
 </header>
 
 <main class="layout">
@@ -43,28 +48,15 @@
 
   <!-- ── Workspace ───────────────────────────────────────────── -->
   <section class="pane pane-work" id="work-pane">
+    <!-- The first paint, before the Home screen has been read from the API.
+         It used to be a landing page of its own; Home does that job now, and
+         two versions of "here is what this instrument is" would drift apart.
+         The element stays because every area screen hides it by id on the way
+         in, and because a blank pane during the first fetch reads as a page
+         that failed to load. -->
     <div id="welcome" class="welcome">
-      <div class="welcome-head">
-        <h1>Open a project</h1>
-        <button class="btn primary" id="welcome-create">+ New project</button>
-      </div>
-      <p>
-        A project is your investigation: which APIs it concerns, and the
-        requests you want to keep. It <em>references</em> APIs — nothing about
-        an API is copied into it, so the same API can sit in as many projects
-        as you like without them being able to disagree about what it is.
-      </p>
-      <p>
-        This is an instrument for investigating APIs, not for consuming them.
-        Every request goes through the laboratory's planner, budget, host
-        allowlist and redactor — the same path the CLI uses.
-      </p>
-      <ul class="welcome-rules">
-        <li><strong>Unknown is shown as unknown.</strong> A gap in a specification is never rendered as <code>none</code> or <code>false</code>.</li>
-        <li><strong>Interpretation is labelled.</strong> A value guessed from a parameter name and a value the provider stated never look alike.</li>
-        <li><strong>Blocked is a result.</strong> A missing credential does not make an endpoint disappear.</li>
-        <li><strong>Secrets stay in the environment.</strong> The workbench refuses credential headers as text.</li>
-      </ul>
+      <h1>API Intelligence Workbench</h1>
+      <p>Reading the workspace…</p>
     </div>
     <div id="workspace" hidden></div>
   </section>
