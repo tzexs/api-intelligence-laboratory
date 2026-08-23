@@ -31,6 +31,9 @@ workbench = [
 snowflake = [
     "snowflake-connector-python>=3.12",
 ]
+db = [
+    "sqlalchemy>=2.0",
+]
 
 [project.scripts]
 lab = "lab.cli:app"

@@ -645,6 +645,146 @@ def experiments() -> None:
     )
 
 
+# ---------------------------------------------------------------------------
+# The database
+# ---------------------------------------------------------------------------
+#
+# Three commands and no magic: create the tables, mirror the workspace into
+# them, say what is in there. The database is a mirror -- nothing in the
+# laboratory reads it back -- so every one of these is safe to run twice and
+# safe never to run at all.
+
+db = typer.Typer(help="The database mirror. Files stay the record.")
+app.add_typer(db, name="db")
+
+
+def _database(root: Path, url: str | None):
+    from lab.db.engine import DatabaseUnavailable, engine_for
+
+    try:
+        return engine_for(root, url=url)
+    except DatabaseUnavailable as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+
+
+@db.command("init")
+def db_init(
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url", help="Overrides LAB_DATABASE_URL."),
+) -> None:
+    """Create the tables, and on PostgreSQL the policies that isolate them."""
+    from lab.db.engine import create_all, database_url, supports_row_level_security
+
+    base = _root(root)
+    engine = _database(base, url)
+    create_all(engine)
+    typer.secho(f"schema created at {url or database_url(base)}", bold=True)
+    if supports_row_level_security(engine):
+        typer.echo("  row-level security enabled on the workspace-scoped tables")
+    else:
+        # Said plainly rather than left to be assumed. A SQLite file on a laptop
+        # is not enforcing tenancy, and believing it does is worse than knowing
+        # it does not.
+        typer.secho(
+            "  this is SQLite: there is no row-level security here. Isolation is "
+            "enforced by the queries only.",
+            fg=typer.colors.YELLOW,
+        )
+
+
+@db.command("sync")
+def db_sync(
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+    organisation: str = typer.Option("local", "--organisation"),
+    name: str = typer.Option(None, "--name", help="Workspace name; defaults to the directory."),
+) -> None:
+    """Mirror this workspace into the database. Idempotent, and runs are append-only."""
+    from lab.db.sync import sync_workspace
+
+    base = _root(root)
+    engine = _database(base, url)
+    report = sync_workspace(base, engine, organisation=organisation, name=name)
+
+    typer.secho(f"workspace {report.workspace}", bold=True)
+    for table, count in sorted(report.counts.items()):
+        typer.echo(f"  {table:<22} {count}")
+    if report.skipped_runs:
+        typer.echo(f"  {'runs already synced':<22} {report.skipped_runs}")
+    for error in report.errors:
+        typer.secho(f"  ! {error}", fg=typer.colors.YELLOW)
+
+
+@db.command("account")
+def db_account(
+    email: str = typer.Argument(..., help="The address that signs in."),
+    password: str = typer.Option(..., "--password", help="Stored as a PBKDF2 digest."),
+    name: str = typer.Option(None, "--name"),
+    key: str = typer.Option(None, "--key", help="The short name typed at sign-in."),
+    role: str = typer.Option("admin", "--role", help="admin | user"),
+    root: str = RootOpt,
+) -> None:
+    """Create (or reset) an account directly, already confirmed.
+
+    For somebody with a shell on the machine. The sign-up form is the door
+    strangers come through and enforces a length floor; this takes you at your
+    word, because a password on your own laptop is your business.
+    """
+    from lab.access import accounts
+
+    base = _root(root)
+    try:
+        account = accounts.create_account(
+            base, email, password, name=name, role=role, key=key
+        )
+    except Exception as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+
+    typer.secho(f"{account.email} can sign in", bold=True)
+    typer.echo(f"  role      {account.role}")
+    typer.echo(f"  account   {account.key}")
+    typer.echo("  password  stored as a PBKDF2 digest, never as itself")
+
+
+@db.command("stats")
+def db_stats(
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """What the mirror holds, and the two questions it exists to answer."""
+    from sqlalchemy import func, select
+
+    from lab.db.engine import session_scope
+    from lab.db.models import Api, Endpoint, InputEvent, Run
+
+    engine = _database(_root(root), url)
+    with session_scope(engine) as session:
+        def counted(column, model):
+            return session.execute(
+                select(column, func.count()).group_by(column)
+                .order_by(func.count().desc())
+            ).all()
+
+        typer.secho("protocols across every endpoint", bold=True)
+        for protocol, count in counted(Endpoint.protocol, Endpoint):
+            typer.echo(f"  {protocol:<18} {count}")
+
+        typer.secho("\nauthentication across every API", bold=True)
+        for mode, count in counted(Api.auth_mode, Api):
+            typer.echo(f"  {mode:<18} {count}")
+
+        typer.secho("\npagination, where a definition declares one", bold=True)
+        for style, count in counted(Endpoint.pagination_style, Endpoint):
+            label = style or "unknown — nobody has established it"
+            typer.echo(f"  {label:<40} {count}")
+
+        runs = session.execute(select(func.count()).select_from(Run)).scalar_one()
+        events = session.execute(select(func.count()).select_from(InputEvent)).scalar_one()
+        typer.echo(f"\n{runs} run(s) · {events} input event(s) recorded")
+
+
 def main() -> None:  # pragma: no cover - console entry point
     app()
 

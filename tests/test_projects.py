@@ -66,8 +66,14 @@ def test_adding_an_api_stores_a_reference_and_nothing_else(root: Path):
     # `description` and `tags` are the project's own words about itself. They
     # pass the same test every other key here passes -- no corpus ever asserts
     # them, so nothing in this file can go stale against one.
-    assert set(raw) == {"id", "name", "description", "tags", "notes", "members",
-                        "destinations", "created_at", "updated_at"}
+    #
+    # `status` passes it too, and is the only key here that changes what the
+    # laboratory *does*: `paused` is a lock the execution path checks. It is
+    # stored rather than derived precisely because a state the laboratory could
+    # recompute would not be a lock.
+    assert set(raw) == {"id", "name", "status", "description", "tags", "notes",
+                        "members", "destinations", "created_at", "updated_at"}
+    assert raw["status"] == "active"
     assert raw["destinations"] == []
     assert raw["tags"] == []
 

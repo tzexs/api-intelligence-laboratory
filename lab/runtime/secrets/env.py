@@ -34,6 +34,7 @@ class EnvSecretProvider:
     """Reads ``os.environ``. Never writes it, never logs it."""
 
     id = "env"
+    label = "Environment variables"
     #: Reading the process environment is free, and caching it would only make
     #: an operator who has just exported a variable wait for a TTL to expire.
     cacheable = False

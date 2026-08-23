@@ -11,15 +11,34 @@ environment; none of that should be reachable from the network by accident.
 
 from __future__ import annotations
 
+import json
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from lab.access import (
+    SESSION_COOKIE,
+    SessionStore,
+    accounts,
+    authenticate,
+    google,
+    mail,
+    microsoft,
+    tokens,
+)
+from lab.access import registry as access_mod
+from lab.access.mail import LinkStore
+from lab.access.oauth import OAuthUnavailable, StateStore
+from lab.access.registry import AccessError
+from lab.access.session import AuthenticationFailed
 from lab.discover import MAX_SPEC_BYTES
 from lab.workbench import __version__
 from lab.workbench.service import (
@@ -30,6 +49,45 @@ from lab.workbench.service import (
 )
 
 STATIC_DIR = Path(__file__).parent / "static"
+
+
+def record_event(*args: Any, **kwargs: Any) -> None:
+    """Record one input event, if a mirror is configured. Never raises.
+
+    Imported lazily and wrapped here so this module has no import-time
+    dependency on SQLAlchemy: the workbench runs with the database extra
+    uninstalled, and must.
+    """
+    try:
+        from lab.db.telemetry import record_event as write
+
+        write(*args, **kwargs)
+    except Exception:  # pragma: no cover - a mirror must never block the tool
+        return
+
+
+def _telemetry_workspace(app: Any, root: Path) -> int | None:
+    """The workspace id for this root, looked up once and remembered.
+
+    ``None`` until somebody runs ``bench db sync`` — an event recorded before
+    the workspace exists is still a true event, and attributing it to a
+    workspace that has not been mirrored would be inventing one.
+    """
+    if app.state.telemetry_workspace is not None:
+        return app.state.telemetry_workspace
+    try:
+        from sqlalchemy import select
+
+        from lab.db.engine import session_scope
+        from lab.db.models import Workspace
+
+        with session_scope(app.state.telemetry_engine) as session:
+            app.state.telemetry_workspace = session.execute(
+                select(Workspace.id).filter_by(root_path=str(root))
+            ).scalar_one_or_none()
+    except Exception:  # pragma: no cover
+        app.state.telemetry_workspace = None
+    return app.state.telemetry_workspace
 
 
 class RunPayload(BaseModel):
@@ -185,6 +243,151 @@ class DestinationPayload(BaseModel):
     notes: str | None = None
 
 
+class LoginPayload(BaseModel):
+    """The one payload in this module that carries a credential value.
+
+    Stated rather than hidden. Everywhere else the rule holds absolutely: a
+    credential is named by reference and never typed into the workbench. This is
+    the workbench's own door, and proving you know the password is the mechanism
+    — there is no reference form of "I am this person".
+
+    What that costs is bounded by shape and by route: the value goes straight
+    into :func:`lab.access.session.authenticate`, is compared in constant time
+    against whatever the account's ``password_ref`` resolves to, and is dropped.
+    It is never stored, never logged, never returned, and never put in a session
+    — what the process keeps is a random token unrelated to it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    user: str
+    password: str
+
+
+class SignUpPayload(BaseModel):
+    """Creating an account: an address, a password, and the same password again.
+
+    The second payload in this module that carries a credential value, and for
+    the same unavoidable reason as :class:`LoginPayload` — a password somebody
+    is inventing cannot be a reference to anywhere, because it does not exist
+    anywhere yet. It is hashed on arrival and the plaintext is dropped.
+
+    ``confirmation`` is checked server-side as well as in the browser: a typo
+    that only the browser catches is a typo that a script does not.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: str
+    password: str
+    confirmation: str
+    name: str | None = None
+    #: Where the confirmation link should point. The browser knows which address
+    #: this workbench was actually reached on.
+    origin: str | None = None
+
+
+class RolePayload(BaseModel):
+    """Which role the signed-in account works as."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: str
+
+
+class ForgotPayload(BaseModel):
+    """Who is locked out, and where the link should point.
+
+    ``origin`` comes from the browser because it knows which address this
+    workbench was actually reached on; a link to ``127.0.0.1`` is useless in an
+    inbox read on another machine.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    user: str
+    origin: str | None = None
+
+
+class UserPayload(BaseModel):
+    """An account as the browser posts it. A reference, never a password.
+
+    ``password_ref`` names where the password lives, exactly as an API's
+    ``secret_ref`` does. ``extra="forbid"`` so a request carrying ``password``
+    is refused rather than silently accepted minus the field it thought it sent.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    role: str = "user"
+    password_ref: str
+    #: Matched against what Google returns, and where a sign-in link is sent.
+    email: str | None = None
+    description: str | None = None
+    notes: str | None = None
+
+
+class ReviewPayload(BaseModel):
+    """An admin's judgement on a submitted API, and why."""
+
+    note: str | None = None
+
+
+class ProjectStatusPayload(BaseModel):
+    """``active`` or ``paused``. A lock, checked where sending happens."""
+
+    status: str
+
+
+class ApiConfigPayload(BaseModel):
+    """An API's own settings, as the edit form posts them.
+
+    Only what a person may change about an API: what it is, where it lives, what
+    it may contact, what it costs and how it authenticates. Its endpoints are a
+    different screen, and everything an importer wrote — sources, collections,
+    coverage — is deliberately absent so that editing a URL cannot rewrite the
+    provenance of a document somebody fetched.
+
+    ``auth.secret_ref`` is a reference, as everywhere else. There is no field
+    here a credential value could occupy.
+    """
+
+    name: str | None = None
+    provider: str | None = None
+    base_url: str | None = None
+    documentation_url: str | None = None
+    allowed_hosts: list[str] | None = None
+    tier: str | None = None
+    notes: str | None = None
+    auth: dict[str, Any] = Field(default_factory=dict)
+    budget: dict[str, Any] = Field(default_factory=dict)
+
+
+class DeclaredSecretPayload(BaseModel):
+    """A credential reference a person wants written down.
+
+    The only write on the secrets screen, and the shape is the whole safety
+    argument: ``ref`` is a reference, everything else is a label, and there is no
+    field a value could occupy.
+
+    ``extra="forbid"`` rather than FastAPI's default, which is the one place in
+    this module it is worth departing from the house style. Ignoring an unknown
+    field is the right default for an evolving API and the wrong one here: a
+    client posting ``{"value": "…"}`` would get a 200 and a stored declaration,
+    and whoever wrote it would believe the laboratory now holds their credential.
+    Refusing says plainly that it does not.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    ref: str
+    description: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    notes: str | None = None
+
+
 class ProjectDestinationPayload(BaseModel):
     """Associating a workspace destination with a project. A reference only."""
 
@@ -244,11 +447,679 @@ def create_app(root: Path | None = None) -> FastAPI:
         openapi_url="/api/openapi.json",
     )
     app.state.workbench = workbench
+    #: Sessions live in this application, not in a module global: two workbenches
+    #: in one process -- which is what the test suite is -- must not be able to
+    #: see each other's.
+    app.state.sessions = SessionStore()
+    #: Pending Google sign-ins and outstanding sign-in links. In memory beside
+    #: the sessions, and for the same reason: both are credentials with a short
+    #: life, and neither should survive the process that issued it.
+    app.state.oauth_states = StateStore()
+    app.state.links = LinkStore()
+    #: The JWT signing secret for this install, and the sign-outs that have
+    #: happened since this process started. A token is valid until it expires —
+    #: the trade a stateless session makes — so signing out has to be recorded
+    #: somewhere, and in memory is honest: the list dies with the process, and
+    #: so do the tokens it was refusing.
+    app.state.jwt_secret = tokens.secret_for(workbench.root)
+    app.state.revoked: set[str] = set()
 
     @app.exception_handler(WorkbenchError)
     async def _workbench_error(request: Request, exc: WorkbenchError) -> JSONResponse:
         # A refusal is a result the engineer needs to read, not a stack trace.
+        # Stashed on the request so the telemetry middleware can record the
+        # sentence the person actually saw — our own error text is the thing
+        # most likely to be sending somebody in circles, and we cannot fix what
+        # we do not measure.
+        request.state.error_message = str(exc)
         return JSONResponse(status_code=400, content={"error": str(exc)})
+
+    # -- telemetry ----------------------------------------------------------
+    #
+    # Off unless LAB_DATABASE_URL names a database. Not "off unless SQLite is
+    # missing": the default SQLite path exists for the mirror a person asks for
+    # explicitly, and recording every keystroke into a file nobody asked for
+    # would be a surprise. See `lab/db/telemetry.py` for what is kept.
+
+    app.state.telemetry_engine = None
+    app.state.telemetry_workspace = None
+    app.state.mirror_pending = False
+    # The mirror follows the database's existence rather than a flag: if
+    # `LAB_DATABASE_URL` names one, or a `workbench.db` is already sitting
+    # beside the workspace because somebody ran `bench db init` or signed up,
+    # then this install has a database and everything written here belongs in
+    # it. A workbench that has never seen one behaves exactly as it did before
+    # any of this existed.
+    if os.environ.get("LAB_DATABASE_URL") or (workbench.root / "workbench.db").exists():
+        try:
+            from lab.db.engine import engine_for
+
+            app.state.telemetry_engine = engine_for(workbench.root)
+        except Exception:  # pragma: no cover - a mirror must never block the tool
+            app.state.telemetry_engine = None
+
+    def _mirror_soon() -> None:
+        """Push the workspace into the database, off the request's thread.
+
+        Every write here lands in the files first — they are the record — and
+        this is what stops the database being a snapshot of last Tuesday. The
+        sync is idempotent, so a burst of edits collapses into one pass: the
+        flag says "something changed", and the thread that is already running
+        will pick it up.
+
+        Off-thread and swallowed, because a mirror that can slow down or break a
+        create flow is worse than a mirror that is a second behind.
+        """
+        if app.state.telemetry_engine is None or app.state.mirror_pending:
+            return
+        app.state.mirror_pending = True
+
+        def run() -> None:
+            try:
+                from lab.db.sync import sync_workspace
+
+                sync_workspace(workbench.root, app.state.telemetry_engine)
+            except Exception:  # pragma: no cover - never blocks the instrument
+                pass
+            finally:
+                app.state.mirror_pending = False
+
+        threading.Thread(target=run, daemon=True, name="lab-db-mirror").start()
+
+    #: Bodies we do not read. An uploaded specification is megabytes of somebody
+    #: else's document, and the auth routes are the one place a password exists.
+    NO_BODY = ("/api/auth/", "/api/apis/analyze/upload")
+    MAX_BODY = 64 * 1024
+
+    @app.middleware("http")
+    async def _telemetry(request: Request, call_next):
+        engine = app.state.telemetry_engine
+        writing = request.method in {"POST", "PUT", "DELETE"}
+        path = request.url.path
+        if engine is None or not writing or not path.startswith("/api/"):
+            return await call_next(request)
+
+        fields: dict[str, Any] = {}
+        if not path.startswith(NO_BODY):
+            length = int(request.headers.get("content-length") or 0)
+            if "json" in request.headers.get("content-type", "") and length <= MAX_BODY:
+                raw = await request.body()
+
+                # Starlette's streaming body is consumed once. Re-injecting it
+                # is what lets the route read the same request afterwards.
+                async def receive():
+                    return {"type": "http.request", "body": raw, "more_body": False}
+
+                request._receive = receive
+                try:
+                    parsed = json.loads(raw or b"{}")
+                    if isinstance(parsed, dict):
+                        fields = parsed
+                except ValueError:
+                    fields = {}
+
+        started = time.monotonic()
+        response = await call_next(request)
+        elapsed = int((time.monotonic() - started) * 1000)
+
+        user = signed_in(request)
+        segments = [s for s in path.removeprefix("/api/").split("/") if s]
+        record_event(
+            engine,
+            workspace_id=_telemetry_workspace(app, workbench.root),
+            # `key` for a database account, `id` for a declared one — the same
+            # rule the session follows.
+            user_key=(getattr(user, "key", None) or user.id) if user else None,
+            surface=".".join(segments[:2])[:48] or "api",
+            action={"POST": "submitted", "PUT": "updated", "DELETE": "deleted"}[
+                request.method
+            ],
+            object_type=segments[0] if segments else None,
+            object_key=segments[1] if len(segments) > 1 else None,
+            outcome="ok" if response.status_code < 400 else "error",
+            error=getattr(request.state, "error_message", None),
+            duration_ms=elapsed,
+            fields=fields,
+        )
+        # A write that succeeded changed the workspace, so the mirror is stale
+        # until it catches up. Nothing waits for it.
+        if response.status_code < 400:
+            _mirror_soon()
+        return response
+
+    # -- who is asking ------------------------------------------------------
+    #
+    # Authentication is on exactly when an account exists. With none declared
+    # the workbench is what it has always been: one local operator on their own
+    # machine, every route open. That is not a loophole left ajar -- it is the
+    # honest description of the tool, and requiring a login before anybody has an
+    # account would only mean shipping a default password.
+
+    #: Reachable with no session, and each one for a reason. ``/api/health``
+    #: answers "is anything listening"; everything under ``/api/auth/`` is how
+    #: you *get* a session — a sign-in route behind the sign-in requirement is a
+    #: locked door with the key inside; and the page itself must load in order to
+    #: render the login form.
+    OPEN_PATHS = frozenset({"/api/health"})
+    OPEN_PREFIX = "/api/auth/"
+
+    def signed_in(request: Request):
+        """The account for this request's token, or ``None``.
+
+        The cookie is a signed JWT: the subject is verified cryptographically
+        before anything else happens, and *then* the account is read. The token
+        says who claims to be asking; the account store says what they may do —
+        a role baked into a cookie an hour ago is not authority.
+
+        Two stores, one token. An account somebody signed up for lives in the
+        database with the key ``db:<id>``; an account declared as a file keeps
+        the id it has always had. Neither has to know the other exists.
+        """
+        try:
+            claims = tokens.verify(
+                request.cookies.get(SESSION_COOKIE),
+                secret=app.state.jwt_secret,
+                revoked=app.state.revoked,
+            )
+        except tokens.TokenInvalid:
+            return None
+
+        subject = str(claims.get("sub") or "")
+        if subject.startswith("db:"):
+            return accounts.load(workbench.root, subject)
+        try:
+            return access_mod.load_user(workbench.root, subject)
+        except AccessError:
+            return None
+
+    def authentication_required() -> bool:
+        """Whether anybody has to sign in. True as soon as one account exists.
+
+        Either store counts. The question is "is there somebody whose workbench
+        this is", and an account in the database answers it exactly as a
+        declared file does.
+        """
+        if access_mod.load_users(workbench.root).enabled:
+            return True
+        return bool(accounts.accounts(workbench.root))
+
+    def require_admin(request: Request):
+        """The caller, if they may credential an API into the Store.
+
+        With authentication off there is one local operator and they are it --
+        the same person who could edit ``library/*.yaml`` by hand. With accounts
+        declared, the role is what decides, because a Store anybody can publish
+        to says nothing about anything.
+        """
+        if not authentication_required():
+            return None
+        user = signed_in(request)
+        if user is None:
+            raise HTTPException(401, "sign in first")
+        if not user.is_admin:
+            raise HTTPException(
+                403,
+                "credentialing an API into the Store is an admin action. Publishing "
+                "is the team saying this configuration is what it claims to be, and "
+                "a word anybody can give is not worth anything.",
+            )
+        return user
+
+    @app.middleware("http")
+    async def _authentication(request: Request, call_next):
+        path = request.url.path
+        # `signed_in` and not `sessions.user_for`: the second resolves declared
+        # accounts only, so a session belonging to an account somebody signed up
+        # for looked unknown here — and `user_for` *drops* a session it cannot
+        # resolve, so every request after a sign-up quietly logged the person
+        # back out. One resolver, used everywhere, is the fix and the rule.
+        if (
+            path.startswith("/api/")
+            and path not in OPEN_PATHS
+            and not path.startswith(OPEN_PREFIX)
+            and authentication_required()
+            and signed_in(request) is None
+        ):
+            return JSONResponse(
+                status_code=401,
+                content={"error": "this workbench has accounts; sign in to use it."},
+            )
+        return await call_next(request)
+
+    @app.get("/api/auth/me")
+    def whoami(request: Request) -> dict[str, Any]:
+        """Whether authentication is on, and who this browser is signed in as."""
+        user = signed_in(request)
+        return {
+            "required": authentication_required(),
+            "user": user.to_json() if user else None,
+            # With no accounts there is one local operator with every privilege.
+            # Said explicitly so the interface does not have to infer it.
+            "is_admin": user.is_admin if user else True,
+            # Which doors this build can offer. All of them are configuration of
+            # the machine, not of the workspace, so the interface asks rather
+            # than showing a button that cannot work.
+            "google": google.configured(),
+            "microsoft": microsoft.configured(),
+            "email": mail.configured(),
+            # Signing up needs somewhere to put the account.
+            "signup": accounts.available(workbench.root),
+        }
+
+    @app.post("/api/auth/login")
+    def login(payload: LoginPayload, response: Response) -> dict[str, Any]:
+        """Sign in. The password is compared and dropped; see LoginPayload.
+
+        Two stores, tried in the order that matches how somebody got here: an
+        address goes to the database, where accounts people signed up for live;
+        anything else is a declared account, whose password is a reference to a
+        vault or a shell. A workbench with only one of the two behaves exactly
+        as it did before the other existed.
+        """
+        user = None
+        first_error: Exception | None = None
+
+        # The database first, whatever was typed: it takes an address *or* a
+        # short name, so "thiago" and "thiago@example.com" both reach the same
+        # account. A declared account is tried afterwards, which is what keeps a
+        # workbench without the database extra working exactly as it did.
+        if accounts.available(workbench.root):
+            try:
+                user = accounts.sign_in(
+                    workbench.root, payload.user, payload.password
+                )
+            except AccessError as exc:
+                first_error = exc
+
+        if user is None:
+            try:
+                user = authenticate(workbench.root, payload.user, payload.password)
+            except (AuthenticationFailed, AccessError) as exc:
+                raise HTTPException(401, str(first_error or exc)) from exc
+        _sign_in(response, user)
+        return {"user": user.to_json()}
+
+    @app.post("/api/auth/logout")
+    def logout(request: Request, response: Response) -> dict[str, Any]:
+        """Sign out: revoke this token, and drop the cookie carrying it.
+
+        Both, because either alone is half a sign-out. Dropping the cookie
+        leaves a token that still verifies if it was copied; revoking without
+        dropping leaves the browser sending something dead on every request.
+        """
+        try:
+            claims = tokens.verify(
+                request.cookies.get(SESSION_COOKIE), secret=app.state.jwt_secret
+            )
+            app.state.revoked.add(claims["jti"])
+        except tokens.TokenInvalid:
+            pass
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return {"signed_out": True}
+
+    @app.post("/api/auth/role")
+    def switch_role(request: Request, payload: RolePayload) -> dict[str, Any]:
+        """Change the signed-in account's own role.
+
+        A deliberate affordance for building the product, and it is worth being
+        honest about what it is: in a finished system a person does not promote
+        themselves, an admin does it for them. Today there is one operator
+        validating both halves of an interface that does not exist yet, and
+        making them edit a YAML file to see the other half would cost more than
+        the rule protects.
+
+        It is narrow on purpose — you may change *your own* role and nothing
+        else — and the route is the seam to close when the product has real
+        organisations in it.
+        """
+        user = signed_in(request)
+        if user is None:
+            raise HTTPException(
+                400,
+                "there is no account to change. This workbench has none declared, "
+                "so the interface previews a role locally instead.",
+            )
+        if getattr(user, "key", "").startswith("db:"):
+            return accounts.set_role(workbench.root, user.key, payload.role).to_json()
+        return workbench.update_user(user.id, {**user.model_dump(), "role": payload.role})
+
+    # -- the other two doors ------------------------------------------------
+    #
+    # Google, and a one-time link by email. Both end in the same place: a
+    # session for an account somebody already declared. Neither creates an
+    # account, and neither teaches this process a password.
+
+    def _sign_in(response: Response, user) -> None:
+        """Issue the signed token this browser will carry.
+
+        `key` for a database account, `id` for a declared one — the subject is
+        whichever it is, so neither account store learns that the other exists.
+        """
+        response.set_cookie(
+            SESSION_COOKIE,
+            tokens.issue(
+                getattr(user, "key", None) or user.id,
+                secret=app.state.jwt_secret,
+                role=getattr(user, "role", "user"),
+                email=getattr(user, "email", None),
+            ),
+            httponly=True, samesite="lax", secure=False, path="/",
+        )
+
+    def _redirect_uri(request: Request, provider: str) -> str:
+        """Where the provider sends the browser back. Derived, never configured.
+
+        Built from the request's own base URL so that a workbench started on a
+        different port still works, and so there is no setting whose only use
+        would be pointing the callback somewhere else.
+        """
+        return f"{str(request.base_url).rstrip('/')}/api/auth/{provider}/callback"
+
+    #: The providers this build can offer, by the id the routes use.
+    PROVIDERS = {"google": google, "microsoft": microsoft}
+
+    @app.post("/api/auth/signup")
+    def sign_up(payload: SignUpPayload) -> dict[str, Any]:
+        """Create an account, and email the link that confirms the address.
+
+        The account exists immediately and cannot sign in until the link is
+        followed: an unverified address is a claim, not an identity. If email is
+        not configured on this machine the refusal says so rather than leaving
+        somebody waiting for a message that was never sent.
+        """
+        if not accounts.available(workbench.root):
+            raise HTTPException(
+                400,
+                "signing up needs the database extra: pip install -e '.[db]', then "
+                "restart. Accounts live in the database.",
+            )
+        try:
+            account, token = accounts.sign_up(
+                workbench.root, payload.email, payload.password, payload.confirmation,
+                name=payload.name,
+            )
+        except accounts.SignUpRefused as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+        origin = (payload.origin or "http://127.0.0.1:8765").rstrip("/")
+        link = f"{origin}/api/auth/confirm?token={token}"
+        try:
+            mail.send_confirmation(account.email, account.name, link)
+            sent = True
+            detail = (
+                f"a confirmation link is on its way to {account.email}. Follow it, "
+                f"then sign in."
+            )
+        except mail.MailUnavailable as exc:
+            # The account is real either way. Saying "check your email" when no
+            # email was sent is the worst possible answer, so the link comes back
+            # in the response — on a local install, this *is* the confirmation.
+            sent = False
+            detail = (
+                f"the account exists, but no email could be sent ({exc}). Confirm "
+                f"it with this link: {link}"
+            )
+        return {
+            "email": account.email, "sent": sent, "detail": detail,
+            "confirm_url": None if sent else link,
+        }
+
+    @app.get("/api/auth/confirm")
+    def confirm_email(token: str | None = None):
+        """Spend a confirmation link and land on the portal, ready to sign in."""
+        try:
+            account = accounts.confirm(workbench.root, token or "")
+        except AccessError as exc:
+            return RedirectResponse(
+                "/#/signin?error=" + quote(str(exc)), status_code=303
+            )
+        return RedirectResponse(
+            "/#/signin?confirmed=" + quote(account.email), status_code=303
+        )
+
+    @app.get("/api/auth/{provider}/start")
+    def provider_start(provider: str, request: Request):
+        """Send the browser to Google or Outlook. Nothing secret is in the URL."""
+        module = PROVIDERS.get(provider)
+        if module is None:
+            raise HTTPException(404, f"unknown sign-in provider {provider!r}")
+        redirect_uri = _redirect_uri(request, provider)
+        try:
+            url = module.authorization_url(
+                app.state.oauth_states.issue(redirect_uri, provider), redirect_uri
+            )
+        except OAuthUnavailable as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return RedirectResponse(url, status_code=307)
+
+    @app.get("/api/auth/{provider}/callback")
+    def provider_callback(
+        provider: str, request: Request, code: str | None = None,
+        state: str | None = None, error: str | None = None,
+    ):
+        """Come back from the provider, and sign in — creating the account if new.
+
+        Every failure lands on the portal with a message rather than a bare JSON
+        error: the browser is *here*, mid sign-in, and a raw payload is a dead
+        end for the one person who most needs a next step.
+        """
+        def refuse(message: str):
+            return RedirectResponse(f"/#/signin?error={quote(message)}", status_code=303)
+
+        module = PROVIDERS.get(provider)
+        if module is None:
+            return refuse(f"unknown sign-in provider {provider!r}")
+        label = module.MICROSOFT.label if provider == "microsoft" else "Google"
+
+        if error:
+            return refuse(f"{label} returned {error!r}. Nobody was signed in.")
+        found = app.state.oauth_states.take_full(state)
+        if found is None or found[1] != provider:
+            return refuse("that sign-in has expired or was already used. Start again.")
+        redirect_uri = found[0]
+        if not code:
+            return refuse(f"{label} sent no authorization code.")
+
+        try:
+            identity = module.exchange(code, redirect_uri)
+        except OAuthUnavailable as exc:
+            return refuse(str(exc))
+        if not identity.verified:
+            return refuse(
+                f"{label} has not verified {identity.email}, so it cannot be used "
+                f"to sign in."
+            )
+
+        # Linking happens here, and only here: `sign_in_with_provider` attaches
+        # the address to the account that already has it. There is no separate
+        # "link your Google account" step, because there is nothing for a person
+        # to decide — somebody who signs up with their work address and then
+        # arrives through that same work account is one person, and asking them
+        # to confirm it is asking them to do the join by hand.
+
+        # The database is the account store. Falling back to the declared files
+        # keeps a workbench without the database extra working exactly as it did.
+        if accounts.available(workbench.root):
+            account = accounts.sign_in_with_provider(
+                workbench.root, identity.email, provider=provider, name=identity.name
+            )
+            response = RedirectResponse("/#/home", status_code=303)
+            _sign_in(response, account)
+            return response
+
+        try:
+            user = access_mod.user_by_email(workbench.root, identity.email)
+        except AccessError as exc:
+            return refuse(str(exc))
+        response = RedirectResponse("/#/home", status_code=303)
+        _sign_in(response, user)
+        return response
+
+    @app.post("/api/auth/forgot")
+    def forgot_password(payload: ForgotPayload) -> dict[str, Any]:
+        """Email a one-time sign-in link. There is no password to reset.
+
+        Said plainly rather than dressed up as a reset: this workbench stores no
+        password, so there is nothing here to overwrite. The link signs the
+        person in; changing the password happens where the password lives.
+        """
+        try:
+            user = (
+                access_mod.user_by_email(workbench.root, payload.user)
+                if "@" in payload.user
+                else access_mod.load_user(workbench.root, payload.user)
+            )
+        except AccessError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+        token = app.state.links.issue(user.id)
+        link = str(request_base(payload)) + f"/api/auth/link?token={token}"
+        try:
+            address = mail.send_sign_in_link(user, link)
+        except mail.MailUnavailable as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {
+            "sent_to": address,
+            "detail": (
+                f"a one-time sign-in link is on its way to {address}. It works once "
+                f"and expires shortly. There is no password to reset — the value "
+                f"lives at {user.password_ref}."
+            ),
+        }
+
+    def request_base(payload: ForgotPayload) -> str:
+        """The origin the link should point at.
+
+        Taken from the payload rather than from the request because the browser
+        knows which address a person actually reached this workbench on, and a
+        link to ``127.0.0.1`` is useless in an inbox on another machine.
+        """
+        return (payload.origin or "http://127.0.0.1:8765").rstrip("/")
+
+    @app.get("/api/auth/link")
+    def sign_in_link(token: str | None = None):
+        """Spend a one-time link. Signs in, once, and never twice."""
+        user_id = app.state.links.take(token)
+        if user_id is None:
+            return RedirectResponse(
+                "/#/signin?error=" + quote(
+                    "that link has expired or was already used. Ask for another."
+                ),
+                status_code=303,
+            )
+        try:
+            user = access_mod.load_user(workbench.root, user_id)
+        except AccessError as exc:
+            return RedirectResponse(
+                "/#/signin?error=" + quote(str(exc)), status_code=303
+            )
+        response = RedirectResponse("/#/home", status_code=303)
+        _sign_in(response, user)
+        return response
+
+    @app.get("/api/account")
+    def my_account(request: Request) -> dict[str, Any]:
+        """Your own account: who you are, and which doors open it."""
+        user = signed_in(request)
+        key = getattr(user, "key", "") if user else ""
+        return {
+            "user": user.to_json() if user else None,
+            "identities": accounts.identities(workbench.root, key) if key else [],
+            "providers": [
+                {
+                    "id": name,
+                    "label": "Microsoft" if name == "microsoft" else "Google",
+                    "configured": module.configured(),
+                    # What to paste into the provider's console. Derived from the
+                    # address this request actually arrived on, because that is
+                    # what the callback will use — showing it removes the one
+                    # setup step people get wrong, and gets it wrong invisibly:
+                    # a mismatch here fails at the provider with a message about
+                    # a URI nobody can see.
+                    "redirect_uri": _redirect_uri(request, name),
+                    "client_id_env": module.MICROSOFT.client_id_env
+                    if name == "microsoft" else module.GOOGLE.client_id_env,
+                }
+                for name, module in PROVIDERS.items()
+            ],
+            # A database account can have a password; a declared one's password
+            # lives in a vault and is not ours to change.
+            "database_account": key.startswith("db:"),
+        }
+
+    # -- accounts -----------------------------------------------------------
+
+    @app.get("/api/users")
+    def list_users() -> dict[str, Any]:
+        return workbench.access()
+
+    @app.post("/api/users")
+    def create_user(request: Request, payload: UserPayload) -> dict[str, Any]:
+        """Declare an account. Takes a password reference, never a password.
+
+        Open while no account exists, which is how the first admin is created:
+        somebody with write access to this directory could add the file by hand
+        anyway, and a bootstrap that required an account to create an account
+        would have no first step. From the second account onward it is an admin
+        action, like every other change to who may sign in.
+        """
+        require_admin(request)
+        return workbench.create_user(payload.model_dump())
+
+    @app.put("/api/users/{user_id}")
+    def update_user(request: Request, user_id: str, payload: UserPayload):
+        require_admin(request)
+        return workbench.update_user(user_id, payload.model_dump())
+
+    @app.delete("/api/users/{user_id}")
+    def delete_user(request: Request, user_id: str) -> dict[str, Any]:
+        """Remove an account. Its tokens stop resolving to anybody immediately.
+
+        There is nothing to revoke by hand: ``signed_in`` reads the account
+        after verifying the token, so a token whose subject no longer exists
+        resolves to nobody on the very next request. That is the property worth
+        having — a deleted account cannot be used, whatever is in the cookie.
+        """
+        require_admin(request)
+        return workbench.delete_user(user_id)
+
+    # -- the library and the Store ------------------------------------------
+
+    @app.get("/api/library")
+    def library(request: Request) -> dict[str, Any]:
+        """My library, the Store, and what is waiting to be reviewed."""
+        return workbench.library(signed_in(request))
+
+    @app.post("/api/library/{api_id}/submit")
+    def submit_api(api_id: str, request: Request, payload: ReviewPayload | None = None):
+        return workbench.submit_api(
+            api_id, signed_in(request), payload.note if payload else None
+        )
+
+    @app.post("/api/library/{api_id}/approve")
+    def approve_api(api_id: str, request: Request, payload: ReviewPayload | None = None):
+        """Credential an API into the Store. Admin only."""
+        return workbench.review_api(
+            api_id, approve=True, user=require_admin(request),
+            note=payload.note if payload else None,
+        )
+
+    @app.post("/api/library/{api_id}/reject")
+    def reject_api(api_id: str, request: Request, payload: ReviewPayload | None = None):
+        """Decline a submission, with the reason the submitter will read."""
+        return workbench.review_api(
+            api_id, approve=False, user=require_admin(request),
+            note=payload.note if payload else None,
+        )
+
+    @app.post("/api/library/{api_id}/withdraw")
+    def withdraw_api(api_id: str, request: Request) -> dict[str, Any]:
+        return workbench.withdraw_api(api_id, signed_in(request))
+
+    @app.post("/api/library/{api_id}/import")
+    def import_api(api_id: str, request: Request) -> dict[str, Any]:
+        """Take a published API into your own library. Copies nothing."""
+        return workbench.import_api(api_id, signed_in(request))
 
     # -- catalog -----------------------------------------------------------
 
@@ -261,6 +1132,16 @@ def create_app(root: Path | None = None) -> FastAPI:
             "api_count": len(workbench.api_ids()),
         }
 
+    @app.get("/api/home")
+    def home() -> dict[str, Any]:
+        """The workspace in one payload: counts, what needs attention, recent runs.
+
+        Assembled from the same calls the area screens use — see
+        ``Workbench.home`` — so this route cannot hold an opinion about the
+        workspace that the screen owning that fact would disagree with.
+        """
+        return workbench.home()
+
     @app.get("/api/apis")
     def list_apis() -> dict[str, Any]:
         return {"apis": workbench.catalog()}
@@ -268,6 +1149,18 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.get("/api/apis/{api_id}")
     def get_api(api_id: str) -> dict[str, Any]:
         return workbench.api_detail(api_id)
+
+    @app.put("/api/apis/{api_id}")
+    def update_api(api_id: str, payload: ApiConfigPayload) -> dict[str, Any]:
+        """Edit the API's own configuration. Its endpoints are not touched."""
+        return workbench.update_api_config(
+            api_id, payload.model_dump(exclude_none=True)
+        )
+
+    @app.delete("/api/apis/{api_id}")
+    def delete_api(api_id: str) -> dict[str, Any]:
+        """Remove the API's definitions from the corpus. Recorded runs are kept."""
+        return workbench.delete_api(api_id)
 
     # -- adding an API the laboratory does not hold yet ---------------------
     #
@@ -305,10 +1198,34 @@ def create_app(root: Path | None = None) -> FastAPI:
     def list_secrets() -> dict[str, Any]:
         """Every credential reference the workspace declares, and its state.
 
-        An inventory. There is deliberately no POST: a value never enters this
-        process through the interface.
+        An inventory. The POST beside it takes a *reference* and has no field a
+        value could occupy — see :class:`DeclaredSecretPayload`. A credential
+        value never enters this process through the interface.
         """
         return workbench.secrets()
+
+    @app.post("/api/secrets")
+    def declare_secret(payload: DeclaredSecretPayload) -> dict[str, Any]:
+        """Write down a reference. Creates nothing in any store."""
+        return workbench.create_declared_secret(payload.model_dump())
+
+    @app.get("/api/secrets/browse")
+    def browse_secrets(
+        provider: str, scope: str = ""
+    ) -> dict[str, Any]:
+        """What a store holds, by name.
+
+        A GET because it reads, and it reads *names*: every provider implements
+        this on its store's own list API, none of which returns secret material.
+        Declared before ``/api/secrets/{secret_id}`` so ``browse`` cannot be read
+        as an id.
+        """
+        return workbench.browse_secrets(provider, scope)
+
+    @app.delete("/api/secrets/{secret_id}")
+    def undeclare_secret(secret_id: str) -> dict[str, Any]:
+        """Remove the declaration. Nothing is deleted from any store."""
+        return workbench.delete_declared_secret(secret_id)
 
     @app.post("/api/apis/manual")
     def create_api_manual_route(payload: ManualApiPayload) -> dict[str, Any]:
@@ -493,6 +1410,22 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.get("/api/projects/{project_id}")
     def get_project(project_id: str) -> dict[str, Any]:
         return workbench.project_detail(project_id)
+
+    @app.put("/api/projects/{project_id}/status")
+    def set_project_status(
+        project_id: str, payload: ProjectStatusPayload
+    ) -> dict[str, Any]:
+        """Lock or unlock a project.
+
+        ``paused`` is enforced on the path that spends a request, not here: see
+        ``Workbench._refuse_if_paused``. This route only records the decision.
+        """
+        return workbench.set_project_status(project_id, payload.status)
+
+    @app.delete("/api/projects/{project_id}")
+    def delete_project(project_id: str) -> dict[str, Any]:
+        """Remove a project, its saved requests and its plans. Runs are kept."""
+        return workbench.delete_project(project_id)
 
     @app.post("/api/projects/{project_id}/apis")
     def add_api(project_id: str, payload: MemberPayload) -> dict[str, Any]:

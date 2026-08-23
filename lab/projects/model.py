@@ -203,6 +203,16 @@ class SavedRequest(BaseModel):
         return self.model_copy(update={**updates, "updated_at": now()})
 
 
+#: A project that runs. The state every project is created in.
+ACTIVE = "active"
+#: A safety lock. Nothing attributed to this project may be sent -- not a
+#: request, not a plan, and not a schedule when schedules exist. See
+#: :attr:`Project.status`.
+PAUSED = "paused"
+
+PROJECT_STATUSES: frozenset[str] = frozenset({ACTIVE, PAUSED})
+
+
 class Project(BaseModel):
     """A user's investigation: which APIs it concerns, and nothing more.
 
@@ -216,6 +226,16 @@ class Project(BaseModel):
 
     id: str
     name: str
+    #: ``active`` or ``paused``. A lock, not a label: everything that could send
+    #: a request on this project's behalf checks it and refuses, so pausing is a
+    #: guarantee rather than a note somebody might not read. It is stored here,
+    #: on the project, precisely so that a future scheduler cannot run something
+    #: this flag was set to stop -- the check lives with the thing being stopped.
+    #:
+    #: Deliberately not derived from anything. Every other state on this screen
+    #: is computed from what the project holds; this one is a person's decision,
+    #: and a decision the laboratory could recompute would not be a lock.
+    status: str = ACTIVE
     #: One line, shown wherever the project is listed. Deliberately not the same
     #: field as ``notes``: a description says what the project is and is read by
     #: somebody deciding whether to open it; notes are working scratch and are
@@ -235,6 +255,19 @@ class Project(BaseModel):
     destinations: tuple[DestinationRef, ...] = ()
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
+
+    @field_validator("status")
+    @classmethod
+    def _known_status(cls, value: str) -> str:
+        if value not in PROJECT_STATUSES:
+            raise ValueError(
+                f"unknown project status {value!r}; known: {sorted(PROJECT_STATUSES)}"
+            )
+        return value
+
+    @property
+    def paused(self) -> bool:
+        return self.status == PAUSED
 
     @field_validator("tags", mode="before")
     @classmethod

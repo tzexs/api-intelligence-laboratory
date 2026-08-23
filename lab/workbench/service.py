@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import secrets
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -30,6 +31,9 @@ from typing import Any
 
 import yaml
 
+from lab.access import registry as access_mod
+from lab.access.model import ROLES, User
+from lab.access.registry import AccessError
 from lab.bench import evidence as evidence_mod
 from lab.bench import registry as bench_mod
 from lab.bench.constraints import applicable_constraints
@@ -54,6 +58,7 @@ from lab.bench.registry import BenchApi, BenchError, load_bench_api
 from lab.bench.runner import EvaluationCorpusGuard, RunOutcome, run_endpoints
 from lab.bench.security import AuthCandidate, Match, best_match
 from lab.bench.serialize import dump_endpoint
+from lab.bench.shape import api_shape
 from lab.bench.state import api_surface, endpoint_state, read_history
 from lab.core.paths import records_at
 from lab.core.redaction import (
@@ -85,14 +90,32 @@ from lab.discover import (
 # one proposes a whole API's configuration. Two very different things that a
 # bare `propose` in this module would make look like one.
 from lab.discover import propose as propose_api_config
+from lab.library import registry as library_mod
+from lab.library.model import PERSONAL, PUBLISHED, REJECTED, SUBMITTED, LibraryEntry
+from lab.library.registry import LibraryError
 from lab.profiles import AuthProfile, ProfileError
 from lab.profiles import registry as profiles_mod
 from lab.profiles.model import DESTINATION
 from lab.projects import registry as projects_mod
-from lab.projects.model import DateWindow, IngestionPlan, Project, SavedRequest
+from lab.projects.model import (
+    PROJECT_STATUSES,
+    DateWindow,
+    IngestionPlan,
+    Project,
+    SavedRequest,
+)
 from lab.projects.registry import ProjectError
 from lab.runtime.auth import AuthConfig, AuthMode
 from lab.runtime.secrets import SecretStatus
+
+# The workspace's *declared* credential references, and what a store holds.
+# Both are made of names: this module can read an inventory and browse a vault,
+# and still has no route to a value -- which `tests/test_secrets.py` asserts
+# structurally rather than trusting.
+from lab.secrets import catalog as secret_catalog_mod
+from lab.secrets import registry as declared_mod
+from lab.secrets.model import DeclaredSecret
+from lab.secrets.registry import SecretRegistryError
 
 #: Header names the workbench refuses to accept from the browser.
 #:
@@ -121,6 +144,18 @@ def refused_header_reason(name: str) -> str | None:
 # Loading
 # ---------------------------------------------------------------------------
 
+
+#: What the API settings form may change, and nothing else.
+#:
+#: Everything an *importer* wrote is absent: ``sources``, ``collections``,
+#: ``study_paths``, ``coverage``. Those record what was acquired and what the
+#: research expects, and a person editing a base URL must not be able to
+#: silently rewrite the provenance of a document somebody fetched. ``auth`` and
+#: ``budget`` are edited too, as nested blocks — see ``update_api_config``.
+EDITABLE_API_KEYS: frozenset[str] = frozenset({
+    "name", "provider", "base_url", "documentation_url", "allowed_hosts",
+    "tier", "notes",
+})
 
 #: How long an unfinished "New API" draft is kept. It holds a fetched
 #: specification and its analysis while a person reviews the proposal, and it is
@@ -232,9 +267,24 @@ class Workbench:
             "endpoint_count": len(api.endpoints),
             "runnable_count": len(api.runnable()),
             "methods": dict(sorted(methods.items())),
+            # How this API is actually called, aggregated over its endpoints. A
+            # list of APIs is read to decide which one to open, and "318
+            # endpoints" says nothing about whether opening it means SOAP
+            # envelopes or a GET with a key in a header.
+            "shape": api_shape(api),
             "specifications": self._specifications(spec.id),
             "targets": self._targets(api),
             "auth": self._credential(api),
+            # Where a credential would travel, as configured. Beside `auth`
+            # rather than inside it: `credential_view` is the shape four screens
+            # share, and it answers "is there a credential and can we reach it".
+            # These three answer "where would it go", which only the settings
+            # form asks — and none of them is a value.
+            "auth_placement": {
+                "header_name": spec.auth.header_name,
+                "query_param": spec.auth.query_param,
+                "scheme": spec.auth.scheme,
+            },
             "budget": {
                 "max_requests": spec.budget.max_requests,
                 "min_interval_seconds": spec.budget.min_interval_seconds,
@@ -244,6 +294,11 @@ class Workbench:
             "run_count": len(runs),
             "last_run": runs[-1].name if runs else None,
             "notes": " ".join(spec.notes.split()) if spec.notes else None,
+            # Whose API this is, and whether the team has vouched for it. Read
+            # from `library/`, never from `api.yaml`: publication is a fact about
+            # people, and an operator editing a URL must not look like the team
+            # changing its endorsement.
+            "library": library_mod.entry_for(self.root, spec.id).to_json(),
         }
 
     def _credential(self, api: BenchApi, target: Any = None) -> dict[str, Any]:
@@ -986,8 +1041,32 @@ class Workbench:
         ]
         return out
 
+    def _refuse_if_paused(self, project_id: str | None) -> None:
+        """A paused project sends nothing. Checked here, where sending happens.
+
+        Not at the button, and not in the browser. A lock enforced by the screen
+        that offers the action is a lock that a second screen, a saved link or a
+        future scheduler walks straight past -- so the check sits on the one path
+        that spends a request, and everything upstream of it inherits the
+        guarantee for free.
+        """
+        if not project_id:
+            return
+        try:
+            project = projects_mod.load_project(self.root, project_id)
+        except ProjectError:
+            # An origin naming a project that is gone is unattributed, which is
+            # not a lock. The run itself is unaffected.
+            return
+        if project.paused:
+            raise WorkbenchError(
+                f"project {project.name!r} is paused, so nothing may be sent on its "
+                f"behalf. Nothing was sent. Set it back to active to run again."
+            )
+
     def execute(self, api_id: str, endpoint_id: str, request: RunRequest) -> dict[str, Any]:
         """Run the selected experiments. The only path to a real request."""
+        self._refuse_if_paused(request.project)
         api, endpoint = self.endpoint(api_id, endpoint_id)
         request.reject_refused_headers()
         target = self._target(api, request.target)
@@ -1298,10 +1377,15 @@ class Workbench:
             raise value
         return value
 
-    def projects(self) -> list[dict[str, Any]]:
-        """Every project, with the counts the entry screen shows."""
+    def projects(self, cache: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """Every project, with the counts the entry screen shows.
+
+        ``cache`` is the per-call :class:`BenchApi` cache, accepted from outside
+        so the home screen -- which reads the corpus for its own counts -- does
+        not make every project re-read the same 318 endpoint files.
+        """
         out: list[dict[str, Any]] = []
-        cache: dict[str, Any] = {}
+        cache = cache if cache is not None else {}
         for project_id in projects_mod.project_ids(self.root):
             try:
                 project = projects_mod.load_project(self.root, project_id)
@@ -1309,6 +1393,7 @@ class Workbench:
                 out.append({"id": project_id, "name": project_id, "error": str(exc)})
                 continue
             members = [self._member(m.api, cache) for m in project.members]
+            requests = projects_mod.load_requests(self.root, project_id).requests
             out.append(
                 {
                     "id": project.id,
@@ -1316,17 +1401,62 @@ class Workbench:
                     "description": project.description,
                     "tags": list(project.tags),
                     "notes": project.notes,
+                    "status": project.status,
+                    "state": _project_state(project, members, requests),
+                    # Which APIs, not just how many. A count answers "is this
+                    # project empty"; the names answer "is this the project I am
+                    # looking for", which is the question a list is read to
+                    # settle. Resolved through the same `_member` call the
+                    # project screen uses, so a dangling reference is a state
+                    # here too rather than a name that quietly disappears.
+                    "apis": [
+                        {"api_id": m["api_id"], "name": m["name"], "state": m["state"]}
+                        for m in members
+                    ],
                     "api_count": len(members),
                     "endpoint_count": sum(m["endpoint_count"] for m in members),
                     "run_count": sum(m["run_count"] for m in members),
-                    "saved_request_count": len(
-                        projects_mod.load_requests(self.root, project_id).requests
-                    ),
+                    "saved_request_count": len(requests),
+                    "destination_count": len(project.destinations),
                     "created_at": project.created_at.isoformat(),
                     "updated_at": project.updated_at.isoformat(),
                 }
             )
         return out
+
+    def set_project_status(self, project_id: str, status: str) -> dict[str, Any]:
+        """Lock or unlock a project. The lock is checked where sending happens.
+
+        Pausing is not a label on a list. ``execute`` and ``run_plan`` both refuse
+        for a paused project, so the guarantee holds for anything that runs on
+        the project's behalf -- including a scheduler that does not exist yet,
+        because the check lives with the thing being stopped rather than with the
+        thing doing the asking.
+        """
+        if status not in PROJECT_STATUSES:
+            raise WorkbenchError(
+                f"unknown project status {status!r}; known: {sorted(PROJECT_STATUSES)}"
+            )
+        project = self.project(project_id)
+        stored = projects_mod.save_project(
+            self.root,
+            project.model_copy(update={"status": status, "updated_at": datetime.now(UTC)}),
+        )
+        return {"id": stored.id, "status": stored.status}
+
+    def delete_project(self, project_id: str) -> dict[str, Any]:
+        """Remove a project, its saved requests and its plans. Runs are kept.
+
+        Evidence is not the project's to delete: a run recorded what was actually
+        sent and what actually came back, and the project was only who asked.
+        Those runs become unattributed, which is a true statement about the past.
+        """
+        self.project(project_id)
+        try:
+            projects_mod.delete_project(self.root, project_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return {"deleted": project_id}
 
     def project(self, project_id: str) -> Project:
         try:
@@ -1348,12 +1478,15 @@ class Workbench:
         plans = projects_mod.load_plans(self.root, project_id)
         all_profiles = profiles_mod.load_profiles(self.root)
         cache: dict[str, Any] = {}
+        members = [self._member(m.api, cache) for m in project.members]
         return {
             "id": project.id,
             "name": project.name,
             "description": project.description,
             "tags": list(project.tags),
             "notes": project.notes,
+            "status": project.status,
+            "state": _project_state(project, members, loaded.requests),
             "created_at": project.created_at.isoformat(),
             "updated_at": project.updated_at.isoformat(),
             "members": [
@@ -2036,6 +2169,10 @@ class Workbench:
         identity silently duplicates or drops rows.
         """
         project = self.project(project_id)
+        # Before anything is read, planned or connected to. A plan run spends a
+        # request *and* writes to a warehouse, which is exactly the pair of
+        # consequences the lock exists to prevent.
+        self._refuse_if_paused(project_id)
         try:
             plan = projects_mod.load_plan(self.root, project_id, plan_id)
         except ProjectError as exc:
@@ -2502,6 +2639,405 @@ class Workbench:
             "api": self._catalog_entry(self.api(result.api_id)),
         }
 
+    # -- home ---------------------------------------------------------------
+
+    def home(self) -> dict[str, Any]:
+        """The workspace in one screen: what exists, what is wrong, what happened.
+
+        Three questions, in that order, and the middle one is why this screen is
+        worth building at all.
+
+        *What exists* is a set of counts, and on its own it is a dashboard --
+        pleasant and not very useful. *What is wrong* is the part that changes
+        what somebody does next: a credential the machine cannot reach, a
+        destination half configured, a project pointing at an API that is no
+        longer in the corpus. Every one of those is invisible from the area
+        screens until you open the exact row it lives on, and each is a run that
+        will fail later rather than a mistake that is caught now.
+
+        Nothing here is a new fact. Every item is read through the same call the
+        area that owns it uses -- ``projects``, ``catalog``, ``secrets``,
+        destinations, profiles -- so this screen cannot develop its own opinion
+        about the workspace, and a state repaired elsewhere disappears from here
+        without anything being told.
+
+        And it costs one corpus read: the :class:`BenchApi` cache is threaded
+        through ``projects`` and the catalog loop, because a landing page that
+        parsed Elexon's 318 endpoint files twice would be the slowest screen in
+        the instrument.
+        """
+        cache: dict[str, Any] = {}
+        projects = self.projects(cache=cache)
+        profiles = profiles_mod.load_profiles(self.root)
+        destinations = destinations_mod.load_destinations(self.root)
+        inventory = self.secrets()
+
+        attention: list[dict[str, Any]] = []
+
+        def flag(severity: str, title: str, detail: str, view: str, **where: Any) -> None:
+            attention.append(
+                {"severity": severity, "title": title, "detail": detail,
+                 "view": view, **where}
+            )
+
+        # -- the corpus ------------------------------------------------------
+        endpoint_total = 0
+        run_total = 0
+        apis: list[dict[str, Any]] = []
+        for api_id in self.api_ids():
+            try:
+                api = self._cached_api(api_id, cache)
+            except WorkbenchError as exc:
+                flag("blocked", f"{api_id} does not load", str(exc), "apis", api_id=api_id)
+                apis.append({"id": api_id, "error": str(exc)})
+                continue
+            runs = evidence_mod.run_dirs(self.root, api_id)
+            endpoint_total += len(api.endpoints)
+            run_total += len(runs)
+            credential = self._credential(api)
+            apis.append({
+                "id": api_id,
+                "name": api.spec.name,
+                "provider": api.spec.provider,
+                "endpoint_count": len(api.endpoints),
+                "run_count": len(runs),
+                "auth": credential,
+            })
+            if not api.endpoints:
+                flag("warn", f"{api.spec.name} has no endpoints",
+                     "the specification has not been imported yet, so nothing in "
+                     "this API can be called", "apis", api_id=api_id)
+
+        # -- credentials -----------------------------------------------------
+        #
+        # Two states, two different next actions, and the whole reason the
+        # tri-state exists: `absent` sends somebody to create a secret,
+        # `unresolved` sends them to fix a credential, a network or an SDK.
+        for row in inventory["secrets"]:
+            used = ", ".join(f"{u['kind']} {u['name']}" for u in row["used_by"][:3])
+            if row["status"] == str(SecretStatus.ABSENT):
+                flag("blocked", f"no credential at {row['ref']}",
+                     f"{row['detail']} Used by: {used or 'nothing yet'}.", "secrets",
+                     ref=row["ref"])
+            elif row["status"] == str(SecretStatus.UNRESOLVED):
+                flag("warn", f"{row['ref']} could not be checked",
+                     f"{row['detail']} Used by: {used or 'nothing yet'}.", "secrets",
+                     ref=row["ref"])
+            if row.get("redaction_risk"):
+                flag("blocked", f"{row['ref']} is too short to redact",
+                     "the value behind this reference is shorter than the redactor "
+                     "will register, so it would be written into evidence verbatim",
+                     "secrets", ref=row["ref"])
+
+        # -- destinations, profiles, projects --------------------------------
+        for destination in destinations.destinations:
+            if missing := destination.missing_config:
+                flag("warn", f"{destination.name} is not configured",
+                     f"still needed before a connection can be attempted: "
+                     f"{', '.join(missing)}", "destinations", destination_id=destination.id)
+            elif destination.auth_profile_id is None:
+                flag("warn", f"{destination.name} has no credential",
+                     "no authentication profile is selected, so there is nothing to "
+                     "present when connecting", "destinations",
+                     destination_id=destination.id)
+
+        for project in projects:
+            if project.get("error"):
+                flag("blocked", f"{project['name']} does not load",
+                     project["error"], "projects", project_id=project["id"])
+                continue
+            for member in project.get("apis", []):
+                if member["state"] in {"missing", "invalid"}:
+                    flag("warn", f"{project['name']} references {member['api_id']}",
+                         f"that API is {member['state']} in this laboratory; the "
+                         f"project keeps the reference", "projects",
+                         project_id=project["id"])
+
+        for label, errors, view in (
+            ("A profile file could not be read", profiles.errors, "profiles"),
+            ("A destination file could not be read", destinations.errors, "destinations"),
+            ("A declared secret file could not be read", inventory["errors"], "secrets"),
+        ):
+            for error in errors:
+                flag("blocked", label, error, view)
+
+        return {
+            "root": str(self.root),
+            "counts": {
+                "projects": len([p for p in projects if not p.get("error")]),
+                "apis": len(apis),
+                "endpoints": endpoint_total,
+                "runs": run_total,
+                "saved_requests": sum(p.get("saved_request_count", 0) for p in projects),
+                "profiles": len(profiles.profiles),
+                "destinations": len(destinations.destinations),
+                "secrets": len(inventory["secrets"]),
+                "declared_secrets": len(inventory["declared"]),
+            },
+            "credentials": {
+                state: len([r for r in inventory["secrets"] if r["status"] == state])
+                for state in (str(s) for s in SecretStatus)
+            },
+            # Ordered so what blocks a run is above what merely needs attention,
+            # and stable within a severity: this list is read top-down, and a
+            # redraw that reshuffles it makes it unreadable.
+            "attention": sorted(attention, key=lambda a: (a["severity"] != "blocked",)),
+            "recent_runs": self.recent_runs(limit=8),
+            "projects": projects,
+            "apis": apis,
+        }
+
+    def recent_runs(self, *, limit: int = 8, per_api: int = 8) -> list[dict[str, Any]]:
+        """The newest runs across every API, with who asked for each.
+
+        Read out of the evidence tree, like ``project_runs``, and bounded twice:
+        the newest ``per_api`` directories per API are considered at all, and the
+        merged list is cut to ``limit``. A landing page must not get slower every
+        time somebody runs something.
+        """
+        rows: list[dict[str, Any]] = []
+        for api_id in self.api_ids():
+            for run_dir in evidence_mod.run_dirs(self.root, api_id)[-per_api:]:
+                manifest = evidence_mod.read_manifest(run_dir)
+                bench = manifest.get("bench") or {}
+                origin = bench.get("origin") or {}
+                rows.append({
+                    "api_id": api_id,
+                    "run_id": run_dir.name,
+                    "started_at": manifest.get("started_at"),
+                    "request_count": manifest.get("request_count", 0),
+                    "dry_run": bench.get("dry_run", False),
+                    # A run recorded before origins existed carries none. That is
+                    # unknown, and rendered as unknown -- not as "nobody".
+                    "project": origin.get("project"),
+                    "saved_request": origin.get("saved_request"),
+                })
+        rows.sort(key=lambda r: (r["started_at"] or "", r["run_id"]), reverse=True)
+        return rows[:limit]
+
+    # -- accounts and roles -------------------------------------------------
+    #
+    # The workbench reads accounts and writes them; it never reads a password.
+    # Signing in lives in `lab.access.session`, which is the only module that
+    # resolves the reference an account names -- the same separation the rest of
+    # this file keeps for an API's credential.
+
+    def access(self) -> dict[str, Any]:
+        """Who may sign in, and whether signing in is required at all.
+
+        ``enabled`` is derived rather than configured: authentication is on
+        exactly when an account exists. A flag beside the accounts could disagree
+        with them, and the disagreement that matters -- flag off, accounts
+        present -- is an open door somebody believes is shut.
+        """
+        loaded = access_mod.load_users(self.root)
+        return {
+            "enabled": loaded.enabled,
+            "users": [
+                {
+                    **u.to_json(),
+                    # Whether this machine can reach the password *right now*,
+                    # through the same status call every credential surface uses.
+                    # Without it, "I declared an account and cannot sign in" is
+                    # invisible: the account is fine and the environment is not,
+                    # and only one of those two is worth looking at.
+                    "credential": AuthConfig(
+                        secret_ref=u.password_ref, mode=AuthMode.BEARER
+                    ).credential().to_json(),
+                }
+                for u in loaded.users
+            ],
+            "roles": sorted(ROLES),
+            "errors": list(loaded.errors),
+        }
+
+    def create_user(self, config: dict[str, Any]) -> dict[str, Any]:
+        """Declare an account. Takes a password *reference*, never a password."""
+        try:
+            user = User(
+                id="pending",
+                name=str(config.get("name") or "").strip(),
+                role=str(config.get("role") or "user"),
+                password_ref=str(config.get("password_ref") or "").strip(),
+                email=(config.get("email") or None),
+                description=(config.get("description") or None),
+                notes=(config.get("notes") or None),
+            )
+        except Exception as exc:
+            raise WorkbenchError(str(exc)) from exc
+        if not user.name:
+            raise WorkbenchError("an account needs a name")
+        try:
+            return access_mod.create_user(self.root, user).to_json()
+        except AccessError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+    def update_user(self, user_id: str, config: dict[str, Any]) -> dict[str, Any]:
+        try:
+            existing = access_mod.load_user(self.root, user_id)
+            updated = existing.touched(
+                name=str(config.get("name") or existing.name).strip(),
+                role=str(config.get("role") or existing.role),
+                password_ref=str(
+                    config.get("password_ref") or existing.password_ref
+                ).strip(),
+                email=(config.get("email") or None),
+                description=(config.get("description") or None),
+                notes=(config.get("notes") or None),
+            )
+            return access_mod.update_user(self.root, updated).to_json()
+        except AccessError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        except Exception as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+    def delete_user(self, user_id: str) -> dict[str, Any]:
+        """Remove an account. Deleting the last one turns authentication off.
+
+        Said plainly in the response rather than prevented. Refusing to delete
+        the last account is how somebody gets locked out of a tool running on
+        their own laptop, and the workbench states which mode it is in on every
+        screen anyway.
+        """
+        try:
+            access_mod.delete_user(self.root, user_id)
+        except AccessError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        remaining = access_mod.load_users(self.root)
+        return {
+            "deleted": user_id,
+            "enabled": remaining.enabled,
+            "detail": (
+                None if remaining.enabled
+                else "that was the last account, so authentication is off again and "
+                     "this workbench is a single-operator local tool."
+            ),
+        }
+
+    # -- the library and the Store ------------------------------------------
+
+    def _library_entry(self, api_id: str) -> LibraryEntry:
+        try:
+            return library_mod.entry_for(self.root, api_id)
+        except LibraryError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+    def library(self, user: User | None = None) -> dict[str, Any]:
+        """Both libraries, and the queue between them.
+
+        One payload rather than three routes, because the three lists are three
+        readings of one set: what I hold, what the team has vouched for, and what
+        is waiting for somebody to decide. Splitting them would let a screen show
+        an API as published in one panel and pending in another.
+        """
+        entries = library_mod.load_library(self.root)
+        by_id = entries.by_id()
+        user_id = user.id if user else None
+
+        mine: list[dict[str, Any]] = []
+        store: list[dict[str, Any]] = []
+        review: list[dict[str, Any]] = []
+        for api_id in self.api_ids():
+            entry = by_id.get(api_id) or LibraryEntry(api_id=api_id)
+            try:
+                row = self._catalog_entry(self.api(api_id))
+            except WorkbenchError as exc:
+                row = {"id": api_id, "name": api_id, "error": str(exc)}
+            row = {**row, "library": entry.to_json()}
+            if entry.held_by(user_id):
+                mine.append(row)
+            if entry.state == PUBLISHED:
+                store.append(row)
+            if entry.state == SUBMITTED:
+                review.append(row)
+
+        return {
+            "mine": mine,
+            "store": store,
+            "review": review,
+            "errors": list(entries.errors),
+        }
+
+    def submit_api(self, api_id: str, user: User | None, note: str | None = None):
+        """Offer an API to the Store. Anybody may ask; nobody self-approves."""
+        self.api(api_id)
+        entry = self._library_entry(api_id)
+        if entry.state == PUBLISHED:
+            raise WorkbenchError(f"{api_id!r} is already in the Store")
+        stored = library_mod.save_entry(self.root, entry.touched(
+            state=SUBMITTED,
+            owner=entry.owner or (user.id if user else None),
+            submitted_by=(user.id if user else None),
+            submitted_at=datetime.now(UTC),
+            review_note=None,
+        ))
+        return stored.to_json()
+
+    def review_api(
+        self, api_id: str, *, approve: bool, user: User | None, note: str | None = None
+    ) -> dict[str, Any]:
+        """Credential an API into the Store, or decline it with a reason.
+
+        The one action a ``user`` cannot take, and the reason the role exists:
+        publication is the team saying this configuration is what it claims to
+        be. The route enforces the role; this method records the judgement.
+
+        A refusal is recorded rather than silently reverting to ``personal``,
+        because the person who submitted it needs the answer and the reason more
+        than the queue needs to be short.
+        """
+        self.api(api_id)
+        entry = self._library_entry(api_id)
+        if entry.state != SUBMITTED:
+            raise WorkbenchError(
+                f"{api_id!r} is {entry.state!r}, not submitted, so there is nothing "
+                f"to review"
+            )
+        stored = library_mod.save_entry(self.root, entry.touched(
+            state=PUBLISHED if approve else REJECTED,
+            reviewed_by=(user.id if user else None),
+            reviewed_at=datetime.now(UTC),
+            review_note=note,
+        ))
+        return stored.to_json()
+
+    def withdraw_api(self, api_id: str, user: User | None) -> dict[str, Any]:
+        """Take an API back out of the Store, or cancel a submission.
+
+        Anyone who imported it keeps it. Withdrawing says "stop offering this",
+        not "reach into other people's libraries and remove it" -- the second
+        would make an import something that can disappear underneath somebody
+        mid-integration.
+        """
+        entry = self._library_entry(api_id)
+        if entry.state == PERSONAL:
+            raise WorkbenchError(f"{api_id!r} is not offered to the Store")
+        stored = library_mod.save_entry(self.root, entry.touched(
+            state=PERSONAL, review_note=None,
+        ))
+        return stored.to_json()
+
+    def import_api(self, api_id: str, user: User | None) -> dict[str, Any]:
+        """Take a published API into your own library. Copies nothing.
+
+        The API stays exactly where it is, in ``corpus/``, defined once. What is
+        recorded is that this person holds it -- the same reference-not-a-copy
+        rule a project follows, one level up.
+        """
+        self.api(api_id)
+        entry = self._library_entry(api_id)
+        if entry.state != PUBLISHED:
+            raise WorkbenchError(
+                f"{api_id!r} is not in the Store, so there is nothing to import. "
+                f"Only an API an admin has credentialed can be taken from it."
+            )
+        if user is None:
+            raise WorkbenchError(
+                "importing takes an API into *your* library, and this workbench "
+                "has no accounts, so every API is already in it."
+            )
+        return library_mod.save_entry(self.root, entry.with_member(user.id)).to_json()
+
     # -- secrets -----------------------------------------------------------
 
     def secrets(self) -> dict[str, Any]:
@@ -2556,11 +3092,83 @@ class Workbench:
         for profile in profiles_mod.load_profiles(self.root).profiles:
             note(profile.secret_ref, "profile", profile.name)
 
+        # Declared references: the ones a person wrote down before anything used
+        # them. They belong in the same inventory as the ones the corpus names --
+        # the question "can this machine reach it?" is identical -- so they are
+        # noted the same way and then marked, rather than listed separately.
+        loaded = declared_mod.load_secrets(self.root)
+        for declared in loaded.secrets:
+            note(declared.ref, "declared", declared.name)
+
         return {
             "secrets": sorted(
                 rows.values(), key=lambda r: (r.get("provider") or "", r["ref"])
             ),
+            "declared": [
+                {
+                    "id": d.id,
+                    "name": d.name,
+                    "ref": d.ref,
+                    "provider": d.provider,
+                    "description": d.description,
+                    "tags": list(d.tags),
+                    "notes": d.notes,
+                    "created_at": d.created_at.isoformat(),
+                    "updated_at": d.updated_at.isoformat(),
+                }
+                for d in loaded.secrets
+            ],
+            "errors": list(loaded.errors),
+            "providers": secret_catalog_mod.provider_catalog(),
         }
+
+    def create_declared_secret(self, config: dict[str, Any]) -> dict[str, Any]:
+        """Write down a reference. Nothing is created in any store.
+
+        The one write on the secrets screen, and it is worth being exact about
+        what it writes: a name for a place a credential lives. It does not put a
+        value anywhere, it cannot, and there is no field on the payload one could
+        travel in -- ``DeclaredSecret`` forbids extras, so a request carrying
+        ``value`` is refused at the model rather than ignored at the boundary.
+        """
+        try:
+            secret = DeclaredSecret(
+                id="pending",
+                name=str(config.get("name") or "").strip(),
+                ref=str(config.get("ref") or "").strip(),
+                description=(config.get("description") or None),
+                tags=tuple(config.get("tags") or ()),
+                notes=(config.get("notes") or None),
+            )
+        except Exception as exc:
+            raise WorkbenchError(str(exc)) from exc
+        if not secret.name:
+            raise WorkbenchError("a declared secret needs a name")
+        try:
+            stored = declared_mod.create_secret(self.root, secret)
+        except SecretRegistryError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return {"id": stored.id, "name": stored.name, "ref": stored.ref}
+
+    def delete_declared_secret(self, secret_id: str) -> dict[str, Any]:
+        """Forget the note. The credential itself is untouched, wherever it lives."""
+        try:
+            declared_mod.delete_secret(self.root, secret_id)
+        except SecretRegistryError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return {"deleted": secret_id}
+
+    def browse_secrets(self, provider: str, scope: str = "") -> dict[str, Any]:
+        """What a store holds, by name. Never a value; see ``lab.secrets.catalog``.
+
+        A refusal is raised rather than returned as an empty list, so "the vault
+        is unreachable" can never be rendered as "the vault is empty" -- the same
+        distinction ``unresolved`` and ``absent`` draw for a single reference.
+        """
+        try:
+            return secret_catalog_mod.browse(provider, scope).to_json()
+        except secret_catalog_mod.SecretCatalogError as exc:
+            raise WorkbenchError(str(exc)) from exc
 
     # -- APIs described by hand --------------------------------------------
 
@@ -2615,6 +3223,156 @@ class Workbench:
             "warnings": result.warnings,
             "project": added_to,
             "api": self._catalog_entry(self.api(result.api_id)),
+        }
+
+    def update_api_config(self, api_id: str, config: dict[str, Any]) -> dict[str, Any]:
+        """Edit an API's own configuration in place. Endpoints are not touched.
+
+        This is the *settings* of an API -- what it is, where it lives, what it
+        may contact, what it costs, how it authenticates -- and not its request
+        surface. Opening "Edit" onto the endpoint explorer, which is what the
+        interface used to do, answers a different question from the one somebody
+        asks when they click it.
+
+        Two properties matter more than the field list:
+
+        **Unknown keys survive.** The file is read, the editable subset is
+        replaced, and everything else -- ``sources``, ``collections``,
+        ``coverage`` -- is written back untouched. An editor that rebuilt the
+        document from a form would quietly delete whatever the form does not
+        model.
+
+        **The corpus loader is the validator.** The candidate is written, loaded
+        through exactly the checks a hand-written entry gets, and the original
+        text is restored if it does not load. A half-valid ``api.yaml`` is worse
+        than a refused edit: it takes the API out of every list it appears in.
+        """
+        path = self.root / "corpus" / api_id / "api.yaml"
+        if not path.exists():
+            raise WorkbenchError(f"no corpus entry for {api_id!r}")
+
+        original = path.read_text("utf-8")
+        raw = yaml.safe_load(original)
+        if not isinstance(raw, dict):
+            raise WorkbenchError(f"{api_id}/api.yaml did not parse to a mapping")
+
+        for key in EDITABLE_API_KEYS:
+            if key not in config:
+                continue
+            value = config[key]
+            if key == "allowed_hosts":
+                hosts = [str(h).strip() for h in (value or []) if str(h).strip()]
+                if not hosts:
+                    raise WorkbenchError(
+                        "an API needs at least one allowed host. The allowlist is what "
+                        "stops a wrong base URL from becoming a request to somewhere "
+                        "nobody approved."
+                    )
+                raw["allowed_hosts"] = hosts
+            elif isinstance(value, str) and not value.strip():
+                raw[key] = None if key in {"documentation_url", "notes"} else raw.get(key)
+            else:
+                raw[key] = value
+
+        auth = dict(raw.get("auth") or {})
+        incoming_auth = config.get("auth") or {}
+        for key in ("mode", "header_name", "query_param", "scheme"):
+            if key in incoming_auth and str(incoming_auth[key] or "").strip():
+                auth[key] = str(incoming_auth[key]).strip()
+        if "required" in incoming_auth:
+            auth["required"] = bool(incoming_auth["required"])
+        if "secret_ref" in incoming_auth:
+            reference = str(incoming_auth["secret_ref"] or "").strip()
+            # Setting one clears the other: `env_var` and `secret_ref` are two
+            # answers to where the credential comes from, and the corpus refuses
+            # to hold both. Editing must not be the way that rule gets broken.
+            auth["secret_ref"] = reference or None
+            if reference:
+                auth.pop("env_var", None)
+            if not reference:
+                auth.pop("secret_ref", None)
+        if auth:
+            raw["auth"] = {k: v for k, v in auth.items() if v is not None or k == "required"}
+
+        budget = dict(raw.get("budget") or {})
+        incoming_budget = config.get("budget") or {}
+        try:
+            if "max_requests" in incoming_budget:
+                budget["max_requests"] = int(incoming_budget["max_requests"])
+            if "min_interval_seconds" in incoming_budget:
+                budget["min_interval_seconds"] = float(
+                    incoming_budget["min_interval_seconds"]
+                )
+        except (TypeError, ValueError) as exc:
+            raise WorkbenchError(f"the budget is not usable: {exc}") from exc
+        if budget:
+            raw["budget"] = budget
+
+        candidate = yaml.safe_dump(
+            raw, sort_keys=False, allow_unicode=True, default_flow_style=False
+        )
+        header = original.split("id:", 1)[0] if original.lstrip().startswith("#") else ""
+        path.write_text(header + candidate, encoding="utf-8")
+        try:
+            return self._catalog_entry(self.api(api_id))
+        except WorkbenchError:
+            path.write_text(original, encoding="utf-8")
+            raise
+
+    def delete_api(self, api_id: str) -> dict[str, Any]:
+        """Remove an API's definitions. Recorded runs are kept.
+
+        ``corpus/<api>/`` is what the laboratory *says* about an API; ``evidence/
+        <api>/`` is what actually happened when it was called. Deleting the first
+        is an editorial act and reversible by re-importing; deleting the second
+        would destroy observations, which is not a tidy-up.
+
+        Projects referencing it keep the reference and render it as ``missing``,
+        which is a state this interface already draws — the same rule that lets a
+        project outlive an API it was pointed at.
+        """
+        target = self.root / "corpus" / api_id
+        if not (target / "api.yaml").exists():
+            raise WorkbenchError(f"no corpus entry for {api_id!r}")
+
+        removed = 0
+        endpoints = target / "endpoints"
+        if endpoints.exists():
+            for path in endpoints.glob("*.yaml"):
+                path.unlink()
+                removed += 1
+            projects_mod._clear_os_litter(endpoints)
+            with suppress(OSError):
+                endpoints.rmdir()
+        for name in ("api.yaml", "bench.yaml"):
+            path = target / name
+            if path.exists():
+                path.unlink()
+        if target.exists():
+            # `.DS_Store` and friends. Removing what an operating system left
+            # behind is not the same as removing somebody's work, and reporting
+            # it as a leftover would make every delete on a Mac look half-done.
+            projects_mod._clear_os_litter(target)
+        leftovers = sorted(p.name for p in target.iterdir()) if target.exists() else []
+        if not leftovers:
+            target.rmdir()
+
+        # The standing goes with it: an approval is about an API, and keeping a
+        # published record for something no longer in the corpus would leave the
+        # Store offering a shelf with nothing on it.
+        library_mod.delete_entry(self.root, api_id)
+
+        runs = len(evidence_mod.run_dirs(self.root, api_id))
+        return {
+            "deleted": api_id,
+            "endpoints_removed": removed,
+            "runs_kept": runs,
+            "leftovers": leftovers,
+            "detail": (
+                f"{api_id} is out of the corpus. {runs} recorded run(s) are kept — a run "
+                f"is what happened, not what we say about the API. Projects that "
+                f"reference it now show it as missing."
+            ),
         }
 
     def create_endpoint_manual(self, api_id: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -2832,6 +3590,62 @@ class RunRequest:
 # ---------------------------------------------------------------------------
 # Serialisation helpers
 # ---------------------------------------------------------------------------
+
+
+#: What a project's row says about it, and what each answer means.
+#:
+#: One of these is a decision and the rest are observations, which is why
+#: ``paused`` outranks everything: a project with no destination that somebody
+#: has deliberately locked is *locked*, and reporting the gap instead would hide
+#: the only state that changes what the laboratory will do.
+#:
+#: The three "missing" answers are the three halves of a working integration --
+#: something to call it with, and somewhere to put the result -- and they are
+#: kept apart because each sends a person to a different screen. ``tone`` is what
+#: the interface colours by: ``ok`` runs, ``bad`` is stopped on purpose, ``warn``
+#: is unfinished.
+_PROJECT_STATES: dict[str, tuple[str, str]] = {
+    "active": ("Active", "ok"),
+    "paused": ("Paused", "bad"),
+    "missing_apis": ("Missing APIs", "warn"),
+    "missing_source": ("Missing Source", "warn"),
+    "missing_destination": ("Missing Destination", "warn"),
+    "missing_source_and_destination": ("Missing Source and Destination", "warn"),
+}
+
+
+def _project_state(
+    project: Project, members: list[dict[str, Any]], requests: tuple[Any, ...]
+) -> dict[str, Any]:
+    """The project's state, derived from what it holds -- except when it is locked.
+
+    "Source" here is a request to send, not an API: a project can reference
+    Yardi and still have nothing to run, and those are two different gaps with
+    two different next actions. ``Missing APIs`` is the emptier case -- no API
+    at all -- and it is reported first because adding a saved request is not
+    possible until an API is there.
+
+    A membership pointing at an API that has left the corpus is *not* folded in
+    here. It is already rendered per row as ``missing``, and calling the project
+    "Missing APIs" when it holds three would be a worse sentence than the one the
+    row already tells.
+    """
+    if project.paused:
+        state = "paused"
+    elif not members:
+        state = "missing_apis"
+    else:
+        no_source = not requests
+        no_destination = not project.destinations
+        state = {
+            (True, True): "missing_source_and_destination",
+            (True, False): "missing_source",
+            (False, True): "missing_destination",
+            (False, False): "active",
+        }[(no_source, no_destination)]
+
+    label, tone = _PROJECT_STATES[state]
+    return {"id": state, "label": label, "tone": tone}
 
 
 def _credential_placement(auth: AuthConfig) -> dict[str, Any]:
