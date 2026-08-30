@@ -338,7 +338,7 @@ def endpoint_state(
 def api_surface(root: Path, api: BenchApi) -> dict[str, Any]:
     """The funnel Findings 0006 reports, computed live.
 
-    ``documented`` is the honest hard case. The laboratory can only count what
+    ``documented`` is the honest hard case. Forge API can only count what
     it acquired, so a provider publishing specifications we never fetched is
     invisible here unless the corpus says so. ``expected_documented`` in
     ``bench.yaml`` is how an operator records "we know there are more", and the

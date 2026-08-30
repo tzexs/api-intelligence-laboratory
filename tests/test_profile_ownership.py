@@ -346,8 +346,8 @@ def test_a_destination_has_nowhere_to_put_a_credential():
 def test_an_unknown_destination_type_is_refused():
     """The closed set still refuses what this build cannot reach.
 
-    ``snowflake`` was the example here until it became the first warehouse the
-    laboratory can actually contact. Databricks stands in its place: the list
+    ``snowflake`` was the example here until it became the first warehouse
+    Forge API can actually contact. Databricks stands in its place: the list
     stays an honest answer to "what is supported?", and a type joins it when an
     integration needs it rather than in advance.
     """

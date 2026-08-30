@@ -1,7 +1,7 @@
 """Reading a filesystem workspace into the tables.
 
 One direction, always: files are the record, tables are the mirror. Nothing here
-writes a file, and nothing in the laboratory reads a row to decide anything — so
+writes a file, and nothing in Forge API reads a row to decide anything — so
 a database that is empty, stale or absent changes what we can *ask*, never what
 the instrument does.
 

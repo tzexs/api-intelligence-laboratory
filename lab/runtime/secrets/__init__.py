@@ -1,10 +1,10 @@
-"""Where a credential comes from, without the laboratory ever holding one.
+"""Where a credential comes from, without Forge API ever holding one.
 
 Mission section 10 isolates credentials. Until now that isolation had exactly
 one shape: the name of an environment variable in ``api.yaml``. That worked
 because every credential in the corpus lived in a shell. It does not survive
 contact with a team whose secrets live in a vault, and hard-coding a second
-lookup beside ``os.environ`` would put the laboratory's most sensitive path
+lookup beside ``os.environ`` would put Forge API's most sensitive path
 under a growing pile of conditionals.
 
 So the corpus stops naming a *location* and starts naming a **reference**::
@@ -12,7 +12,7 @@ So the corpus stops naming a *location* and starts naming a **reference**::
     secret_ref: ocm/api-key
 
 A reference is not a secret. It is safe to commit, safe to render, safe to log,
-and it is the only form of a credential that any read path in the laboratory is
+and it is the only form of a credential that any read path in Forge API is
 ever allowed to touch. Turning it into a value is the job of a provider, and
 that happens once, at the moment a request is about to be built, behind the
 redactor.
@@ -63,7 +63,7 @@ class SecretError(RuntimeError):
 
 
 class SecretConfigurationError(SecretError):
-    """The reference names a provider the laboratory cannot use.
+    """The reference names a provider Forge API cannot use.
 
     Raised at corpus load, so a misconfigured ``secret_ref`` is discovered when
     the file is read rather than when a request is finally attempted.
@@ -166,8 +166,8 @@ class SecretProvider(Protocol):
     only on the path that is about to send a request.
 
     A provider that answered both with one call would make every catalog render
-    fetch every credential -- and a laboratory that fetches secrets in order to
-    draw a list is a laboratory that will eventually log one.
+    fetch every credential -- and an instrument that fetches secrets in order to
+    draw a list is one that will eventually log one.
     """
 
     id: str
@@ -259,7 +259,7 @@ class SecretResolver:
         try:
             provider = self.provider_for(ref)
         except SecretConfigurationError as exc:
-            # Explicit, and never `absent`: the laboratory cannot say whether a
+            # Explicit, and never `absent`: Forge API cannot say whether a
             # credential exists behind a provider it cannot talk to.
             return SecretState(
                 SecretStatus.UNRESOLVED, str(exc), ref=ref.raw, provider=ref.provider

@@ -173,7 +173,7 @@ def test_sqlite_is_made_to_behave_like_the_real_database(engine):
 
 
 def test_no_table_has_a_column_a_password_could_live_in(engine):
-    """The negative claim the whole laboratory rests on, checked mechanically."""
+    """The negative claim all of Forge API rests on, checked mechanically."""
     inspector = inspect(engine)
     for table in inspector.get_table_names():
         for column in inspector.get_columns(table):

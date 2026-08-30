@@ -167,7 +167,7 @@ def _unique_run_id(api_dir: Path) -> str:
     an interaction id that is no longer anywhere on disk.
 
     That was latent for as long as runs were only ever started by hand from a
-    CLI. The workbench makes two runs a second entirely normal, so the id is
+    CLI. Forge API makes two runs a second entirely normal, so the id is
     made unique here instead of relying on a human being slow.
     """
     stamp = datetime.now(UTC).strftime("run-%Y%m%dT%H%M%SZ")

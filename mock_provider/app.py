@@ -46,8 +46,8 @@ from typing import Any
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-# The instant the seeded dataset is anchored to. Fixed, so every run of the
-# laboratory against a freshly reset provider observes identical data.
+# The instant the seeded dataset is anchored to. Fixed, so every run of
+# Forge API against a freshly reset provider observes identical data.
 EPOCH = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
 
 #: Real clamp. The published OpenAPI says 500.

@@ -2,7 +2,7 @@
 
 Findings 0003 §6.2 falsified "a record is an object in a list" against this
 corpus, and §2.2 recorded the consequence: a complete Open-Meteo response was
-read as an empty collection because the only shape the laboratory could see was
+read as an empty collection because the only shape Forge API could see was
 a top-level list of objects. This module exists so that failure mode cannot
 recur, and so that the shapes that caused it become *tests* rather than special
 cases.
@@ -14,7 +14,7 @@ one silently.**
 group, every positional-tuple site, and a ranked list of candidate record paths
 each carrying the reason it was nominated and the reason it is not certain. An
 engineer disagreeing with the ranking is a configuration change, not a code
-change -- which is the seam Proposal 0002 §0 says the laboratory lacks.
+change -- which is the seam Proposal 0002 §0 says Forge API lacks.
 
 Shapes handled, each of which exists somewhere in the current corpus or is
 listed in section 7 of the brief:
@@ -278,7 +278,7 @@ class Structure:
     def empty_verdict(self) -> dict[str, Any]:
         """Which kind of "nothing" this is. The distinction is the point.
 
-        "The response is empty" and "the laboratory failed to find records" are
+        "The response is empty" and "Forge API failed to find records" are
         different findings with different next actions, and collapsing them is
         the Open-Meteo mistake of Findings 0003 §2.2 in a new costume.
         """
@@ -632,7 +632,7 @@ def inspect_interaction(interaction: Interaction) -> Structure:
             f"the response was valid JSON of {response.byte_length:,} bytes and exceeded "
             f"the recorder's body cap, so the parsed body was not stored. Its sha256 is "
             f"of the full bytes and the request is reproducible; the structure was not "
-            f"inspected. This is a laboratory limit, not a property of the response."
+            f"inspected. This is a Forge API limit, not a property of the response."
         )
     elif state == ParseState.NOT_JSON:
         structure.notes.append(

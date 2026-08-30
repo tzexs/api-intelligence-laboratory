@@ -74,8 +74,8 @@ def resolve(document: Any, path: str) -> list[Any]:
     ``[]`` fans out. ``$.data[]`` on ``{"data": [1, 2]}`` is ``[1, 2]``, not
     ``[[1, 2]]`` -- which is what makes it the right shape for "the records this
     plan moves". A path that addresses nothing returns ``[]``; that is an empty
-    result, not an error, because a collection present and empty is a fact the
-    laboratory has been careful about since Findings 0003.
+    result, not an error, because a collection present and empty is a fact
+    Forge API has been careful about since Findings 0003.
     """
     if not path.startswith(ROOT):
         raise ValueError(f"not a normalised record path: {path!r}")

@@ -169,7 +169,7 @@ def test_header_capture_is_an_allowlist(root: Path):
     assert "set-cookie" not in interaction.response.headers
     assert "x-invented-tomorrow" not in interaction.response.headers
     # The one fact about the credential we do keep. The header was attached by
-    # this caller rather than by the laboratory's auth configuration, and it is
+    # this caller rather than by Forge API's auth configuration, and it is
     # still recorded as a credential -- the field answers "did this request
     # carry one". The scheme names the header instead of the first token of its
     # value: deriving it from the value is how a bare API key became the

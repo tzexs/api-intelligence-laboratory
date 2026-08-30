@@ -1,7 +1,7 @@
-"""The database behind the workbench. Proposal 0005, in code.
+"""The database behind Forge API. Proposal 0005, in code.
 
 **The filesystem is still the record.** ``corpus/``, ``projects/`` and
-``evidence/`` are what the laboratory reads and writes; this package *mirrors*
+``evidence/`` are what Forge API reads and writes; this package *mirrors*
 them into tables. That order matters and is not a transitional apology: a run
 directory is something a person can open, diff and argue with, and the method
 this whole instrument rests on is evidence somebody can inspect. The database

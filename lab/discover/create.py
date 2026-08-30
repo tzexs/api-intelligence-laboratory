@@ -1,4 +1,4 @@
-"""Turning a reviewed proposal into an API the laboratory holds.
+"""Turning a reviewed proposal into an API Forge API holds.
 
 This is the only place outside a text editor that writes a corpus entry, and it
 writes four things:
@@ -42,7 +42,7 @@ from lab.discover.analysis import DiscoveryError, api_slug
 from lab.runtime.auth import AuthMode
 
 HEADER = """\
-# Created through the workbench's "Add API → New API" flow.
+# Created through Forge API's "Add API → New API" flow.
 #
 # This file is configuration: how to call the API, never what we conclude about
 # it. Two fields decide what may happen at runtime and are worth reading before
@@ -69,7 +69,7 @@ class ApiConfig:
     """A proposal after a person has reviewed it. Plain values, no origins.
 
     The origins mattered while the configuration was being reviewed. What gets
-    written is a decision, and recording "the laboratory defaulted this and
+    written is a decision, and recording "Forge API defaulted this and
     nobody objected" in ``api.yaml`` would be recording a fact about a wizard
     in a file that describes an API.
     """
@@ -178,7 +178,7 @@ def _source_declaration(
 
     Two shapes, because there are two honest answers to "where did this come
     from". A fetched document is named by its URL, which ``lab acquire`` can go
-    back to. An uploaded one has no URL the laboratory could ever re-read, so it
+    back to. An uploaded one has no URL Forge API could ever re-read, so it
     is named by the content-addressed path its bytes are written to, declared
     ``local`` -- the form the corpus already supports for hand-authored sources.
 
@@ -300,7 +300,7 @@ def create_api(
 def create_api_manually(*, root: Path, config: ApiConfig) -> CreateResult:
     """Write an API nobody has a document for.
 
-    Three of the five partner integrations this laboratory was measured against
+    Three of the five partner integrations Forge API was measured against
     have no OpenAPI description and two of them are SOAP. Their whole request
     surface -- the endpoint URL, the SOAPAction, the envelope, the credentials
     inside the envelope -- exists only as knowledge somebody has. Until this

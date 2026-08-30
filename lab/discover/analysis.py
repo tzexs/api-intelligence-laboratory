@@ -1,4 +1,4 @@
-"""Reading a specification the laboratory does not hold yet, and proposing a
+"""Reading a specification Forge API does not hold yet, and proposing a
 configuration from it.
 
 This is the layer that lets a person add an API without knowing that
@@ -10,7 +10,7 @@ servers produces an empty ``servers`` tuple, not a guessed one.
 
 **A proposal** -- a configuration a person can review. Every value carries the
 :class:`Origin` it was arrived at, because the difference between "the document
-said this" and "the laboratory picked a default" is exactly the difference a
+said this" and "Forge API picked a default" is exactly the difference a
 person needs in order to know which fields deserve their attention.
 
 Two rules it does not get to break.
@@ -63,8 +63,8 @@ class DiscoveryError(RuntimeError):
 
 
 #: Four origins, kept apart because §4 of the brief asks for defaults to be
-#: visible as defaults. Merging ``detected`` and ``default`` would let the
-#: laboratory's guess about a request budget look like something the provider
+#: visible as defaults. Merging ``detected`` and ``default`` would let
+#: Forge API's guess about a request budget look like something the provider
 #: published.
 ORIGINS: frozenset[str] = frozenset(
     {
@@ -72,7 +72,7 @@ ORIGINS: frozenset[str] = frozenset(
         "detected",
         # Derived from something detected -- a host read out of a server URL.
         "proposed",
-        # The laboratory's own default. The document said nothing.
+        # Forge API's own default. The document said nothing.
         "default",
         # A person typed it.
         "user",
@@ -263,7 +263,7 @@ def _absolute_servers(servers: list[str], spec_url: str | None) -> tuple[list[st
     unconfigurable for a reason that looks like a bug in the specification.
 
     Resolving it does mean the API's host can turn out to be the host the
-    specification came from. That is the document saying so, not the laboratory
+    specification came from. That is the document saying so, not Forge API
     widening anything: it is reported as a note, shown in the proposal, and
     still has to be approved before it reaches an allowlist.
     """
@@ -362,8 +362,8 @@ def api_slug(name: str) -> str:
     import re
 
     slug = re.sub(r"[^a-z0-9]+", "_", str(name).strip().lower()).strip("_")
-    # "API" ends most OpenAPI titles and adds nothing to an identifier inside a
-    # laboratory where everything is an API. Only this one: stripping "service"
+    # "API" ends most OpenAPI titles and adds nothing to an identifier inside
+    # Forge API, where everything is an API. Only this one: stripping "service"
     # or "rest" too turns "REST service" into "rest", which is somebody's actual
     # subject being deleted for tidiness. The id is editable in the UI anyway.
     if slug.endswith("_api") and len(slug) > 4:
@@ -541,7 +541,7 @@ def propose(analysis: SpecAnalysis, *, api_id: str, name: str) -> ApiProposal:
         budget={
             "max_requests": Proposed(
                 DEFAULT_MAX_REQUESTS, "default",
-                "the laboratory's default for an API whose limits are unknown",
+                "Forge API's default for an API whose limits are unknown",
             ),
             "min_interval_seconds": Proposed(
                 DEFAULT_MIN_INTERVAL_SECONDS, "default",
@@ -609,7 +609,7 @@ def sniff_media_type(data: bytes) -> str:
     Used for an uploaded document, where the media type has to come from
     somewhere and the two candidates are the filename or the content. It is the
     content, deliberately: the file's name is the one piece of the user's own
-    machine that would otherwise reach the laboratory, and nothing here needs
+    machine that would otherwise reach Forge API, and nothing here needs
     it. A specification uploaded as ``spec.txt`` is read exactly as one uploaded
     as ``spec.json``, which is also the more useful behaviour.
 
@@ -624,7 +624,7 @@ def sniff_media_type(data: bytes) -> str:
 
 
 def parse_spec(data: bytes) -> OpenAPIDocument:
-    """Parse, through the laboratory's one OpenAPI reader.
+    """Parse, through Forge API's one OpenAPI reader.
 
     Raises :class:`DiscoveryError` for anything that is not a usable document,
     including one that parses but declares no operations -- importing it would

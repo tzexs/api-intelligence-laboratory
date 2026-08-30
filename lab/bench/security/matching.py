@@ -6,8 +6,8 @@ request may be built is a separate change, and this exists first so the model
 can be shown to be honest before anything depends on it.
 
 The candidate is a *structural description* of an authentication configuration,
-not ``AuthConfig``. That indirection is the point: today the only candidate the
-laboratory can build is the API's own ``AuthSpec``, and in the next phase an
+not ``AuthConfig``. That indirection is the point: today the only candidate
+Forge API can build is the API's own ``AuthSpec``, and in the next phase an
 Authentication Profile will produce the same structure. Matching does not learn
 about profiles when they arrive.
 

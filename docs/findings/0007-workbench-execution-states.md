@@ -203,5 +203,5 @@ added, as instructed.
 - **Constraints are hand-declared.** Nothing mines recorded 400s to propose
   them, which is the obvious next step and deliberately not taken here.
 - **`documented` still means "what we acquired"** unless an operator sets
-  `expected_documented`. The laboratory cannot discover specifications it has
+  `expected_documented`. Forge API cannot discover specifications it has
   never seen; it can only report the gap once told.

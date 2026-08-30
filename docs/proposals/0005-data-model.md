@@ -1,4 +1,4 @@
-# Proposal 0005 — the database behind the workbench
+# Proposal 0005 — the database behind Forge API
 
 *Status: revision 3. The schema, the sync and the input recorder are
 **implemented** in `lab/db/`; the filesystem is still the record and the database
@@ -41,7 +41,7 @@ bench db init && bench db sync
 ```
 
 Recording what people type is opt-in for the same reason: it happens only when
-`LAB_DATABASE_URL` is set, so a workbench with no database configured behaves
+`LAB_DATABASE_URL` is set, so an installation with no database configured behaves
 exactly as it did before this existed.
 
 | module | what it is |
@@ -582,8 +582,8 @@ What it answers directly:
 ## What deliberately stays on disk
 
 The corpus and the evidence tree stay files, and the database mirrors them. Two
-reasons: a run directory is reviewable and diffable by a person, and the
-laboratory's whole method rests on evidence somebody can open. The database is
+reasons: a run directory is reviewable and diffable by a person, and
+Forge API's whole method rests on evidence somebody can open. The database is
 for questions across many workspaces; the files stay the record.
 
 ## The Store, now that it is its own service

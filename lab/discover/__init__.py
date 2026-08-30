@@ -1,4 +1,4 @@
-"""Adding an API the laboratory does not hold yet.
+"""Adding an API Forge API does not hold yet.
 
 Fetch a specification, read what it says, propose a configuration, and -- once a
 person has confirmed it -- write the corpus entry and import the endpoints.

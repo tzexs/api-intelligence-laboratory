@@ -18,7 +18,7 @@ The sub-claims, in strictly increasing evidence strength:
 
 Sub-claim 3 is the decisive one and the reason Proposal 0001 section 4.3 asked
 for a mock provider. Against a read-only production API it is *unprovable by
-observation*, and the laboratory's job is to say so plainly rather than accept
+observation*, and Forge API's job is to say so plainly rather than accept
 a well-written sentence in the documentation as a substitute.
 
 A negative result is a result. An API with no timestamp at all must yield the

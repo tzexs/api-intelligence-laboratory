@@ -374,7 +374,7 @@ def test_poi_connections_is_perfectly_stable_and_is_not_the_dataset():
     plausible and non-empty -- and it is the connectors belonging to each charging
     point, not the charging points. It is a sub-collection *of the records*.
 
-    Every signal this laboratory has says "stable, documented, plausible". The one
+    Every signal Forge API has says "stable, documented, plausible". The one
     thing that would say "auxiliary" is that it lives inside the other candidate,
     which the histories record and nothing interprets.
     """

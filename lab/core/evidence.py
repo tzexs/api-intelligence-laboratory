@@ -27,7 +27,7 @@ class EvidenceKind(StrEnum):
     ``SPECIFIED`` -- mission section 1 requires that "documented behavior" and
     "machine-readable specification" stay distinguishable. Collapsing an
     OpenAPI assertion into ``documented`` would erase exactly the comparison
-    the laboratory exists to make.
+    Forge API exists to make.
 
     ``EXPERIMENTAL`` -- mission section 6 requires distinguishing "field
     exists" from "field is usable as a watermark". A passive observation that

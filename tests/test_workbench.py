@@ -3,7 +3,7 @@
 The single most important test in this file is
 :func:`test_execute_goes_through_the_bench_and_not_around_it`. Everything else
 is behaviour; that one is the architectural claim. If the workbench ever grew
-its own HTTP client, every safety property the laboratory enforces in
+its own HTTP client, every safety property Forge API enforces in
 ``lab/runtime`` -- budget, host allowlist, method allowlist, rate limiting,
 redaction, recording -- would silently become conditional on the UI remembering
 to be careful. The test asserts that a request the *bench* would refuse is still
@@ -164,7 +164,7 @@ def test_execute_goes_through_the_bench_and_not_around_it(client: TestClient, co
         response = client.post(
             "/api/apis/demo/endpoints/post__things/execute", json={"experiments": ["basic"]}
         )
-        assert not route.called, "the workbench sent a request the laboratory forbids"
+        assert not route.called, "the workbench sent a request Forge API forbids"
 
     observation = response.json()["observations"][0]
     assert observation["status"] == "blocked"
@@ -670,7 +670,7 @@ def test_several_specifications_are_one_surface_with_provenance_kept(
 def test_the_page_and_its_assets_are_served(client: TestClient):
     page = client.get("/")
     assert page.status_code == 200
-    assert "API Intelligence" in page.text
+    assert "Forge API" in page.text
     for asset in ("/static/app.js", "/static/styles.css"):
         assert client.get(asset).status_code == 200
 

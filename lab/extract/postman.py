@@ -80,7 +80,7 @@ def _url_path(url: Any) -> tuple[str, list[dict[str, Any]]]:
     if "://" in raw:
         raw = "/" + raw.split("://", 1)[1].split("/", 1)[-1]
     raw = raw.split("?", 1)[0]
-    # Postman writes :param; OpenAPI and this laboratory write {param}.
+    # Postman writes :param; OpenAPI and Forge API write {param}.
     parts = [
         "{" + seg[1:] + "}" if seg.startswith(":") else seg for seg in raw.split("/")
     ]

@@ -30,7 +30,7 @@ from lab.access.oauth import (
 
 #: Fixed, and not configurable. A "configurable identity provider endpoint" is a
 #: setting whose only real use is pointing the sign-in flow at somebody else's
-#: server, and nothing in this laboratory needs it.
+#: server, and nothing in Forge API needs it.
 AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"

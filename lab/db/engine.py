@@ -3,8 +3,8 @@
 Two jobs, and the second is the important one.
 
 **Where the database is.** ``LAB_DATABASE_URL`` when set; otherwise a SQLite
-file beside the workspace. Absent configuration is not an error: nothing in the
-laboratory requires a database, so :func:`configured` answers "is there one" and
+file beside the workspace. Absent configuration is not an error: nothing in
+Forge API requires a database, so :func:`configured` answers "is there one" and
 every caller is expected to work without.
 
 **Who may see what.** :func:`session_scope` opens a transaction bound to one

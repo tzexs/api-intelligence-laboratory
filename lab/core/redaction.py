@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 REDACTED = "[REDACTED]"
 
 #: Response headers worth keeping. Chosen because each is *evidence* about a
-#: knowledge domain the laboratory studies: pagination, rate limits, caching,
+#: knowledge domain Forge API studies: pagination, rate limits, caching,
 #: content negotiation, deprecation.
 RESPONSE_HEADER_ALLOWLIST: frozenset[str] = frozenset(
     {
@@ -71,7 +71,7 @@ RESPONSE_HEADER_ALLOWLIST: frozenset[str] = frozenset(
 
 #: Request headers worth keeping. Authorization is deliberately absent; its
 #: *presence* is recorded separately as a boolean by the recorder, which is the
-#: only fact about it the laboratory needs.
+#: only fact about it Forge API needs.
 REQUEST_HEADER_ALLOWLIST: frozenset[str] = frozenset(
     {
         "accept",
@@ -91,7 +91,7 @@ CREDENTIAL_QUERY_PARAMS: frozenset[str] = frozenset(
 )
 
 #: Header names that carry credentials, and which therefore may never be
-#: *accepted as text* from a person -- typed into the workbench, or written by
+#: *accepted as text* from a person -- typed into Forge API, or written by
 #: hand into a saved request.
 #:
 #: This is not hardening against a hostile user; they own the machine. It exists

@@ -1,6 +1,6 @@
 """Credential references, and the guarantees that make them safe.
 
-Every test here is about a boundary rather than a feature. The laboratory can
+Every test here is about a boundary rather than a feature. Forge API can
 survive a wrong parameter value; it cannot survive a credential reaching an
 evidence file, a log line or a JSON response, because those are committed,
 shared and read by people who were never told to treat them as sensitive.
@@ -153,7 +153,7 @@ def test_an_unimplemented_provider_fails_explicitly_and_is_never_absent(kind: st
     """The whole point of the registry.
 
     A stub answering ``absent`` would report the endpoint as credential-blocked,
-    send the operator to populate a vault the laboratory never reads, and point
+    send the operator to populate a vault Forge API never reads, and point
     at the wrong problem in a message that reads as authoritative.
     """
     with pytest.raises(SecretConfigurationError) as exc:
@@ -692,7 +692,7 @@ def test_the_secret_is_never_written_anywhere_under_the_root(
 
 
 def test_rendering_the_corpus_resolves_the_secret_zero_times(corpus: Path, monkeypatch):
-    """A laboratory that fetches credentials in order to draw a list will log one."""
+    """An instrument that fetches credentials in order to draw a list will log one."""
     provider = CountingProvider()
     set_default_resolver(resolver_with(provider, name="env"))
     client = TestClient(create_app(corpus))

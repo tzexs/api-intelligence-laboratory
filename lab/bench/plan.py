@@ -56,7 +56,7 @@ class BlockReason(StrEnum):
     #: failed, is unreachable, or is not implemented in this build. Distinct from
     #: ``MISSING_CREDENTIALS`` because the two have different next actions and
     #: because saying "no credential in $X" about a vault we never reached is a
-    #: statement the laboratory has no grounds for.
+    #: statement Forge API has no grounds for.
     CREDENTIAL_UNRESOLVED = "credential_unresolved"
     MISSING_REQUIRED_PARAMETER = "missing_required_parameter"
     UNRESOLVED_PATH_VARIABLE = "unresolved_path_variable"
@@ -429,7 +429,7 @@ def plan(
     #     Required only, deliberately. An optional parameter's example is not
     #     needed to build the request, and sending it would silently narrow
     #     every baseline call on a value nobody asked for -- the same mistake as
-    #     applying a guessed date filter. The workbench shows the proposal for
+    #     applying a guessed date filter. Forge API shows the proposal for
     #     optional parameters too; accepting one is the engineer's act.
     #
     #     Findings 0006 §5: 55 Elexon operations were blocked purely because the

@@ -1,4 +1,4 @@
-# The Experimental API Workbench
+# Forge API
 
 A browser interface for investigating unfamiliar APIs endpoint by endpoint.
 
@@ -22,7 +22,7 @@ Then open <http://127.0.0.1:8765>.
 uv run bench serve --port 9000 --reload
 ```
 
-It binds to localhost deliberately. The workbench reads your corpus, spends a
+It binds to localhost deliberately. Forge API reads your corpus, spends a
 request budget against third-party providers, and holds whatever credentials
 are in its process environment. Passing `--host 0.0.0.0` prints a warning
 because none of that should reach the network by accident.
@@ -224,7 +224,7 @@ The reference is resolved by `lab/runtime/secrets`. Only the `env` provider is
 implemented: `ocm/api-key` addresses `$OCM_API_KEY` — uppercased, with anything
 that cannot appear in a shell variable becoming an underscore. `aws:`, `azure:`
 and `databricks:` are designed for and **fail explicitly** rather than
-answering "absent", which would send you to populate a vault the laboratory
+answering "absent", which would send you to populate a vault Forge API
 never reads.
 
 ### Three states, never two
@@ -237,7 +237,7 @@ never reads.
 
 `unresolved` never degrades to `absent`. A vault that times out has told us
 nothing about whether a credential exists, and "no credential in $X" is a
-sentence the laboratory would have no grounds for. The planner blocks the two
+sentence Forge API would have no grounds for. The planner blocks the two
 cases differently — `missing_credentials` and `credential_unresolved` — and the
 interface renders them differently:
 
@@ -262,7 +262,7 @@ sent. Only the request itself is withheld.
 
 When a credential *is* present, the preview says one will be attached and which
 reference it came from — enough to interpret a 401 — without ever showing the
-value. The workbench never obtains it: it is handed a status, a reason and a
+value. Forge API never obtains it: it is handed a status, a reason and a
 reference, and [a test asserts](../tests/test_secrets.py) that the machinery
 producing a value is not reachable from that package. Resolution happens at the
 transport, after the redactor has been taught the value and before the first
@@ -465,7 +465,7 @@ repeated observation, containment and identifier evidence together still do not
 identify which record candidate a person wants. A plan is not executable — it
 records what would move, from where, to where.
 
-## 14. What the Workbench will not do
+## 14. What Forge API will not do
 
 It does not infer an incremental strategy, a primary key, deletion semantics,
 a pagination contract, or an ingestion plan. It collects the evidence those
@@ -478,5 +478,5 @@ documented   ·   observed   ·   operator supplied   ·   heuristic   ·   unkn
 
 An observation is about the run that produced it. A specification claim is
 about a document. A guess from a parameter name is a guess. The interface shows
-which is which everywhere, because conflating them is the failure mode this
-whole laboratory exists to avoid.
+which is which everywhere, because conflating them is the failure mode
+all of Forge API exists to avoid.

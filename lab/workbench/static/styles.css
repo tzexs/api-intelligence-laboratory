@@ -1,4 +1,4 @@
-/* The workbench is an instrument. It is styled for density and for reading,
+/* Forge API is an instrument. It is styled for density and for reading,
    not for impact: an engineer needs many parameters and many observations on
    one screen, and needs the provenance of a value to be visible without
    hovering anything.
@@ -31,7 +31,7 @@
 
   /* Achromatic. Named `accent` because that is the role it plays, not the
      colour it is: it marks where you are, and marking where you are must not
-     be confusable with what the laboratory believes. */
+     be confusable with what Forge API believes. */
   --accent: #e2e5ec;
   --accent-line: #4a505f;
 

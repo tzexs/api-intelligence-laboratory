@@ -1,4 +1,4 @@
-# API Intelligence Laboratory
+# Forge API
 
 An empirical research environment for a future API ingestion platform. **Not the
 product.** Its job is to generate evidence about how unfamiliar APIs can be
@@ -109,7 +109,7 @@ bench evidence elexon
 Also mounted as `lab bench …`. It is a separate verb because `lab run <api>`
 already means "execute the collection experiments and emit claims".
 
-### The Workbench
+### The browser interface
 
 The same bench with a browser in front of it, for the loop that is tedious from
 a CLI: fill parameters, preview, execute, read the response, run an experiment,

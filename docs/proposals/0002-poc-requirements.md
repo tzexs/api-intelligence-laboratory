@@ -12,11 +12,11 @@ change proposed.
 Re-reading Findings 0003, the eight limitations are not eight independent
 defects. Every one of them is an instance of the same thing:
 
-> **The laboratory makes interpretive decisions invisibly and unilaterally, and
+> **Forge API makes interpretive decisions invisibly and unilaterally, and
 > the engineer has no seam at which to see or contest them before they become
 > conclusions.**
 
-Not one of the four APIs made the laboratory crash. It decided where the records
+Not one of the four APIs made Forge API crash. It decided where the records
 were, what a type meant, whether a sample was sufficient, and whether a failure
 counted — silently, in each case — and then narrated a coherent story on top of
 the decision. Open-Meteo's "empty collection" reads exactly like a real finding.
@@ -25,7 +25,7 @@ A tool that is wrong loudly is usable. This one is wrong quietly.
 
 So the PoC's central requirement is not any individual fix. It is that **every
 interpretive decision becomes visible, attributable and overridable**, and that
-the laboratory can record when it did *not* conclude something.
+Forge API can record when it did *not* conclude something.
 
 ---
 
@@ -317,7 +317,7 @@ Ranked by how much of Findings 0003 each would have caught, against cost.
 | 7 | **C6** derived collections | SMARD series (untested today) | medium | none |
 | 8 | **L1b** refutation | X-02 negatives | — | **yes — decide first** |
 
-Items 1, 3 and 4 together are small, and each fixes a case where the laboratory
+Items 1, 3 and 4 together are small, and each fixes a case where Forge API
 stated something false. They are the obvious first cut.
 
 ---
@@ -355,7 +355,7 @@ Two compositions worth noting, neither a dependency:
 - **C5 is diminished before C1a/C3d/C4a.** Triage that ranks false contradictions
   and bogus conclusions ranks noise.
 
-### 5.2 Which change the laboratory's epistemology
+### 5.2 Which change Forge API's epistemology
 
 | | Capability | Class | What changes |
 |---|---|---|---|
@@ -550,7 +550,7 @@ untested.
 **Deferred — L1b**, per §6, with the three-predicate trip-wire.
 
 Steps 0–3 together are small, touch no abstraction, and each removes a case
-where the laboratory stated something false.
+where Forge API stated something false.
 
 ---
 

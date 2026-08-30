@@ -22,7 +22,7 @@ from lab.bench.model import EndpointDefinition, is_unknown
 
 #: An endpoint described by hand records ``protocol=<x>`` in its runtime notes.
 #: What a person stated outranks anything inferred from a method and a header --
-#: the same precedence the rest of the laboratory gives `operator` over
+#: the same precedence the rest of Forge API gives `operator` over
 #: `heuristic`.
 _PROTOCOL_NOTE = re.compile(r"protocol=([a-z_]+)")
 

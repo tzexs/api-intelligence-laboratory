@@ -9,7 +9,7 @@ checkpoint, which is committed and does not move.
 The tree itself *does* move. The workbench records a run every time somebody
 executes an endpoint, into the same ``evidence/<api>/<run>/`` layout, which is
 correct: a product run is evidence exactly as a research run is, and sending it
-somewhere else would split the record of what this laboratory has called.
+somewhere else would split the record of what Forge API has called.
 
 Those two facts collide. The experiments read the live directory, so ordinary
 product use changes the numbers they were written to pin, and an afternoon of

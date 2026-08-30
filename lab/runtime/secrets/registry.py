@@ -2,8 +2,8 @@
 
 A provider that is named in the corpus but not implemented must fail *loudly*.
 The alternative -- treating it as "no credential here" -- would produce an
-endpoint reported as credential-blocked, an operator adding a key to a vault the
-laboratory never reads, and a message pointing at the wrong problem. That is the
+endpoint reported as credential-blocked, an operator adding a key to a vault
+Forge API never reads, and a message pointing at the wrong problem. That is the
 same class of defect as reporting an uninspected 2xx as "no data", and it is the
 one this whole package exists to make impossible.
 

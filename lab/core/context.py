@@ -72,7 +72,7 @@ class ResolutionContext(BaseModel):
     """The question being asked of the claim set.
 
     ``as_of`` is what makes knowledge evolution queryable: resolving with an
-    earlier ``as_of`` reconstructs what the laboratory believed at that time,
+    earlier ``as_of`` reconstructs what Forge API believed at that time,
     because claims are never mutated or deleted.
     """
 

@@ -5,7 +5,7 @@ Consequences, each of which closes an open question from Discovery 01:
 
 - section 28, never overwrite contradicted claims: overwriting is impossible.
 - section 30, temporal validity: pass an earlier ``as_of`` to reconstruct what
-  the laboratory believed then.
+  Forge API believed then.
 - OQ-02, how claims are resolved: here, per predicate, in versioned code that
   can be unit-tested against constructed conflicts.
 - Proposal 0001 section 4.3: simulated evidence cannot support a conclusion

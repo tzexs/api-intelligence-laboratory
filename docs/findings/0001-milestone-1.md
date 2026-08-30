@@ -18,7 +18,7 @@
 
 26 HTTP requests total across the three APIs. Every conclusion below is
 reproducible from `runs/` and `knowledge/`, and every number was computed by
-the laboratory rather than counted by hand.
+Forge API rather than counted by hand.
 
 ---
 
@@ -139,7 +139,7 @@ semantics or per-page field presence out of prose**. The OpenAPI extractor reads
 "the comparison is inclusive of the supplied instant" into a
 `filter.boundary_inclusive` claim.
 
-The consequence is subtle and worth stating: the laboratory currently *knows*
+The consequence is subtle and worth stating: Forge API currently *knows*
 the boundary is exclusive, and does not know that the documentation disagrees.
 An integrator reading the docs would be wrong, and the report would not warn
 them. Closing this is a job for the interpretation layer Discovery 01 §35
@@ -179,8 +179,8 @@ surfaced anyway.
 
 ### 5.2 Gap: a refuted claim cannot be expressed
 
-When X-02 demonstrates that a field does *not* advance on modification, the
-laboratory records the observation in the experiment log and emits **no claim**.
+When X-02 demonstrates that a field does *not* advance on modification,
+Forge API records the observation in the experiment log and emits **no claim**.
 The gate then fails with "evidence kind missing", which is indistinguishable
 from never having run the experiment.
 

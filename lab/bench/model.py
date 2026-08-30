@@ -617,7 +617,7 @@ class BenchConfig(BaseModel):
     #: an API-wide rule cannot leak onto an operation it does not concern.
     constraints: tuple[Constraint, ...] = ()
     #: How many operations the provider documents in total, when that is known
-    #: to be more than the corpus acquired. The laboratory cannot discover this
+    #: to be more than the corpus acquired. Forge API cannot discover this
     #: -- it can only count what it holds -- so an operator records it here and
     #: the surface audit reports the gap instead of silently understating the
     #: denominator. Findings 0006 §3: Open-Meteo publishes nine, we held one.

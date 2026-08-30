@@ -1,7 +1,7 @@
 """Content-addressed identifiers.
 
 Every record in the knowledge store derives its id from its own content. Three
-properties follow, all of which the laboratory depends on:
+properties follow, all of which Forge API depends on:
 
 1. Appending is idempotent. Re-running a deterministic extractor over the same
    artifact produces byte-identical ids, so ``lab rebuild`` is a no-op rather
@@ -22,7 +22,7 @@ import json
 from typing import Any
 
 #: Length of the hex digest retained in an id. 32 hex chars = 128 bits, which
-#: is far beyond collision risk at laboratory scale and stays readable in a
+#: is far beyond collision risk at Forge API's scale and stays readable in a
 #: terminal and in a git diff.
 _DIGEST_CHARS = 32
 

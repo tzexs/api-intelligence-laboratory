@@ -1,6 +1,6 @@
 # Proposal 0004 — Navigation: from investigating one API to assembling an integration
 
-**Input:** operator requirements for the workbench, plus the partner framework
+**Input:** operator requirements for Forge API, plus the partner framework
 read in [Proposal 0003](0003-iteration.md) as evidence for what an API can look
 like when it is not an OpenAPI document.
 **Status:** design proposal. Nothing implemented.
@@ -11,7 +11,7 @@ specified it is because the arrangement carries a meaning the model does not.
 
 ## 0. The observation that organises this
 
-The workbench was built to **investigate one API**. `bench` says so in its own
+Forge API was built to **investigate one API**. `bench` says so in its own
 description — it "investigates one endpoint at a time" — and every screen
 inherits that shape: one API in the left column, one endpoint in the middle, one
 request in the workspace.
@@ -20,12 +20,12 @@ Every requirement in this proposal is the same shift:
 
 > from *investigating an API* to **assembling an integration out of several**.
 
-That is the laboratory starting to behave like the product it was built to
+That is Forge API starting to behave like the product it was built to
 inform. The README is explicit that this repository is "**not the product**", so
 the shift is worth naming rather than sliding into, because it has a direction of
 travel and a cost.
 
-**What must survive it**, because it is why the laboratory is worth anything:
+**What must survive it**, because it is why Forge API is worth anything:
 
 - `corpus/` describes APIs, not deployments ([Proposal 0003 §2](0003-iteration.md)).
 - Unknown is rendered `unknown`, never `none` and never `false`.
@@ -155,8 +155,8 @@ endpoint definitions to a project that, in the corpus as it stands, has run 94
 requests against a handful of them.
 
 **Evidence.** [Findings 0006](../findings/0006-executable-surface-audit.md)
-already measures the gap between a documented surface and a used one. The
-workbench renders all 318 and offers `Load 100 more`, which is a symptom: the
+already measures the gap between a documented surface and a used one.
+Forge API renders all 318 and offers `Load 100 more`, which is a symptom: the
 list is long because nobody was asked which part of it mattered.
 
 **Expected behavior.** After parsing and before writing, the import shows what it
@@ -190,7 +190,7 @@ way to ask "what do we know about this API" without first deciding which
 investigation it belongs to.
 
 **Evidence.** The corpus holds APIs no project references. `lab corpus` and
-`bench list` can see them; the workbench cannot.
+`bench list` can see them; Forge API cannot.
 
 **Expected behavior.** A first-class `APIs` area beside `Projects`, listing every
 API in the corpus with its endpoints browsable. Read-and-configure, not
@@ -309,7 +309,7 @@ project. It cannot leave the project without the saved request leaving too. **It
 stays in the project.**
 
 *Whether it stays one object is the real question,* and the answer follows the
-invariant the laboratory already runs on:
+invariant Forge API already runs on:
 
 ```text
 IngestionPlan   configuration   stays in the project, stays small
@@ -382,7 +382,7 @@ The arrangements below are specified because each carries a meaning:
 Steps 1–4 are interface work over a model that already permits them, and they
 are what the operator asked for first. Steps 5 and 6 are the two small model
 corrections that make the Home grouping and the destination screen mean
-something. Steps 7–9 are where the laboratory stops assuming an API arrives
+something. Steps 7–9 are where Forge API stops assuming an API arrives
 documented.
 
 ---
@@ -402,5 +402,5 @@ produces nothing they can run. The allowlist's distinction is worth keeping —
 it exists to prevent writes, and it should — but "POST" and "write" are not the
 same claim, and the partner evidence is that reads use POST routinely.
 
-Recorded here rather than resolved, because widening what the laboratory may
+Recorded here rather than resolved, because widening what Forge API may
 send is not a navigation decision.

@@ -71,8 +71,8 @@ these tests.
 
 ## 3. Prerequisites
 
-Two fake tokens, exported **before** the workbench starts. They are read at
-request time and never stored; the workbench inherits its process environment,
+Two fake tokens, exported **before** Forge API starts. They are read at
+request time and never stored; Forge API inherits its process environment,
 so exporting them afterwards has no effect.
 
 ```bash
@@ -92,7 +92,7 @@ credential to be absent.
 
 ---
 
-## 4. Starting the workbench
+## 4. Starting Forge API
 
 ```bash
 uv run bench serve
@@ -159,7 +159,7 @@ note at the end of this test.
 - The endpoint is fully navigable: parameters, Documentation, State, Experiments
   all work.
 - Banner: `Credential missing: env:OCPI_TOKEN`, with the reason
-  `$OCPI_TOKEN is not set in the workbench's environment.`
+  `$OCPI_TOKEN is not set in Forge API's environment.`
 - Header line ends `← operation.server`, URL
   `https://ocpi.github.io/openapi-specification/versions`.
 - Preview is **blocked**:
@@ -172,7 +172,7 @@ note at the end of this test.
 - **And the URL it would have called is still shown.** Blocked is a result, not a
   disappearance.
 
-**Note on Execute:** OCPI is `role: evaluation`, and the workbench UI has no
+**Note on Execute:** OCPI is `role: evaluation`, and Forge API UI has no
 control for the evaluation guard. Pressing Execute here returns a readable
 refusal rather than a request:
 
@@ -443,7 +443,7 @@ Credential available: ocpi/peer-alpha/token
 request constructible   no
 request blocked         yes
    ocpi requires a credential at env:OCPI_TOKEN, which is absent:
-   $OCPI_TOKEN is not set in the workbench's environment.
+   $OCPI_TOKEN is not set in Forge API's environment.
 ```
 
 **Two contradictory statements about the same endpoint, at the same moment.**
@@ -524,7 +524,7 @@ Established before you start, so you do not spend time rediscovering them:
 1. **The OCPI targets are demonstration hosts, not peers.** They answer 404. No
    public OCPI peer exists to point them at.
 2. **The UI cannot execute against an evaluation-corpus API.** OCPI is
-   `role: evaluation` and the workbench has no control for the guard. Preview
+   `role: evaluation` and Forge API has no control for the guard. Preview
    works; Execute needs `allow_evaluation` through the API.
 3. **State and Funnel ignore the selected target** (Test 9).
 4. **The History list does not show the target** — you must open a run.
@@ -558,7 +558,7 @@ stops being a single fact about Elexon. Worth deciding deliberately.
 ### 8.2 CLI `--target`
 
 `bench run` and `bench plan` cannot select a connection. The brief for Etapa D
-asked for target selection in the workbench and said nothing about the CLI, so
+asked for target selection in Forge API and said nothing about the CLI, so
 nothing was added. Whether the CLI should reach the same connections is open.
 
 ### 8.3 `target.default_parameters`

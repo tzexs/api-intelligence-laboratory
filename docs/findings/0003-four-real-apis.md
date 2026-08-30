@@ -1,10 +1,10 @@
-# Findings 0003 — Four structurally different APIs against an unmodified laboratory
+# Findings 0003 — Four structurally different APIs against an unmodified Forge API
 
 **Added to runtime:** SMARD, Open-Meteo, Open Charge Map, Elexon
 **Baseline:** GitHub, PokéAPI, mock_provider ([Development Corpus v0.1](../corpus/development-v0.1.md), frozen and unchanged — all 118 tests still pass)
 **Date:** 2026-08-12
 
-**No laboratory code was changed to accommodate any of these APIs.** The only
+**No Forge API code was changed to accommodate any of these APIs.** The only
 edits were corpus configuration: adding `collections`, raising request budgets,
 and correcting one Elexon date window that returned no rows. Every collision
 below is recorded as it happened.
@@ -34,7 +34,7 @@ All requests, response headers, bodies and timings are in `runs/<api>/<run-id>/`
 
 Response: `{"timestamps": [1735689600000, … 607 integers]}`.
 
-Two components of the same laboratory disagreed about what they had just seen:
+Two components of Forge API disagreed about what they had just seen:
 
 ```text
 X-01 (pagination)     : "distinct records=607"
@@ -50,7 +50,7 @@ The epoch-millisecond timestamps were typed `integer`, exactly as
 `detect_type` is written to do — it refuses to treat integers as timestamps
 because a plausible epoch integer is far more often an id or a count. That rule
 is right in general and wrong here, and **SMARD's only time axis is therefore
-invisible to the laboratory as a time axis.**
+invisible to Forge API as a time axis.**
 
 Gates: `full_load` 3/5 (missing FL-2, FL-4), `incremental_sync` 0/6.
 
@@ -65,7 +65,7 @@ X-02 : "collection returned zero records"  → inconclusive
 
 The API returned a complete, valid 4,296-byte forecast. `find_records` looks for
 arrays at the top level of the body; Open-Meteo's arrays are nested one level
-down inside `hourly`, so it found none and returned zero records. The laboratory
+down inside `hourly`, so it found none and returned zero records. Forge API
 then narrated a coherent, entirely fictional story about an empty final page.
 
 **It did not crash, and it did not warn.** It produced a plausible wrong answer,
@@ -78,7 +78,7 @@ correctly, recording 15 field subjects including `$.hourly.time[]` and
 the claim model.
 
 Gates: `full_load` 4/5 (missing only FL-4), which is *more* than SMARD scored,
-on a run where the laboratory saw no data at all.
+on a run where Forge API saw no data at all.
 
 ### 2.3 Elexon — the scale test did not produce the predicted problem
 
@@ -125,7 +125,7 @@ preserved in `runs/`, but nothing entered the claim store — not
 `operation.reachable = false`, not the error taxonomy, not the fact that the
 provider states its auth requirement in plain text on a 403.
 
-The laboratory therefore holds 696 documented claims about Open Charge Map and
+Forge API therefore holds 696 documented claims about Open Charge Map and
 has no way to express that it could not reach it. "Blocked" and "never tried"
 are indistinguishable in the knowledge store.
 
@@ -213,7 +213,7 @@ null. Same pattern as GitHub's 8% nullability error rate in Findings 0001 §3.
 ## 5. Hypotheses confirmed
 
 **Capability-specific trust (DC-04) holds at seven APIs.** Still the strongest
-result in the laboratory. `full_load` and `incremental_sync` continue to give
+result in Forge API. `full_load` and `incremental_sync` continue to give
 different answers for the same API from the same claim set.
 
 **`DL-1` is human-only: now 7/7.** Not one of the four documents a deletion
@@ -267,7 +267,7 @@ disagreement means one side is wrong.
 
 ### 6.4 WEAKENED — full-load readiness tracks understanding
 
-Open-Meteo scored `full_load` **4/5** on a run in which the laboratory read zero
+Open-Meteo scored `full_load` **4/5** on a run in which Forge API read zero
 records. SMARD, which was read correctly, scored 3/5. The gate score moved in
 the wrong direction relative to how well the API was actually understood,
 because most `FL-*` requirements are satisfiable without ever identifying a
@@ -281,7 +281,7 @@ record.
 |---|---|---|
 | L1 | **A failed request produces no claim.** 403 → 0 runtime claims; "blocked" is indistinguishable from "untested" | OCM §2.4 |
 | L2 | **Nested record arrays are invisible.** `find_records` inspects only the top level | Open-Meteo §2.2 |
-| L3 | **The laboratory internally disagrees about what a record is.** X-01 and the shape extractor gave different answers for the same body | SMARD §2.1 |
+| L3 | **Forge API internally disagrees about what a record is.** X-01 and the shape extractor gave different answers for the same body | SMARD §2.1 |
 | L4 | **Epoch-integer timestamps are unrepresentable as time.** Deliberate rule, wrong for this API, no evidence in-band to distinguish the cases | SMARD §2.1 |
 | L5 | **"Compatible but narrower" is not expressible**, so it is reported as a contradiction | Open-Meteo §4.1 |
 | L6 | **Runtime conclusions are not tagged with the conditions that produced them.** Two runs disagreed and neither records the data volume that caused it | Elexon §4.2 |

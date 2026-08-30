@@ -1,8 +1,8 @@
 """Simulated evidence must never support a conclusion about a real API.
 
 Proposal 0001 section 4.3 made this the condition on which the mock provider was
-approved. It is the single most important correctness property in the
-laboratory: if it fails, every conclusion about every real API is suspect,
+approved. It is the single most important correctness property in
+Forge API: if it fails, every conclusion about every real API is suspect,
 because a fact invented for an experiment could be underwriting it.
 """
 

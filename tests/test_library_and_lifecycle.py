@@ -183,7 +183,7 @@ def test_a_ds_store_does_not_make_a_delete_look_half_done(
     """The real case, found by deleting a real project on a Mac.
 
     Finder leaves a ``.DS_Store`` in every directory somebody has looked at, and
-    the guard against removing files this laboratory did not write was reporting
+    the guard against removing files Forge API did not write was reporting
     the delete as incomplete because of one. Removing what an operating system
     littered is not the same as removing somebody's work.
     """

@@ -1,6 +1,6 @@
 """Source comparison -- the measurement behind X-03 and Discovery 01 section 18.
 
-For every (subject, predicate) the laboratory knows anything about, which
+For every (subject, predicate) Forge API knows anything about, which
 *families* of source carried the knowledge, and did they agree?
 
 Discovery 01 section 18 presents a table of which sources are strong for which

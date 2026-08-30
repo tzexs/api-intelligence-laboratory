@@ -107,7 +107,7 @@ class AppUser(Row):
     #: it cannot be sent to anybody, cannot authenticate anywhere else, and is
     #: useless without the password that produced it.
     #:
-    #: This is the one place the laboratory stores anything derived from a
+    #: This is the one place Forge API stores anything derived from a
     #: credential, and it is worth being exact about why the rule bends here. A
     #: provider's key is *borrowed* — it exists somewhere else, and naming it is
     #: strictly better than copying it. A sign-up password exists nowhere else:
@@ -709,7 +709,7 @@ class InputEvent(Row):
     """One thing a person did in the interface, and how it ended.
 
     The reason this database exists. A final configuration says what somebody
-    arrived at; this says what they tried, in what order, and what the workbench
+    arrived at; this says what they tried, in what order, and what Forge API
     told them when it refused.
     """
 

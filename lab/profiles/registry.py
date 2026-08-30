@@ -75,7 +75,7 @@ def _free_id(base: str, taken: set[str]) -> str:
     The repository has two conventions for an id collision, and which one an
     entity gets depends on whether a duplicate name is a normal thing to want.
     A saved request suffixes: two questions called "Things" are ordinary, and
-    refusing would make somebody rename their work to save the laboratory a
+    refusing would make somebody rename their work to save Forge API a
     decision. A project and an API refuse: both are deliberate, infrequent acts,
     and ``x`` beside ``x-2`` is far more likely to be a mistake than an
     intention.
@@ -120,7 +120,7 @@ def _check_secret_ref(profile: AuthProfile) -> None:
     The same check ``lab.acquire.registry`` runs on ``api.yaml`` and on a
     target, at the same moment: when the file is written, not when a request is
     finally attempted. A mistyped provider that surfaced at request time would
-    read as "no credential" and send somebody to populate a vault the laboratory
+    read as "no credential" and send somebody to populate a vault Forge API
     never reads.
     """
     if not profile.secret_ref:

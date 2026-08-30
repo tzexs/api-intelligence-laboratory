@@ -1,4 +1,4 @@
-"""Adding an API the laboratory does not hold yet.
+"""Adding an API Forge API does not hold yet.
 
 The claim these tests exist to protect is the one in §3 of the brief:
 
@@ -114,7 +114,7 @@ def test_a_relative_server_is_resolved_against_the_specifications_own_location()
     """OpenAPI's own Petstore is written this way; unresolved it yields no host.
 
     The resolution can make the API's host the same as the specification's --
-    which is the document saying so, not the laboratory widening anything. It is
+    which is the document saying so, not Forge API widening anything. It is
     reported as a warning and still has to be approved.
     """
     doc = _doc(_spec(servers=[{"url": "/api/v3"}]))
@@ -237,7 +237,7 @@ def test_the_specifications_own_host_is_not_proposed_as_an_allowed_host(root: Pa
 
 
 def test_defaults_are_labelled_as_defaults():
-    """§4: a laboratory default must not look like something the provider said."""
+    """§4: a Forge API default must not look like something the provider said."""
     proposal = propose(analyse(_doc(SPEC)), api_id="x", name="X")
     assert proposal.base_url.origin == "detected"      # the document said it
     assert proposal.allowed_hosts.origin == "proposed"  # derived from that

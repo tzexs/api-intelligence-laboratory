@@ -1,7 +1,7 @@
 """Signing in: the one place a password value exists in this process.
 
-Worth stating plainly, because the laboratory's central rule is that a
-credential never enters the workbench through the interface. This is the
+Worth stating plainly, because Forge API's central rule is that a
+credential never enters Forge API through the interface. This is the
 exception, and it is a different kind of credential: not a secret borrowed from
 a provider to authenticate *us to them*, but the one that authenticates a person
 to this instrument. It cannot be a reference typed by the caller for the obvious
@@ -18,7 +18,7 @@ So the rule here is narrower and enforced by shape:
 **Hash or plaintext, and the difference is visible.** If the resolved value is a
 ``pbkdf2_sha256$…`` string it is verified as a hash. Anything else is compared
 as a plaintext password -- which is what an ``export`` in a shell gives you, and
-is the same exposure as every other credential this laboratory reads from the
+is the same exposure as every other credential Forge API reads from the
 environment. Both comparisons are constant-time; :func:`hash_password` exists so
 an operator can put the stronger form in their vault.
 
@@ -57,7 +57,7 @@ _MARKER = "pbkdf2_sha256"
 def hash_password(password: str, *, salt: bytes | None = None) -> str:
     """``pbkdf2_sha256$iterations$salt$hash``, for storing in a vault.
 
-    Offered rather than required. A workbench whose passwords live in a shell
+    Offered rather than required. An installation whose passwords live in a shell
     is not made safer by a hash the same shell also holds, and refusing the
     plaintext form would mean refusing the only setup most people will use.
     """
@@ -106,7 +106,7 @@ def authenticate(
     """The user, or a refusal that says why. Never returns the stored value.
 
     ``resolve`` is injectable so the decision tree is testable without a vault
-    or an environment; the default is the laboratory's own resolver, the same
+    or an environment; the default is Forge API's own resolver, the same
     one a request's credential goes through.
     """
     user = load_user(root, user_id)
@@ -147,7 +147,7 @@ class Session:
 class SessionStore:
     """In-process sessions, with a sliding expiry.
 
-    Scoped to one application rather than module-global, so two workbenches in
+    Scoped to one application rather than module-global, so two instances in
     one process -- which is what the test suite is -- cannot see each other's
     sessions.
     """
