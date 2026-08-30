@@ -1,13 +1,13 @@
 """The read model, and the two actions that are not reads.
 
-Everything here either *reads* something the laboratory already stores, or
+Everything here either *reads* something Forge API already stores, or
 delegates to ``lab.bench.runner.run_endpoints``. There is deliberately no third
 category. In particular there is no HTTP client, no second planner, and no
 second evidence format.
 
 Two rules shape the shapes returned.
 
-**Interpretation travels with the value.** Anywhere the workbench shows a fact
+**Interpretation travels with the value.** Anywhere Forge API shows a fact
 about an API it also shows how that fact was arrived at -- ``spec``,
 ``documented``, ``heuristic``, ``operator``, ``observed``, or ``unknown``. The
 UI renders the basis; it does not decide it. Findings 0003 recorded what
@@ -117,7 +117,7 @@ from lab.secrets import registry as declared_mod
 from lab.secrets.model import DeclaredSecret
 from lab.secrets.registry import SecretRegistryError
 
-#: Header names the workbench refuses to accept from the browser.
+#: Header names Forge API refuses to accept from the browser.
 #:
 #: Not a hardening measure against a hostile user -- they own the machine. It
 #: exists because a credential typed into a text box is a credential the
@@ -132,7 +132,7 @@ REFUSED_HEADERS: frozenset[str] = CREDENTIAL_HEADER_NAMES
 
 
 class WorkbenchError(RuntimeError):
-    """A request the workbench refuses or cannot satisfy."""
+    """A request Forge API refuses or cannot satisfy."""
 
 
 def refused_header_reason(name: str) -> str | None:
@@ -307,7 +307,7 @@ class Workbench:
         Delegates to ``lab.bench.plan.credential_view`` rather than assembling
         its own, so what the workbench shows and what the planner acts on cannot
         drift -- the same reason the parameter proposals go through
-        ``lab.bench.propose``. The workbench never sees a secret value: the only
+        ``lab.bench.propose``. Forge API never sees a secret value: the only
         object it is handed is a status, a reason and a reference.
         """
         view = credential_view(api.spec, api.auth_for(target))
@@ -344,7 +344,7 @@ class Workbench:
         """Every acquired specification artifact, with provenance.
 
         An API is not one document. OCPI publishes one per module and role;
-        Open-Meteo has nine. The workbench presents them as one surface and
+        Open-Meteo has nine. Forge API presents them as one surface and
         keeps each endpoint's origin addressable, which is why this is a list
         rather than a single ``spec_version`` field.
         """
@@ -718,7 +718,7 @@ class Workbench:
     def _proposal(
         self, api: BenchApi, endpoint: EndpointDefinition, param: Any, name: str
     ) -> dict[str, Any]:
-        """What the workbench will send, or offer to send, and on whose word.
+        """What Forge API will send, or offer to send, and on whose word.
 
         Exactly the planner's own precedence, evaluated through the planner's
         own proposal function — so the value shown in the form is the value the
@@ -754,7 +754,7 @@ class Workbench:
     def _parameter(
         self, api: BenchApi, endpoint: EndpointDefinition, param: Any
     ) -> dict[str, Any]:
-        """One parameter, plus how the workbench should offer to edit it.
+        """One parameter, plus how Forge API should offer to edit it.
 
         ``temporal`` is where §7 of the brief lands: a date editor is only
         offered when something *said* the parameter is temporal, and the basis
@@ -983,7 +983,7 @@ class Workbench:
             raise WorkbenchError(
                 f"target {target.id!r} provides its own authentication, so an "
                 f"authentication profile cannot also be selected for this request. "
-                f"Clear one of them — the laboratory will not choose, because both are "
+                f"Clear one of them — Forge API will not choose, because both are "
                 f"real answers to which credential this connection should carry."
             )
         try:
@@ -1351,7 +1351,7 @@ class Workbench:
 
     # -- projects ----------------------------------------------------------
     #
-    # The only part of the workbench that writes configuration. Everything it
+    # The only part of Forge API that writes configuration. Everything it
     # writes is the user's own organisation: a project references APIs and never
     # describes one, and a saved request holds the planner's `caller` layer and
     # never a copy of an endpoint. Nothing here can reach the corpus.
@@ -1360,7 +1360,7 @@ class Workbench:
         """One :class:`BenchApi` per api_id for the duration of one call.
 
         Not a cache across calls: an engineer editing an endpoint file expects
-        the next reload to show it, and a workbench that had to be restarted to
+        the next reload to show it, and an instance that had to be restarted to
         notice a corpus edit would be a worse instrument than a slow one.
 
         Within a single call it matters a great deal. Elexon is 318 endpoint
@@ -1544,7 +1544,7 @@ class Workbench:
         base = {"api_id": api_id, "name": api_id, "endpoint_count": 0, "run_count": 0}
         if not (self.root / "corpus" / api_id / "api.yaml").exists():
             return {**base, "state": "missing",
-                    "detail": f"no corpus entry for {api_id!r} in this laboratory"}
+                    "detail": f"no corpus entry for {api_id!r} in Forge API"}
         try:
             api = self._cached_api(api_id, cache if cache is not None else {})
         except WorkbenchError as exc:
@@ -2192,7 +2192,7 @@ class Workbench:
         if not plan.dataset_path:
             raise WorkbenchError(
                 f"plan {plan.id!r} has no dataset path confirmed. Which records to "
-                f"move is your decision, and the laboratory will not guess it"
+                f"move is your decision, and Forge API will not guess it"
             )
         if not plan.destination_table:
             raise WorkbenchError(
@@ -2440,7 +2440,7 @@ class Workbench:
             fields["created_at"] = created_at
         return SavedRequest(**fields)
 
-    # -- adding an API the laboratory does not hold yet --------------------
+    # -- adding an API Forge API does not hold yet --------------------
     #
     # Two steps, and the split is the point. `analyse_spec` reads a document and
     # proposes; `create_api_from_draft` writes. Nothing between fetching a
@@ -2510,7 +2510,7 @@ class Workbench:
 
         Writes nothing. The result is a draft id plus everything a person needs
         to decide: what the document declares, what is proposed from it, and
-        which values are the laboratory's defaults rather than the provider's.
+        which values are Forge API's defaults rather than the provider's.
         """
         self._prune_drafts()
         try:
@@ -2571,7 +2571,7 @@ class Workbench:
 
         # The security boundary is confirmed by a person, not defaulted into
         # existence. Without this the flow would turn "somebody pasted a URL"
-        # into "the laboratory may call these hosts", which is the exact
+        # into "Forge API may call these hosts", which is the exact
         # conversion §3 exists to prevent.
         if not config.get("approved_hosts"):
             raise WorkbenchError(
@@ -2749,7 +2749,7 @@ class Workbench:
             for member in project.get("apis", []):
                 if member["state"] in {"missing", "invalid"}:
                     flag("warn", f"{project['name']} references {member['api_id']}",
-                         f"that API is {member['state']} in this laboratory; the "
+                         f"that API is {member['state']} in Forge API; the "
                          f"project keeps the reference", "projects",
                          project_id=project["id"])
 
@@ -2817,7 +2817,7 @@ class Workbench:
 
     # -- accounts and roles -------------------------------------------------
     #
-    # The workbench reads accounts and writes them; it never reads a password.
+    # Forge API reads accounts and writes them; it never reads a password.
     # Signing in lives in `lab.access.session`, which is the only module that
     # resolves the reference an account names -- the same separation the rest of
     # this file keeps for an API's credential.
@@ -2896,7 +2896,7 @@ class Workbench:
 
         Said plainly in the response rather than prevented. Refusing to delete
         the last account is how somebody gets locked out of a tool running on
-        their own laptop, and the workbench states which mode it is in on every
+        their own laptop, and Forge API states which mode it is in on every
         screen anyway.
         """
         try:
@@ -2910,7 +2910,7 @@ class Workbench:
             "detail": (
                 None if remaining.enabled
                 else "that was the last account, so authentication is off again and "
-                     "this workbench is a single-operator local tool."
+                     "Forge API is a single-operator local tool."
             ),
         }
 
@@ -3033,7 +3033,7 @@ class Workbench:
             )
         if user is None:
             raise WorkbenchError(
-                "importing takes an API into *your* library, and this workbench "
+                "importing takes an API into *your* library, and Forge API "
                 "has no accounts, so every API is already in it."
             )
         return library_mod.save_entry(self.root, entry.with_member(user.id)).to_json()
@@ -3044,8 +3044,8 @@ class Workbench:
         """Every credential reference the workspace declares, and its state.
 
         Deliberately an *inventory*, not a store. Nothing here accepts a value
-        and there is no field one could be typed into: the invariant the whole
-        laboratory rests on is that a credential is named here and lives
+        and there is no field one could be typed into: the invariant all of
+        Forge API rests on is that a credential is named here and lives
         somewhere else. What this answers is the question an operator actually
         has -- "which of the credentials this workspace needs can this machine
         reach?" -- which is a property of the machine, not of the corpus.
@@ -3322,7 +3322,7 @@ class Workbench:
     def delete_api(self, api_id: str) -> dict[str, Any]:
         """Remove an API's definitions. Recorded runs are kept.
 
-        ``corpus/<api>/`` is what the laboratory *says* about an API; ``evidence/
+        ``corpus/<api>/`` is what Forge API *says* about an API; ``evidence/
         <api>/`` is what actually happened when it was called. Deleting the first
         is an editorial act and reversible by re-importing; deleting the second
         would destroy observations, which is not a tidy-up.
@@ -3597,7 +3597,7 @@ class RunRequest:
 #: One of these is a decision and the rest are observations, which is why
 #: ``paused`` outranks everything: a project with no destination that somebody
 #: has deliberately locked is *locked*, and reporting the gap instead would hide
-#: the only state that changes what the laboratory will do.
+#: the only state that changes what Forge API will do.
 #:
 #: The three "missing" answers are the three halves of a working integration --
 #: something to call it with, and somewhere to put the result -- and they are
@@ -3658,7 +3658,7 @@ def _credential_placement(auth: AuthConfig) -> dict[str, Any]:
     would matter. ``tests/test_secrets.py`` enforces that structurally over this
     whole module.
 
-    The laboratory has made the opposite mistake once already. ``attachment_scheme``
+    Forge API has made the opposite mistake once already. ``attachment_scheme``
     records it: deriving the scheme from the header's *value* wrote a bare API
     key into evidence as though it were the scheme's name. Same trap, one layer
     up, so the rule is the same.

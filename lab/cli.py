@@ -1,4 +1,4 @@
-"""``lab`` -- the laboratory command line.
+"""``lab`` -- the Forge API command line.
 
 The pipeline mirrors Proposal 0001's milestone-1 diagram::
 
@@ -41,7 +41,7 @@ from lab.resolve.questions import questions_from
 
 app = typer.Typer(
     add_completion=False,
-    help="API Intelligence Laboratory — evidence about how APIs can be ingested.",
+    help="Forge API — evidence about how APIs can be ingested.",
     no_args_is_help=True,
 )
 

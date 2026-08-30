@@ -1,4 +1,4 @@
-"""Capability gates -- the laboratory's primary instrument.
+"""Capability gates -- Forge API's primary instrument.
 
 Discovery 01 section 22 and OQ-04 ask when a claim is strong enough to enable a
 capability. Proposal 0001 section 0.3 makes that the measurement rather than a

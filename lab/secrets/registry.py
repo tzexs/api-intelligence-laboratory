@@ -34,7 +34,7 @@ HEADER = """\
 # A declared credential reference. NOT a credential.
 #
 # Everything in this file is safe to commit, render and log: a reference names
-# where a value lives and is never the value. The workbench has no route that
+# where a value lives and is never the value. Forge API has no route that
 # accepts one — `POST /api/secrets` takes this shape and nothing else.
 #
 # To put a value somewhere this reference can reach, use the store's own tool:

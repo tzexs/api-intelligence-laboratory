@@ -1,22 +1,22 @@
 """The destination spike: send what a source produced somewhere else, once.
 
-This is a laboratory instrument, not a product feature. Its job is to make the
+This is a research instrument, not a product feature. Its job is to make the
 Source → Destination boundary *concrete* so we can look at it, and the most
 valuable thing it produces is not the delivery — it is the shape of
-:class:`SourcePayload`, which is the first time anything in this laboratory has
+:class:`SourcePayload`, which is the first time anything in Forge API has
 had to say what crosses that line.
 
 **What crosses, and why it is not "records".**
 
 A run leaves two kinds of artefact behind. An :class:`~lab.runtime.recorder.Interaction`
-is a recorded request/response pair, and the laboratory asserts it
+is a recorded request/response pair, and Forge API asserts it
 unconditionally: this is what was sent, this came back, here is its sha256. An
 ``Observation`` carries ``record_candidates`` — and every candidate is,
 verbatim from ``lab.bench.inspect``, "a place records *might* live", each with a
 ``caveat`` naming why it might be the wrong answer.
 
 So there are no records to send. There are candidates, deliberately unresolved,
-because resolving them is a conclusion the laboratory refuses to reach from a
+because resolving them is a conclusion Forge API refuses to reach from a
 schema alone. The smallest thing that can cross this boundary without inventing
 a finding is therefore *the recorded response*, and that is what
 :class:`SourcePayload` carries.

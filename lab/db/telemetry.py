@@ -2,7 +2,7 @@
 
 The reason the database exists. A stored configuration says what a person
 arrived at; this says what they tried, which form they were on, how it ended,
-and — when it ended badly — the sentence the workbench showed them.
+and — when it ended badly — the sentence Forge API showed them.
 
 **What is kept, and what is not.** Every field goes through :func:`classify`
 before it is written:

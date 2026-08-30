@@ -1,10 +1,10 @@
-"""HTTP routes for the workbench. JSON in, JSON out, plus one static page.
+"""HTTP routes for Forge API. JSON in, JSON out, plus one static page.
 
 Thin on purpose. Every route is a call into :mod:`lab.workbench.service`, which
 is itself a call into ``lab.bench``. Nothing in this module decides anything
 about an API, and nothing in it sends a request to one.
 
-Bound to localhost by default. The workbench reads a corpus, spends a request
+Bound to localhost by default. Forge API reads a corpus, spends a request
 budget against third-party providers and holds credentials in its process
 environment; none of that should be reachable from the network by accident.
 """
@@ -55,7 +55,7 @@ def record_event(*args: Any, **kwargs: Any) -> None:
     """Record one input event, if a mirror is configured. Never raises.
 
     Imported lazily and wrapped here so this module has no import-time
-    dependency on SQLAlchemy: the workbench runs with the database extra
+    dependency on SQLAlchemy: Forge API runs with the database extra
     uninstalled, and must.
     """
     try:
@@ -247,8 +247,8 @@ class LoginPayload(BaseModel):
     """The one payload in this module that carries a credential value.
 
     Stated rather than hidden. Everywhere else the rule holds absolutely: a
-    credential is named by reference and never typed into the workbench. This is
-    the workbench's own door, and proving you know the password is the mechanism
+    credential is named by reference and never typed into Forge API. This is
+    Forge API's own door, and proving you know the password is the mechanism
     — there is no reference form of "I am this person".
 
     What that costs is bounded by shape and by route: the value goes straight
@@ -283,7 +283,7 @@ class SignUpPayload(BaseModel):
     confirmation: str
     name: str | None = None
     #: Where the confirmation link should point. The browser knows which address
-    #: this workbench was actually reached on.
+    #: Forge API was actually reached on.
     origin: str | None = None
 
 
@@ -299,7 +299,7 @@ class ForgotPayload(BaseModel):
     """Who is locked out, and where the link should point.
 
     ``origin`` comes from the browser because it knows which address this
-    workbench was actually reached on; a link to ``127.0.0.1`` is useless in an
+    Forge API was actually reached on; a link to ``127.0.0.1`` is useless in an
     inbox read on another machine.
     """
 
@@ -375,7 +375,7 @@ class DeclaredSecretPayload(BaseModel):
     this module it is worth departing from the house style. Ignoring an unknown
     field is the right default for an evolving API and the wrong one here: a
     client posting ``{"value": "…"}`` would get a 200 and a stored declaration,
-    and whoever wrote it would believe the laboratory now holds their credential.
+    and whoever wrote it would believe Forge API now holds their credential.
     Refusing says plainly that it does not.
     """
 
@@ -399,7 +399,7 @@ class RunPlanPayload(BaseModel):
 
     ``append`` adds; ``replace`` truncates first, so re-running leaves the table
     holding exactly what this load put there. Nothing else is offered: an
-    incremental mode would need a record identity the laboratory has measured it
+    incremental mode would need a record identity Forge API has measured it
     cannot yet establish.
     """
 
@@ -437,17 +437,17 @@ class SavedRequestPayload(BaseModel):
 
 
 def create_app(root: Path | None = None) -> FastAPI:
-    """Build the workbench application over one repository root."""
+    """Build the Forge API application over one repository root."""
     workbench = Workbench(root=Path(root).resolve() if root else Path.cwd())
 
     app = FastAPI(
-        title="API Intelligence Workbench",
+        title="Forge API",
         version=__version__,
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
     )
     app.state.workbench = workbench
-    #: Sessions live in this application, not in a module global: two workbenches
+    #: Sessions live in this application, not in a module global: two instances
     #: in one process -- which is what the test suite is -- must not be able to
     #: see each other's.
     app.state.sessions = SessionStore()
@@ -488,7 +488,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     # `LAB_DATABASE_URL` names one, or a `workbench.db` is already sitting
     # beside the workspace because somebody ran `bench db init` or signed up,
     # then this install has a database and everything written here belongs in
-    # it. A workbench that has never seen one behaves exactly as it did before
+    # it. An installation that has never seen one behaves exactly as it did before
     # any of this existed.
     if os.environ.get("LAB_DATABASE_URL") or (workbench.root / "workbench.db").exists():
         try:
@@ -590,7 +590,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     # -- who is asking ------------------------------------------------------
     #
     # Authentication is on exactly when an account exists. With none declared
-    # the workbench is what it has always been: one local operator on their own
+    # Forge API is what it has always been: one local operator on their own
     # machine, every route open. That is not a loophole left ajar -- it is the
     # honest description of the tool, and requiring a login before anybody has an
     # account would only mean shipping a default password.
@@ -635,8 +635,8 @@ def create_app(root: Path | None = None) -> FastAPI:
     def authentication_required() -> bool:
         """Whether anybody has to sign in. True as soon as one account exists.
 
-        Either store counts. The question is "is there somebody whose workbench
-        this is", and an account in the database answers it exactly as a
+        Either store counts. The question is "is there somebody whose
+        installation this is", and an account in the database answers it exactly as a
         declared file does.
         """
         if access_mod.load_users(workbench.root).enabled:
@@ -682,7 +682,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         ):
             return JSONResponse(
                 status_code=401,
-                content={"error": "this workbench has accounts; sign in to use it."},
+                content={"error": "Forge API has accounts here; sign in to use it."},
             )
         return await call_next(request)
 
@@ -713,7 +713,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         Two stores, tried in the order that matches how somebody got here: an
         address goes to the database, where accounts people signed up for live;
         anything else is a declared account, whose password is a reference to a
-        vault or a shell. A workbench with only one of the two behaves exactly
+        vault or a shell. An installation with only one of the two behaves exactly
         as it did before the other existed.
         """
         user = None
@@ -722,7 +722,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         # The database first, whatever was typed: it takes an address *or* a
         # short name, so "thiago" and "thiago@example.com" both reach the same
         # account. A declared account is tried afterwards, which is what keeps a
-        # workbench without the database extra working exactly as it did.
+        # installation without the database extra working exactly as it did.
         if accounts.available(workbench.root):
             try:
                 user = accounts.sign_in(
@@ -776,7 +776,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         if user is None:
             raise HTTPException(
                 400,
-                "there is no account to change. This workbench has none declared, "
+                "there is no account to change. Forge API has none declared here, "
                 "so the interface previews a role locally instead.",
             )
         if getattr(user, "key", "").startswith("db:"):
@@ -809,7 +809,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     def _redirect_uri(request: Request, provider: str) -> str:
         """Where the provider sends the browser back. Derived, never configured.
 
-        Built from the request's own base URL so that a workbench started on a
+        Built from the request's own base URL so that an installation started on a
         different port still works, and so there is no setting whose only use
         would be pointing the callback somewhere else.
         """
@@ -938,7 +938,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         # to confirm it is asking them to do the join by hand.
 
         # The database is the account store. Falling back to the declared files
-        # keeps a workbench without the database extra working exactly as it did.
+        # keeps an installation without the database extra working exactly as it did.
         if accounts.available(workbench.root):
             account = accounts.sign_in_with_provider(
                 workbench.root, identity.email, provider=provider, name=identity.name
@@ -959,7 +959,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     def forgot_password(payload: ForgotPayload) -> dict[str, Any]:
         """Email a one-time sign-in link. There is no password to reset.
 
-        Said plainly rather than dressed up as a reset: this workbench stores no
+        Said plainly rather than dressed up as a reset: Forge API stores no
         password, so there is nothing here to overwrite. The link signs the
         person in; changing the password happens where the password lives.
         """
@@ -991,7 +991,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         """The origin the link should point at.
 
         Taken from the payload rather than from the request because the browser
-        knows which address a person actually reached this workbench on, and a
+        knows which address a person actually reached Forge API on, and a
         link to ``127.0.0.1`` is useless in an inbox on another machine.
         """
         return (payload.origin or "http://127.0.0.1:8765").rstrip("/")
@@ -1162,7 +1162,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         """Remove the API's definitions from the corpus. Recorded runs are kept."""
         return workbench.delete_api(api_id)
 
-    # -- adding an API the laboratory does not hold yet ---------------------
+    # -- adding an API Forge API does not hold yet -------------------------
     #
     # Declared before /api/apis/{api_id} so "analyze" cannot be read as an id.
 
@@ -1176,7 +1176,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         """Read an uploaded specification. The body is the document's bytes.
 
         Raw bytes rather than multipart: a ``File`` is a ``Blob``, so the browser
-        can post it as the body directly, and the laboratory does not acquire a
+        can post it as the body directly, and Forge API does not acquire a
         dependency on a form parser to accept one file. The filename is not sent
         and is not wanted — the media type comes from the content, so nothing
         about the uploader's machine reaches the process.
@@ -1505,7 +1505,7 @@ def create_app(root: Path | None = None) -> FastAPI:
 
         A POST because it spends request budget against a provider AND writes to
         a warehouse. Nothing runs a plan as a side effect of creating or editing
-        one -- the same rule the rest of the workbench follows.
+        one -- the same rule the rest of Forge API follows.
         """
         return workbench.run_plan(
             project_id, plan_id, mode=(payload.mode if payload else "append"))
@@ -1561,7 +1561,7 @@ def create_app(root: Path | None = None) -> FastAPI:
 
         @app.get("/")
         def index_missing() -> dict[str, str]:
-            raise HTTPException(500, "workbench static assets are missing")
+            raise HTTPException(500, "Forge API static assets are missing")
 
     return app
 

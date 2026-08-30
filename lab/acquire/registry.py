@@ -70,7 +70,7 @@ class Curation(StrEnum):
     is mandatory and is asserted by a test. A user's API was added because
     somebody wants to call it, and *nobody has investigated its behaviour yet* --
     so it has no coverage to declare, and inventing one would be exactly the
-    fabricated conclusion the laboratory exists to avoid.
+    fabricated conclusion Forge API exists to avoid.
 
     Note what the absence of coverage on a ``user`` API means, and does not
     mean: it means this API is not in the curated corpus. It does not mean a
@@ -181,7 +181,7 @@ class AuthSpec(BaseModel):
     header_name: str = "Authorization"
     query_param: str = "api_key"
     scheme: str = "Bearer"
-    #: When false, the API is usable without credentials and the laboratory
+    #: When false, the API is usable without credentials and Forge API
     #: proceeds unauthenticated rather than failing. GitHub unauthenticated is
     #: the motivating case: 60 requests/hour, but entirely workable.
     required: bool = True
@@ -190,7 +190,7 @@ class AuthSpec(BaseModel):
     def _one_source_of_credential(self) -> AuthSpec:
         # Two references would mean two answers to "where does this credential
         # come from", and the interesting case -- they disagree -- is precisely
-        # the one a laboratory must not resolve by precedence in silence.
+        # the one an instrument must not resolve by precedence in silence.
         if self.env_var and self.secret_ref:
             raise ValueError(
                 "declare either env_var or secret_ref, not both. env_var: NAME is "
@@ -222,7 +222,7 @@ class ApiSpec(BaseModel):
     #: Defaults to ``curated`` so the coverage invariant holds for anything
     #: written by hand: a corpus entry is part of the research unless it says
     #: otherwise, and leaving the research corpus is the deliberate act. Only
-    #: the workbench's "Add API" flow writes ``user``.
+    #: Forge API's "Add API" flow writes ``user``.
     curation: Curation = Curation.CURATED
     environment: Environment = Environment.PRODUCTION
     api_version: str | None = None
@@ -277,7 +277,7 @@ def _check_write_permission(spec: ApiSpec) -> None:
     """Mission section 10: no destructive operations against real providers.
 
     Write methods are refused outright for production environments. This is the
-    single most important safety rule in the laboratory, so it is checked at
+    single most important safety rule in Forge API, so it is checked at
     load time -- an unsafe corpus file cannot be loaded, let alone executed.
     """
     safe = spec.environment in (Environment.SANDBOX, Environment.SIMULATED)

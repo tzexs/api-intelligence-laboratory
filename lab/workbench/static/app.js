@@ -1,4 +1,4 @@
-/* The workbench UI.
+/* The Forge API UI.
  *
  * Vanilla, one file, no build step. That is a deliberate choice for a research
  * instrument: the whole thing is readable in one sitting and reversible in one
@@ -6,7 +6,7 @@
  *
  * Two rules the rendering obeys everywhere:
  *
- *   1. A value the laboratory does not know renders as `unknown`, never as an
+ *   1. A value Forge API does not know renders as `unknown`, never as an
  *      empty cell, `none` or `false`.
  *   2. A value that was interpreted renders with the basis it rests on, so a
  *      guess from a parameter name never looks like something the provider
@@ -19,7 +19,7 @@
 'use strict';
 
 const S = {
-  // Who is using this workbench, from `/api/auth/me`. With no accounts declared
+  // Who is using Forge API, from `/api/auth/me`. With no accounts declared
   // `required` is false and `is_admin` is true: one local operator on their own
   // machine, which is what this instrument was before accounts existed.
   me: { required: false, user: null, is_admin: true },
@@ -282,7 +282,7 @@ const clearNav = () => $('#api-list').replaceChildren();
  * form carries the concepts it asks about, closed by default, one click from
  * open. Two rules keep them honest:
  *
- *   1. every entry says what the laboratory *does* with the answer, not just
+ *   1. every entry says what Forge API *does* with the answer, not just
  *      what the word means. "SOAP is XML over POST" is trivia; "we will send an
  *      envelope and a SOAPAction header, and the credential travels inside the
  *      body" is what changes what you type;
@@ -300,7 +300,7 @@ const LEARN = {
         + 'to change anything.'],
       ['rest_json', 'A POST, PUT or PATCH with a JSON body. The parameters you '
         + 'fill in become fields in that document rather than query string '
-        + 'entries. The laboratory will not send one unless the API declares '
+        + 'entries. Forge API will not send one unless the API declares '
         + 'the method as permitted — write methods are refused by default.'],
       ['soap', 'An XML envelope posted to one URL, with the operation named in '
         + 'a SOAPAction header rather than in the path. Yardi and RealPage are '
@@ -314,13 +314,13 @@ const LEARN = {
     body: [
       ['none', 'The API answers without a credential. Not the same as "we have '
         + 'no key": if the provider requires one and you say none, every request '
-        + 'comes back 401 and the laboratory will report it as a provider '
+        + 'comes back 401 and Forge API will report it as a provider '
         + 'refusal rather than as your configuration.'],
       ['api_key_header', 'A key in a named header — X-API-Key, Ocp-Apim-'
         + 'Subscription-Key. You name the header; the value comes from a '
         + 'reference at request time.'],
       ['api_key_query', 'A key as a query parameter. Worth knowing: it ends up '
-        + 'in URLs, so the laboratory redacts it before writing evidence, and '
+        + 'in URLs, so Forge API redacts it before writing evidence, and '
         + 'you should assume the provider logs it.'],
       ['bearer', 'Authorization: Bearer <token>. The scheme word varies — OCPI '
         + 'sends Token, some providers want ApiKey — which is why it is a field '
@@ -341,11 +341,11 @@ const LEARN = {
         + '#api_key, azure:<vault-url>#name. It is committed, shown and logged '
         + 'safely, because it is not the secret.'],
       ['Where the value lives', 'In your shell, or in AWS, Azure, GCP, '
-        + 'Databricks or Snowflake. The laboratory reads it once, at the moment '
+        + 'Databricks or Snowflake. Forge API reads it once, at the moment '
         + 'a request is built, behind the redactor, and never writes it down.'],
       ['absent vs unresolved', '"The store answered and there is nothing there" '
         + 'sends you to create a secret. "We could not ask" sends you to fix a '
-        + 'credential, a network or a missing SDK. The workbench never merges '
+        + 'credential, a network or a missing SDK. Forge API never merges '
         + 'the two — populating a vault entry that already existed is the '
         + 'mistake that distinction prevents.'],
     ],
@@ -375,7 +375,7 @@ const LEARN = {
         + 'experimental variable here rather than a constant.'],
       ['Where the records are', 'A 2xx with a body is not "data": the records '
         + 'may be under results, items, data, or nested three levels down. The '
-        + 'laboratory records candidates and asks you to confirm which one is '
+        + 'Forge API records candidates and asks you to confirm which one is '
         + 'the dataset — it does not guess, because guessing is how a pipeline '
         + 'silently loads the wrong rows.'],
       ['Empty is a finding', '"Answered 2xx with no records" and "nobody looked '
@@ -415,7 +415,7 @@ const LEARN = {
       ['append vs replace', 'Replace truncates first, so re-running leaves the '
         + 'table holding exactly what this load put there. There is no '
         + 'incremental mode, because incremental needs a record identity the '
-        + 'laboratory has measured it cannot yet establish.'],
+        + 'Forge API has measured it cannot yet establish.'],
     ],
   },
   project: {
@@ -490,12 +490,12 @@ async function api(path, options) {
   const text = await res.text();
   let data;
   try { data = text ? JSON.parse(text) : {}; } catch { data = { error: text }; }
-  // A session that has expired, or a workbench that gained accounts while this
+  // A session that has expired, or an installation that gained accounts while this
   // page was open. Both look the same from here and have the same answer: show
   // the door rather than a screen full of failed panels.
   if (res.status === 401 && !path.startsWith('/api/auth/')) {
     S.me = { ...S.me, required: true, user: null, is_admin: false };
-    renderPortal(data.error || 'Sign in to use this workbench.');
+    renderPortal(data.error || 'Sign in to use Forge API.');
   }
   if (!res.ok) {
     const failure = new Error(data.error || data.detail || `HTTP ${res.status}`);
@@ -617,7 +617,7 @@ const bytes = (n) =>
 const MEMBER_STATE = {
   available: { tone: '', note: null },
   not_imported: { tone: 'unknown-val', note: 'no endpoints imported yet' },
-  missing: { tone: 'cred-missing', note: 'not in this laboratory' },
+  missing: { tone: 'cred-missing', note: 'not in Forge API' },
   invalid: { tone: 'cred-missing', note: 'the corpus entry does not load' },
 };
 
@@ -664,8 +664,8 @@ async function setRole(role) {
     }
   } else {
     S.me = { ...S.me, is_admin: role === 'admin' };
-    toast(`Previewing the interface as ${role}. Nothing is stored — this `
-      + 'workbench has no accounts yet.');
+    toast(`Previewing the interface as ${role}. Nothing is stored — no `
+      + 'accounts are declared here yet.');
   }
   renderIdentity();
   // The areas gate on the role, so whatever is on screen is drawn again.
@@ -836,7 +836,7 @@ async function showHome() {
     if (e.unauthorized) return;
     ws.replaceChildren(el('div', { class: 'workspace' },
       el('div', { class: 'banner blocked' },
-        el('b', {}, 'Cannot reach the workbench backend'), e.message)));
+        el('b', {}, 'Cannot reach the Forge API backend'), e.message)));
     return;
   }
 
@@ -947,7 +947,7 @@ async function showHome() {
       el('li', {}, el('strong', {}, 'Blocked is a result.'),
         ' A missing credential does not make an endpoint disappear.'),
       el('li', {}, el('strong', {}, 'Secrets stay where they live.'),
-        ' The workbench holds references and never values — not in a file, not '
+        ' Forge API holds references and never values — not in a file, not '
         + 'in a form, not in this page.'))));
 }
 
@@ -962,7 +962,7 @@ async function showHome() {
 /* The two provider marks, inline.
  *
  * Colour in this interface is semantic — basis, method, status and outcome own
- * the palette — and these are the one exception. They are not the laboratory
+ * the palette — and these are the one exception. They are not Forge API
  * saying anything; they are somebody else's identity mark, and a "Sign in with
  * Google" button without the G is a button people hesitate over.
  *
@@ -999,7 +999,7 @@ const localMode = () => sessionStorage.getItem(LOCAL_MODE) === '1';
 /** The portal: what somebody meets before the platform.
  *
  *  Every way in is here and nowhere else — a password, Google, a one-time link,
- *  and on a workbench with no accounts yet, the form that creates the first one.
+ *  and on an installation with no accounts yet, the form that creates the first one.
  *  It replaces the whole screen rather than sitting inside it, because there is
  *  nothing behind it to look at: the nav column and the workspace are what you
  *  get *after* this.
@@ -1083,7 +1083,7 @@ function renderSignInPortal(message = null, tone = 'warn') {
         email: email.value.trim(),
         password: password.value,
         confirmation: confirmation.value,
-        // The browser knows which address this workbench was actually reached
+        // The browser knows which address Forge API was actually reached
         // on; a link to 127.0.0.1 is useless in an inbox on another machine.
         origin: location.origin,
       });
@@ -1138,12 +1138,12 @@ function renderSignInPortal(message = null, tone = 'warn') {
       class: 'provider-btn' + (ready ? '' : ' off'),
       title: ready
         ? null
-        : `${label} sign-in is not configured on this workbench`,
+        : `${label} sign-in is not configured here`,
       // A full navigation rather than a fetch: the flow *is* a redirect, and
       // an XHR cannot show somebody a consent screen.
       onclick: () => {
         if (!ready) {
-          toast(`${label} sign-in is not configured on this workbench. Set `
+          toast(`${label} sign-in is not configured here. Set `
             + `LAB_${id === 'google' ? 'GOOGLE' : 'MICROSOFT'}_CLIENT_ID and the `
             + 'matching client secret in the shell that starts it, then restart.',
           { sticky: true });
@@ -1176,10 +1176,10 @@ function renderSignInPortal(message = null, tone = 'warn') {
 
     el('div', { class: 'portal-card' },
       el('div', { class: 'portal-brand' },
-        'API INTELLIGENCE ', el('strong', {}, 'WORKBENCH')),
+        el('strong', {}, 'FORGE'), ' API'),
       el('h1', {}, mode === 'signup'
         ? 'Create your account'
-        : 'Sign into the Workbench'),
+        : 'Sign into Forge API'),
       message ? el('div', { class: `banner ${tone}` }, message) : null,
       S.portalConfirmUrl && mode === 'signin'
         ? el('p', { class: 'field-note' },
@@ -1213,7 +1213,7 @@ function renderSignInPortal(message = null, tone = 'warn') {
             class: 'link-button portal-forgot', onclick: forgot,
             title: S.me.email
               ? 'Sends a one-time link that signs you in'
-              : 'Email is not configured on this workbench',
+              : 'Email is not configured here',
           }, 'Forgot your password?'),
         ])),
 
@@ -1236,7 +1236,7 @@ function renderSignInPortal(message = null, tone = 'warn') {
               await enterPlatform();
             },
           }, 'Continue as the local operator'),
-          ' — no account, every privilege. This workbench has none declared yet.')
+          ' — no account, every privilege. None are declared here yet.')
         : null)));
 
   email.focus();
@@ -1379,7 +1379,7 @@ async function showAccess() {
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('Accounts', 'who may sign in to this workbench · references, never passwords',
+    wsHead('Accounts', 'who may sign in to Forge API · references, never passwords',
       createAction('+ Add account', () => showUserForm())),
     el('p', { class: 'field-note dim' },
       'This is the platform login and nothing else. It is not related to '
@@ -1389,7 +1389,7 @@ async function showAccess() {
     el('div', { class: data.enabled ? 'banner info' : 'banner warn' },
       el('b', {}, data.enabled
         ? 'Authentication is on'
-        : 'Authentication is off — this is a single-operator workbench'),
+        : 'Authentication is off — this is a single-operator installation'),
       data.enabled
         ? 'Every route needs a session. Deleting the last account turns it off '
           + 'again, which is stated rather than prevented: locking somebody out '
@@ -1403,7 +1403,7 @@ async function showAccess() {
       + 'moment somebody signs in, compared, and dropped.'),
     el('div', { class: 'banner info' },
       el('b', {}, 'Declaring an account is one step; the password is the other'),
-      'The workbench reads the value at the reference — it cannot write it. '
+      'Forge API reads the value at the reference — it cannot write it. '
       + 'Export it in the shell that starts the process (it reads the '
       + 'environment at request time, so a variable exported afterwards is not '
       + 'visible until you restart), or put it in the vault the reference names. '
@@ -1434,7 +1434,7 @@ async function showAccess() {
                 'export ',
                 el('code', {},
                   `${(u.password_ref || '').replace(/^env:/, '')}='…'`),
-                ' in the shell that starts the workbench, then restart it.')
+                ' in the shell that starts Forge API, then restart it.')
               : null),
           el('td', { class: 'mono dim', title: u.created_at }, day(u.created_at)),
           el('td', { class: 'w-menu' }, rowMenu([
@@ -1526,7 +1526,7 @@ function showUserForm(existing = null) {
     el('div', { class: 'banner info' },
       el('b', {}, 'This form cannot accept a password, and that is deliberate'),
       'Put the value where the reference points — export LAB_PASSWORD_ADA=… in '
-      + 'the shell that starts the workbench, or in a vault. It is read at the '
+      + 'the shell that starts Forge API, or in a vault. It is read at the '
       + 'moment somebody signs in and never written anywhere.'),
     !S.me.required && !existing
       ? el('div', { class: 'banner warn' },
@@ -1836,7 +1836,7 @@ async function showApiSettings(apiId) {
       ...row('auth-required', 'Credential required',
         el('label', { class: 'approve' }, required,
           ' the API cannot be called without one'),
-        'Off means the laboratory proceeds unauthenticated rather than failing — '
+        'Off means Forge API proceeds unauthenticated rather than failing — '
         + 'GitHub at 60 requests an hour is the motivating case.'),
       ...row('max_requests', 'Request budget',
         input('max_requests', String(a.budget.max_requests)),
@@ -2036,7 +2036,7 @@ function libraryCell(a) {
  *  a name for where a credential lives, which is the only form of one anything
  *  here may hold. There is no field on that form a value could go in, and the
  *  route behind it refuses a request that invents one — a 200 for
- *  `{"value": …}` would leave somebody believing the laboratory now keeps their
+ *  `{"value": …}` would leave somebody believing Forge API now keeps their
  *  password.
  *
  *  What it answers is the question an operator actually has — which of the
@@ -2249,7 +2249,7 @@ async function browseStore(provider) {
     el('h4', {}, `Browse ${provider.label}`),
     el('p', { class: 'muted' },
       `Through ${provider.package || 'the process environment'}, with whatever `
-      + 'credentials this machine already has. The laboratory sends nothing of '
+      + 'credentials this machine already has. Forge API sends nothing of '
       + 'its own and fetches no value.'),
     provider.scope_label
       ? el('div', { class: 'grid' },
@@ -2277,7 +2277,7 @@ async function browseStore(provider) {
  *  There is deliberately no value field, and no “test” that fetches one: the
  *  state column already answers whether this machine can reach the reference,
  *  through the same status call every other screen uses. A form that could
- *  accept a secret would be the single place the laboratory's central invariant
+ *  accept a secret would be the single place Forge API's central invariant
  *  broke, and it would break it in the most convenient possible way. */
 function showDeclareSecret(prefill = {}) {
   S.view = 'workspace-secrets';
@@ -2332,7 +2332,7 @@ function showDeclareSecret(prefill = {}) {
       'Put the value in the store with its own tool — aws secretsmanager '
       + 'put-secret-value, az keyvault secret set, gcloud secrets versions add, '
       + 'databricks secrets put, CREATE SECRET, or an export in the shell that '
-      + 'starts this process. The workbench then reads whether it is there, and '
+      + 'starts this process. Forge API then reads whether it is there, and '
       + 'resolves it once, at the transport, behind the redactor.'),
     el('div', { class: 'grid', style: 'margin-top:18px' },
       el('label', { for: 'ds-name' }, 'Name', el('span', { class: 'req' }, ' *')),
@@ -2381,7 +2381,7 @@ async function showWorkspaceProfiles() {
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
     wsHead('Authentication Profiles',
-      'how the laboratory authenticates to a provider · not how you sign in here',
+      'how Forge API authenticates to a provider · not how you sign in here',
       createAction('+ Create Profile', () => showProfileForm())),
     el('p', { class: 'muted' },
       'How you authenticate to somebody else, described once. A profile is owned '
@@ -2389,13 +2389,13 @@ async function showWorkspaceProfiles() {
       + 'demands, and not by a project, because the same key answers endpoints '
       + 'across several. It names a credential by reference and never holds one.'),
     // Two things called authentication, and they must never be confused. One is
-    // the key this laboratory presents to Yardi; the other is the password that
-    // gets a person into this workbench. Nothing here can do the second.
+    // the key Forge API presents to Yardi; the other is the password that
+    // gets a person into Forge API. Nothing here can do the second.
     el('p', { class: 'field-note dim' },
       'These are the credentials a request carries — an API key, a bearer token, '
       + 'a warehouse password. They are not accounts: no profile can sign anybody '
       + 'in, and no account is ever presented to a provider. Who may sign in to '
-      + 'this workbench lives under your profile menu, in Accounts.'),
+      + 'Forge API lives under your profile menu, in Accounts.'),
     // The same table the library and the projects use: a name with its
     // description under it, states as pills, and every action behind the ⋯ at
     // the end of the row.
@@ -2575,7 +2575,7 @@ async function loadProjects() {
     $('#workspace').hidden = false;
     $('#workspace').replaceChildren(el('div', { class: 'workspace' },
       el('div', { class: 'banner blocked' },
-        el('b', {}, 'Cannot reach the workbench backend'), e.message)));
+        el('b', {}, 'Cannot reach the Forge API backend'), e.message)));
     throw e;
   }
   S.projects = data.projects;
@@ -2844,15 +2844,15 @@ function showProjectOverview() {
 
   // -- source connections -------------------------------------------------
   nodes.push(el('p', { class: 'muted' },
-    'Where this project reads from. Each is a reference to an API the laboratory '
-    + 'already knows — the base URL, host allowlist, budget and endpoints stay in '
+    'Where this project reads from. Each is a reference to an API already '
+    + 'known here — the base URL, host allowlist, budget and endpoints stay in '
     + 'the corpus, so the same API can serve any number of projects. Which '
     + 'credential a request presents is chosen per saved request, from the '
     + 'authentication profiles below.'));
   if (!p.members.length) {
     nodes.push(el('p', { class: 'muted' },
-      'This project has no APIs yet. Add API picks one the laboratory already '
-      + 'knows; the project stores a reference to it and nothing else.'));
+      'This project has no APIs yet. Add API picks one already known here; '
+      + 'the project stores a reference to it and nothing else.'));
     nodes.push(el('div', { class: 'actions' },
       el('button', { class: 'btn primary', onclick: showAddApi }, 'Add API')));
   } else {
@@ -3073,7 +3073,7 @@ function showProjectOverview() {
   nodes.push(el('p', { class: 'muted' },
     'A plan points at one saved request and one of this project\'s destinations. '
     + 'Neither configuration is copied into it. The dataset is what you confirm — '
-    + 'the laboratory nominates record candidates and deliberately does not pick '
+    + 'Forge API nominates record candidates and deliberately does not pick '
     + 'one for you. Plans are not executable yet.'));
 
   const plans = p.plans || [];
@@ -3767,8 +3767,8 @@ function showPlanForm(existing = null) {
         oninput: (e) => { d.dataset_path = e.target.value; },
       }),
       el('div', { class: 'field-note' },
-        'Which records to move, in $.a[].b notation. Your decision: the '
-        + 'laboratory nominates candidates with caveats and does not choose one. '
+        'Which records to move, in $.a[].b notation. Your decision: '
+        + 'Forge API nominates candidates with caveats and does not choose one. '
         + 'Leave blank until you have confirmed it.')),
     el('label', { for: 'pl-table' }, 'Destination table'),
     el('div', {},
@@ -3801,7 +3801,7 @@ function showPlanForm(existing = null) {
 
 /** Run a plan: one request to the source, one write to the destination.
  *
- * Confirmed first, because it is the one action in the workbench that both
+ * Confirmed first, because it is the one action in Forge API that both
  * spends request budget against a provider AND writes to somebody's warehouse.
  */
 async function runPlan(pl) {
@@ -3947,8 +3947,8 @@ async function showProfile(profileId) {
 
 /* ── Add API ───────────────────────────────────────────────────
  *
- * Two paths. From Library adds a reference to an API the laboratory already
- * holds. New API reads a specification it does not, proposes a configuration
+ * Two paths. From Library adds a reference to an API already in Forge API.
+ *  New API reads a specification it does not, proposes a configuration
  * from it, and creates the API once a person has confirmed it.
  *
  * The second path never silently widens what may be called at runtime: the
@@ -3966,7 +3966,7 @@ function addApiTabs(active) {
       class: 'tab' + (active === 'new' ? ' on' : ''),
       onclick: () => showNewApi(),
     }, 'From a document'),
-    // The third way in. Three of the five partner integrations this laboratory
+    // The third way in. Three of the five partner integrations Forge API
     // was measured against have no OpenAPI description and two are SOAP; until
     // this existed they could not be entered at all.
     el('button', {
@@ -4058,7 +4058,7 @@ function showManualApi() {
       el('button', { class: 'btn ghost', onclick: () => showAddApi() }, 'Cancel'))));
 }
 
-/** Add an API the laboratory already holds. A reference; nothing is copied. */
+/** Add an API already held here. A reference; nothing is copied. */
 async function showAddApi() {
   $('#welcome').hidden = true;
   const ws = $('#workspace');
@@ -4076,7 +4076,7 @@ async function showAddApi() {
         `to ${S.project ? S.project.name : S.projectId}`)),
     addApiTabs('library'),
     el('p', { class: 'muted' },
-      'Every API this laboratory already holds. Adding one stores a reference to it '
+      'Every API already held here. Adding one stores a reference to it '
       + 'in the project — its base URL, host allowlist, budget, credential reference, '
       + 'endpoints and targets stay where they are defined and are not copied.'),
     el('table', { class: 'rows' },
@@ -4126,7 +4126,7 @@ function showNewApi() {
         `to ${S.project ? S.project.name : S.projectId}`)),
     addApiTabs('new'),
     el('p', { class: 'muted' },
-      'Point this at an OpenAPI description. The laboratory reads it, shows you what '
+      'Point this at an OpenAPI description. Forge API reads it, shows you what '
       + 'it found, and proposes a configuration — nothing is created until you confirm it.'),
 
     el('div', { class: 'grid' },
@@ -4221,7 +4221,7 @@ function renderSpecSource() {
     if (source.state === 'both') {
       note.append(el('div', { class: 'banner warn' },
         el('b', {}, 'Two sources given'),
-        'Use a URL or a file, not both. Clear one of them — the laboratory will not '
+        'Use a URL or a file, not both. Clear one of them — Forge API will not '
         + 'pick for you, because which document you meant is not something it can know.'));
     }
   }
@@ -4266,7 +4266,7 @@ async function doAnalyze() {
 const ORIGIN_LABEL = {
   detected: { cls: 'spec', title: 'read straight out of the specification' },
   proposed: { cls: 'heuristic', title: 'derived from what the specification declared' },
-  default: { cls: 'operator', title: 'the laboratory\'s default — the document said nothing' },
+  default: { cls: 'operator', title: 'Forge API\'s default — the document said nothing' },
   user: { cls: 'operator', title: 'you supplied it' },
 };
 
@@ -4318,7 +4318,7 @@ function reviewCard(draft) {
   card.append(el('h3', {}, 'Proposed configuration'));
   card.append(el('p', { class: 'muted' },
     'Every value below says how it was arrived at. Anything marked ',
-    origin('default'), ' is the laboratory\'s choice, not the provider\'s.'));
+    origin('default'), ' is Forge API\'s choice, not the provider\'s.'));
 
   const grid = el('div', { class: 'grid' });
   const row = (label, node, note) => {
@@ -4333,7 +4333,7 @@ function reviewCard(draft) {
     el('input', { type: 'text', id: 'cfg-api-id', value: p.api_id.value }),
     [origin(p.api_id.origin),
       ' the directory and URL name. Lowercase, digits and underscores; an id already '
-      + 'in the laboratory is refused rather than overwritten.']);
+      + 'in Forge API is refused rather than overwritten.']);
 
   // Server choice. It reaches every endpoint's `operation.server`, which
   // outranks base_url in the planner — so choosing here actually decides where
@@ -4385,7 +4385,7 @@ function reviewCard(draft) {
       auth.note,
       auth.env_var
         ? el('div', { class: 'field-note' },
-          `Export $${auth.env_var} before starting the workbench. Until then requests `
+          `Export $${auth.env_var} before starting Forge API. Until then requests `
           + 'go out unauthenticated and whatever comes back is the observation.')
         : null));
   }
@@ -4565,7 +4565,7 @@ async function loadApis() {
     // empty sidebar with no explanation is the state that reads as "the site
     // is broken and I cannot navigate".
     list.replaceChildren(el('div', { class: 'banner blocked', style: 'margin:8px' },
-      el('b', {}, 'Cannot reach the workbench backend'),
+      el('b', {}, 'Cannot reach the Forge API backend'),
       e.message,
       el('div', { style: 'margin-top:8px' },
         el('button', { class: 'btn', onclick: () => location.reload() }, 'Retry'))));
@@ -5247,8 +5247,8 @@ function profileChooser(d) {
       el('b', {}, 'This target provides authentication'),
       offered.blocked_by_target,
       el('div', { class: 'field-note' },
-        'Both are real answers to which credential this connection carries, so the '
-        + 'laboratory refuses the pair rather than ranking them. Clear the target to '
+        'Both are real answers to which credential this connection carries, so '
+        + 'Forge API refuses the pair rather than ranking them. Clear the target to '
         + 'choose a profile. The profiles themselves stay valid.')));
     return nodes;
   }
@@ -5346,7 +5346,7 @@ function requestTab(d) {
   nodes.push(headerEditor());
   nodes.push(el('div', { class: 'banner info' },
     el('b', {}, 'Credentials are not typed here'),
-    'The workbench refuses Authorization, X-API-Key, Cookie and similar headers. '
+    'Forge API refuses Authorization, X-API-Key, Cookie and similar headers. '
     + 'A secret typed as text would be recorded into evidence unredacted, because the '
     + 'redactor only knows values it was handed from the environment.'));
 
@@ -5358,7 +5358,7 @@ function requestTab(d) {
       + `required: ${isUnknown(d.body.required) ? 'unknown' : d.body.required}`));
     nodes.push(el('div', { class: 'banner warn' },
       el('b', {}, 'Not editable in this iteration'),
-      'This endpoint declares a request body. The workbench currently sends the body '
+      'This endpoint declares a request body. Forge API currently sends the body '
       + 'configured in the endpoint file, and non-GET methods are refused against a '
       + 'production environment by the corpus loader in any case.'));
   }
@@ -5615,8 +5615,8 @@ function docTab(d) {
 
   nodes.push(el('h3', {}, 'Declared behaviour'));
   nodes.push(el('p', { class: 'muted' },
-    'What a DOCUMENT says. Never what was observed. A heuristic basis means the '
-    + 'workbench guessed from a name or a format and the guess has not been tested.'));
+    'What a DOCUMENT says. Never what was observed. A heuristic basis means '
+    + 'Forge API guessed from a name or a format and the guess has not been tested.'));
   for (const [name, o] of Object.entries(d.declared)) nodes.push(interpreted(name, o));
 
   nodes.push(el('h3', {}, 'Documented responses'));
@@ -6005,7 +6005,7 @@ const VERDICT_LABEL = {
     ['warn', 'the provider returned no records — the endpoint answered, the data is absent'],
   response_is_empty: ['warn', 'the response body was empty'],
   no_candidate_found:
-    ['bad', 'the laboratory found no record location — this is a limit of the inspector '
+    ['bad', 'Forge API found no record location — this is a limit of the inspector '
       + 'as much as a fact about the response'],
   not_inspected:
     ['warn', 'valid JSON, too large to store — its structure was never inspected'],
@@ -6048,7 +6048,7 @@ function structureBlock(s) {
     box.append(el('h4', {}, 'Record candidates'));
     box.append(el('p', { class: 'muted' },
       'Ranked, with the reason each was nominated and the reason it may be wrong. '
-      + 'The workbench does not choose one.'));
+      + 'Forge API does not choose one.'));
     box.append(el('table', { class: 'rows' },
       el('thead', {}, el('tr', {},
         el('th', {}, 'path'), el('th', {}, 'kind'), el('th', {}, 'n'),

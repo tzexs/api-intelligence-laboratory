@@ -516,7 +516,7 @@ def test_real_parent_scoped_keys_look_globally_unique_by_window_luck():
     an identifier.
 
     Request one more period and it repeats. The real key is
-    ``(settlementDate, settlementPeriod)``, and nothing in the laboratory can
+    ``(settlementDate, settlementPeriod)``, and nothing in Forge API can
     express a two-field key.
     """
     body = one_body("elexon/get__datasets_DATL")
@@ -574,8 +574,8 @@ def test_synthetic_the_same_key_stops_looking_unique_when_the_window_wraps():
     assert ground_truth["settlementPeriod"].records == 4
     assert "$.data[].settlementPeriod" not in structure.identifier_paths()
 
-    # And the true composite key is unique -- expressible in the data, not in the
-    # laboratory, which has no representation for a two-field key.
+    # And the true composite key is unique -- expressible in the data, not in
+    # Forge API, which has no representation for a two-field key.
     pairs = {(r["settlementDate"], r["settlementPeriod"])
              for r in SYNTHETIC_WRAPPED_WINDOW["data"]}
     assert len(pairs) == 4
@@ -768,7 +768,7 @@ def test_synthetic_a_changed_identifier_is_invisible_to_the_mechanism():
     would survive a re-sync from the field that would duplicate every row.
 
     Establishing that difference needs values compared *across* calls, which no
-    part of the laboratory does.
+    part of Forge API does.
     """
     claims = [tuple(inspect_body(b).identifier_paths()) for b in SYNTHETIC_ID_CHANGED]
     assert claims[0] == claims[1] == ("$.rows[].id", "$.rows[].sku")

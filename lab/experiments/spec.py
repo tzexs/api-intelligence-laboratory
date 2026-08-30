@@ -6,8 +6,8 @@ Proposal 0001 section 0.2, which forbids storing confidence.
 
 **``evidence_strength`` is not a belief.** It describes the *design* of the
 experiment -- "differential probe, n=2", "single observation" -- which is a
-property of the procedure, known before the result comes back. What the
-laboratory believes as a consequence stays derived, computed from the evidence
+property of the procedure, known before the result comes back. What
+Forge API believes as a consequence stays derived, computed from the evidence
 kinds of the claims the experiment emitted.
 
 **Results are written to ``runs/``, not to ``knowledge/``.** An experiment

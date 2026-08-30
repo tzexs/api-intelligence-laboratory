@@ -11,7 +11,7 @@ the directories it scans, and every question this module has to answer -- which
 projects exist, which APIs are in one, which requests it holds -- is one pass
 over a handful of small files.
 
-Unlike the corpus, this module *writes*. It is the only place in the laboratory
+Unlike the corpus, this module *writes*. It is the only place in Forge API
 that creates configuration on a person's behalf, so the writes are narrow:
 whole-file, one entity per file, no partial updates and no merging.
 """
@@ -40,7 +40,7 @@ MAX_ID_LENGTH = 64
 MAX_ID_ATTEMPTS = 1000
 
 PROJECT_HEADER = """\
-# A project: one investigation's organisation. Created through the workbench.
+# A project: one investigation's organisation. Created through Forge API.
 #
 # This file holds membership and nothing else. Every API named here is a
 # REFERENCE to corpus/<api>/, which owns the base URL, the host allowlist, the
@@ -76,7 +76,7 @@ PLAN_HEADER = """\
 # workspace level. Neither configuration is copied here -- no account, no
 # warehouse, no credential, and no field one could occupy.
 #
-# `dataset_path` is what the USER confirmed, not what the laboratory concluded.
+# `dataset_path` is what the USER confirmed, not what Forge API concluded.
 # Phases 3.2-3.7 established that structure, documentation, repetition,
 # containment and identifier evidence together still do not decide which record
 # candidate someone wants.
@@ -352,7 +352,7 @@ def save_project(root: Path, project: Project) -> Project:
 #: them is not the same as removing somebody's work, and the distinction matters
 #: here: a project that was ever opened in Finder has a ``.DS_Store`` in it, and
 #: without this a perfectly ordinary delete ends in "this directory still holds
-#: files this laboratory did not write" — about a file nobody wrote on purpose.
+#: files Forge API did not write" — about a file nobody wrote on purpose.
 OS_LITTER: frozenset[str] = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
 
 
@@ -368,7 +368,7 @@ def delete_project(root: Path, project_id: str) -> None:
     What it deliberately does not touch is ``evidence/``. A run is a record of
     something that actually happened -- bytes that were actually sent and
     actually came back -- and the project is only who asked for it. Deleting the
-    asker cannot make the request un-happen, and a laboratory that erased its own
+    asker cannot make the request un-happen, and an instrument that erased its own
     observations because somebody tidied a list would be worth very little.
 
     Those runs become unattributed, which the interface renders as ``unknown``
@@ -400,7 +400,7 @@ def delete_project(root: Path, project_id: str) -> None:
         # nobody here put there.
         raise ProjectError(
             f"project {project_id!r} is removed, but {target} still holds files "
-            f"this laboratory did not write: {exc}"
+            f"Forge API did not write: {exc}"
         ) from exc
 
 

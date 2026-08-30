@@ -1,7 +1,7 @@
 # Findings 0006 — The real executable surface of the four DCS APIs
 
-**Question:** of everything these four APIs document, how much can the
-laboratory actually *call* today, and where exactly does the rest stop?
+**Question:** of everything these four APIs document, how much can
+Forge API actually *call* today, and where exactly does the rest stop?
 
 **Method.** Operation counts were taken by parsing the acquired artifacts
 directly, not through `lab.bench.importer` — using the importer to check the
@@ -73,7 +73,7 @@ provider's `openapi/` directory:
 | marine.yml | `GET /v1/marine` | no |
 | seasonal.yml | `GET /v1/seasonal` | no |
 
-**Open-Meteo's documented surface is 9 operations. The laboratory holds 1.**
+**Open-Meteo's documented surface is 9 operations. Forge API holds 1.**
 
 This is not an importer defect — it imported what it was given. It is an
 *acquisition* gap, and it is the single largest hole in the corpus: 8 of the 12
@@ -149,7 +149,7 @@ correct behaviour for an instrument.
 
 | | n | what it means |
 |---|---|---|
-| **the specification supplies a value we ignore** | **55** | a laboratory limitation |
+| **the specification supplies a value we ignore** | **55** | a Forge API limitation |
 | the specification supplies nothing | 4 | a property of the documentation |
 
 Elexon declares an `example` on almost every required parameter:
@@ -248,7 +248,7 @@ hourly and quarterhour indices, which return identical timestamp arrays).
 
 Its sibling `chart_data/…{timestamp}.json` returns 200 with the same inputs, so
 the dependency mechanism works. `table_data` is classified **unresolved**: the
-specification documents it, the laboratory can address it, and the provider
+specification documents it, Forge API can address it, and the provider
 does not answer. Why is not established, and this audit does not guess.
 
 ---

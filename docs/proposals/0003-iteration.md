@@ -2,8 +2,8 @@
 
 **Input:** a production partner-integration framework (5 partners, 8 endpoints,
 YAML-driven, in service), read as *ground truth for what an executable ingestion
-plan must contain*. Not a design to copy — a specimen of the artifact this
-laboratory exists to make generable.
+plan must contain*. Not a design to copy — a specimen of the artifact
+Forge API exists to make generable.
 **Status:** requirements analysis. Nothing implemented, no Knowledge Model change
 proposed.
 **Framing:** capabilities, and what each costs against the safety model.
@@ -12,7 +12,7 @@ proposed.
 
 ## 0. The observation that organises this
 
-The laboratory investigates **one endpoint, once, with one set of parameter
+Forge API investigates **one endpoint, once, with one set of parameter
 values**. Every one of the eight production endpoints examined calls its endpoint
 **once per item** — once per property, once per connected database, once per
 resident status. Three thousand properties, not one.
@@ -28,8 +28,8 @@ AppFolio    X-AppFolio-Database-ID: <id>     a header, and the id comes from
 ```
 
 An endpoint you can only call correctly once you have called another endpoint
-first is not a scale problem. It is a **reachability** problem, and this
-laboratory's entire subject is reachability.
+first is not a scale problem. It is a **reachability** problem, and
+Forge API's entire subject is reachability.
 
 The second observation is the one that decides the risk. **The model already
 declares both modes of iteration, and deliberately executes neither:**
@@ -152,7 +152,7 @@ the URL. AppFolio puts it in a header.
 second instance of it, which is what the corpus rule asks of a new API — not a
 new behaviour, but a second witness to one.
 
-And `query` iteration is the first thing the laboratory would hold that is **not
+And `query` iteration is the first thing Forge API would hold that is **not
 a fact about an API at all**. That is §2's siting argument arriving from a second
 direction, which is the strongest reason to trust it.
 
@@ -447,7 +447,7 @@ an argument for building it in step 1 rather than retrofitting it in step 7.
 One note on step 7. `lab/destinations/snowflake.py` already opens a session,
 resolves the secret, registers the redactor before importing the driver, and
 executes SQL — the load path runs DDL and chunked `INSERT`s today. So the
-question is narrower than "may the laboratory run SQL": it already does. What is
+question is narrower than "may Forge API run SQL": it already does. What is
 new at step 7 is **operator-authored** SQL, on the *read* side, against a
 warehouse whose contents nothing here can validate. `PROBE = "SELECT 1"` is a
 literal *and says so* — "a literal, not a parameter" — and every statement in the
@@ -471,8 +471,8 @@ its comments:
  looping over past months would fabricate history that was never returned."
 ```
 
-The second is an iteration decision, and it is the exact shape of this
-laboratory's founding distinction:
+The second is an iteration decision, and it is the exact shape of
+Forge API's founding distinction:
 
 ```text
 the parameter `postmonth` is accepted

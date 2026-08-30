@@ -67,9 +67,9 @@ def test_adding_an_api_stores_a_reference_and_nothing_else(root: Path):
     # pass the same test every other key here passes -- no corpus ever asserts
     # them, so nothing in this file can go stale against one.
     #
-    # `status` passes it too, and is the only key here that changes what the
-    # laboratory *does*: `paused` is a lock the execution path checks. It is
-    # stored rather than derived precisely because a state the laboratory could
+    # `status` passes it too, and is the only key here that changes what
+    # Forge API *does*: `paused` is a lock the execution path checks. It is
+    # stored rather than derived precisely because a state Forge API could
     # recompute would not be a lock.
     assert set(raw) == {"id", "name", "status", "description", "tags", "notes",
                         "members", "destinations", "created_at", "updated_at"}

@@ -10,7 +10,7 @@ Same mechanism as its neighbours: a directory scan, no index, whole-file writes.
 **Deleting the last user turns authentication off.** That is stated rather than
 prevented, because the alternative -- refusing to delete the last account -- is
 how somebody ends up locked out of a tool running on their own laptop with no
-way back in. The workbench says which state it is in on every screen.
+way back in. Forge API says which state it is in on every screen.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ HEADER = """\
 # compared, and dropped. It is never written here, and there is no field in this
 # file it could occupy.
 #
-# To set one: export LAB_PASSWORD_<NAME>='…' before starting the workbench, or
+# To set one: export LAB_PASSWORD_<NAME>='…' before starting Forge API, or
 # put it in the store the reference points at.
 """
 
@@ -78,7 +78,7 @@ class LoadedUsers:
 
     Errors are returned rather than raised -- with one consequence worth being
     explicit about: a users directory whose only file is broken loads as *no
-    users*, which turns authentication off. So the workbench reports the error
+    users*, which turns authentication off. So Forge API reports the error
     on every screen rather than quietly opening the door.
     """
 
@@ -135,7 +135,7 @@ def user_by_email(root: Path, email: str) -> User:
         if user.email and user.email == wanted:
             return user
     raise AccessError(
-        f"no account in this workbench has the address {wanted!r}. Signing in with "
+        f"no account in Forge API has the address {wanted!r}. Signing in with "
         f"Google matches an account somebody already declared; it never creates one."
     )
 

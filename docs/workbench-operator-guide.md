@@ -1,6 +1,6 @@
 # Operator guide: investigating the four DCS APIs
 
-For the evaluation phase. The Workbench is the instrument under test, not the
+For the evaluation phase. Forge API is the instrument under test, not the
 subject — you are looking for places where the *tool* misleads you, as much as
 places where an API behaves unexpectedly.
 
@@ -41,8 +41,8 @@ finding — report it even if the request itself worked.
 
 **The single most important thing to check throughout:** every value and every
 claim should carry a **basis badge**. `spec` (blue) means the provider published
-it. `operator` (yellow) means a person chose it. `heuristic` (orange) means the
-laboratory guessed. `unknown` (grey) means nobody knows. If you ever see a value
+it. `operator` (yellow) means a person chose it. `heuristic` (orange) means
+Forge API guessed. `unknown` (grey) means nobody knows. If you ever see a value
 with no basis, or a basis you believe is wrong, that is exactly the class of
 defect this whole design exists to prevent.
 

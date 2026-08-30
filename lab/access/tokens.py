@@ -12,7 +12,7 @@ That single check is the whole of the classic JWT vulnerability class — a toke
 that says "I am unsigned, trust me" never reaches the signature comparison.
 
 **The secret is per install and persisted.** Generated once and kept in the
-database, so restarting the workbench does not sign everybody out, and two
+database, so restarting Forge API does not sign everybody out, and two
 processes against the same database agree about who is signed in.
 ``LAB_JWT_SECRET`` overrides it for a deployment that would rather keep it in a
 vault.
@@ -64,7 +64,7 @@ def issue(
 ) -> str:
     """A signed token for one account.
 
-    The claims are what the workbench needs to draw a screen without a database
+    The claims are what Forge API needs to draw a screen without a database
     round trip — who, which role — and nothing else. No name, no permissions
     list, nothing that would go stale in somebody's cookie while the account
     changed underneath it. The role is re-read from the account on every request

@@ -3,11 +3,11 @@
 AWS Secrets Manager, Azure Key Vault, GCP Secret Manager, Databricks secret
 scopes and Snowflake secret objects. Five products, five SDKs, five addressing
 schemes -- and exactly the two questions
-:class:`~lab.runtime.secrets.SecretProvider` asks, because the laboratory's read
+:class:`~lab.runtime.secrets.SecretProvider` asks, because Forge API's read
 paths must not learn that any of them exist.
 
-**Every SDK is imported inside the method that needs it.** The laboratory, its
-test suite and the workbench all run with none of the four installed. A provider
+**Every SDK is imported inside the method that needs it.** Forge API, its
+test suite and Forge API all run with none of the four installed. A provider
 whose SDK is missing does not disappear and does not report ``absent``: it
 reports ``unresolved`` with the pip name, which is a statement about this build
 rather than about the vault. Collapsing that into "no credential here" is the
@@ -65,7 +65,7 @@ class VaultEntry:
     ``ref`` is the reference that addresses it, ready to be written into a
     profile or an ``api.yaml``. That is the whole point of browsing: the operator
     ends up holding a *reference*, which is the only form of a credential
-    anything in the laboratory is allowed to keep.
+    anything in Forge API is allowed to keep.
     """
 
     #: The store's own name for it, as the store spells it.
@@ -578,7 +578,7 @@ class SnowflakeSecretsProvider(_Vault):
     - ``unresolved`` the object exists, and this build cannot read its value.
     - ``resolve``    raises, always, and says why.
 
-    ``present`` is deliberately unreachable, because in this laboratory
+    ``present`` is deliberately unreachable, because in Forge API
     ``present`` means "a request will carry this credential", and no request ever
     will. Reporting a Snowflake secret as available would send an operator away
     believing a run is authenticated, and it would fail at the one moment nobody

@@ -7,7 +7,7 @@ contradiction across specification, documentation, runtime and customer
 statement without losing meaning.
 
 This experiment issues no requests. It reads the accumulated claim set and
-checks a structural property: every (subject, predicate) the laboratory knows
+checks a structural property: every (subject, predicate) Forge API knows
 anything about must land in exactly one of the classifications, no claim may
 have been overwritten, and the resolved view must be reproducible from the
 claim set alone.

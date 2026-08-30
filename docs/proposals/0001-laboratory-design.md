@@ -8,7 +8,7 @@
 
 ## 0. Position on Discovery 01
 
-I accept DECISION CANDIDATES 01, 02, 03 and 05 as the basis for the laboratory. They are
+I accept DECISION CANDIDATES 01, 02, 03 and 05 as the basis for Forge API. They are
 implementable without committing to a production architecture.
 
 I want to sharpen three of them, because each contains a trap that will quietly turn this
@@ -53,12 +53,12 @@ Consequences, each of which resolves an open question in Discovery 01:
 
 This also means a change to a parser or a resolution rule produces a **visible diff in derived
 conclusions across the entire corpus**. That is the single most valuable debugging affordance
-the laboratory can have, and it costs nothing but discipline about what gets written where.
+Forge API can have, and it costs nothing but discipline about what gets written where.
 
 ### 0.3 Capability-specific trust (DC-04) is where the central research question gets measured
 
 Discovery 01 §22 and OQ-04 ask when a claim is strong enough to enable a capability. I propose
-this becomes the laboratory's primary instrument rather than a later design exercise.
+this becomes Forge API's primary instrument rather than a later design exercise.
 
 A `CapabilityGate` is a declarative, versioned requirement set: capability `incremental_sync`
 requires predicates P1…Pn, each satisfied at a stated evidence bar (e.g. *observed*, not merely
@@ -77,7 +77,7 @@ is the finding.
 ### 0.4 One note on §18
 
 The source-strength table in Discovery 01 §18 is a well-formed hypothesis, not yet a result.
-The laboratory can measure it: for each (knowledge domain × source type), how often did that
+Forge API can measure it: for each (knowledge domain × source type), how often did that
 source yield a claim that later runtime evidence confirmed or contradicted? I propose we treat
 the table as a pre-registered prediction and score it against the corpus. Where documentation
 proves *systematically* wrong about a domain, that is directly product-relevant.

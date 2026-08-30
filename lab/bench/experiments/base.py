@@ -102,7 +102,7 @@ class Bench:
 
         ``bench.yaml`` < the endpoint file < this run. An experiment reads its
         settings through here rather than off the endpoint directly, so a value
-        an engineer types in the workbench reaches it without a file edit -- and
+        an engineer types in Forge API reaches it without a file edit -- and
         so the precedence is defined in one place instead of once per
         experiment.
         """
@@ -261,7 +261,7 @@ class Experiment(Protocol):
         ``settings`` is the merged configuration the run would use, so an
         experiment that is inapplicable on the specification alone can become
         applicable once an engineer supplies what the document omitted -- and
-        the workbench can show that transition instead of a flat "no".
+        Forge API can show that transition instead of a flat "no".
         """
         ...
 

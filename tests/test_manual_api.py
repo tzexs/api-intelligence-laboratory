@@ -1,13 +1,13 @@
 """An API nobody has a document for.
 
-Three of the five partner integrations this laboratory was measured against
+Three of the five partner integrations Forge API was measured against
 have no OpenAPI description and two of them are SOAP. Their whole request
 surface exists only as knowledge somebody has, so a corpus reachable only
 through a document could not hold them at all.
 
 The claim under test is that describing one by hand produces *the same object*
 a parser produces, labelled as an operator assertion — not a second, weaker
-kind of endpoint that the rest of the laboratory has to special-case.
+kind of endpoint that the rest of Forge API has to special-case.
 """
 
 from __future__ import annotations

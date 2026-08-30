@@ -1,7 +1,7 @@
-"""A person who uses this workbench. Never their password.
+"""A person who uses Forge API. Never their password.
 
-The same negative claim every other model in the laboratory makes, applied to
-the one credential the workbench owns rather than borrows: there is no field
+The same negative claim every other model in Forge API makes, applied to
+the one credential Forge API owns rather than borrows: there is no field
 here a password could occupy, and ``extra="forbid"`` means a hand edit cannot
 add one. What the file holds is ``password_ref`` -- a reference, exactly like an
 API's ``secret_ref``, resolved at the moment of comparison and never before.
@@ -50,7 +50,7 @@ class User(BaseModel):
     name: str
     role: str = USER
     #: Where this person's password lives. A reference; see the package
-    #: docstring on why the workbench's own credential follows the same rule as
+    #: docstring on why Forge API's own credential follows the same rule as
     #: every credential it borrows.
     password_ref: str
     #: The address Google must return for this person, and where a sign-in link

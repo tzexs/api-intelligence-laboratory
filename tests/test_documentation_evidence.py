@@ -4,7 +4,7 @@ An experiment, in the Phase 3.2 idiom: every assertion is a *measurement* of wha
 the current system does, so a later change has to argue with a number.
 
 Nothing here is production code and nothing here is imported by production code.
-The laboratory already owns both halves of the comparison --
+Forge API already owns both halves of the comparison --
 :meth:`EndpointDefinition.documented_field_paths` produces documented paths and
 :func:`inspect_body` produces observed ones, both in ``lab.core.paths``
 notation -- so this file adds no parser, no resolver, no schema representation

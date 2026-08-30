@@ -1,4 +1,4 @@
-"""Project and Saved Request: the user's side of the laboratory.
+"""Project and Saved Request: the user's side of Forge API.
 
 Everything in ``corpus/`` answers "what is this API?". Nothing here does. A
 project is an organisational unit a person created, and a saved request is one
@@ -188,7 +188,7 @@ class SavedRequest(BaseModel):
     def _no_credential_headers(cls, value: dict[str, str]) -> dict[str, str]:
         """A credential can never be persisted here, not even by hand.
 
-        The workbench already refuses these names from the browser. Checking
+        Forge API already refuses these names from the browser. Checking
         again at load closes the file-editing path: a saved request is a
         committed, shareable artifact, and one carrying a bearer token would put
         a secret in the repository through a door nobody watched.
@@ -234,7 +234,7 @@ class Project(BaseModel):
     #:
     #: Deliberately not derived from anything. Every other state on this screen
     #: is computed from what the project holds; this one is a person's decision,
-    #: and a decision the laboratory could recompute would not be a lock.
+    #: and a decision Forge API could recompute would not be a lock.
     status: str = ACTIVE
     #: One line, shown wherever the project is listed. Deliberately not the same
     #: field as ``notes``: a description says what the project is and is read by
@@ -378,7 +378,7 @@ class IngestionPlan(BaseModel):
     Charge Map's ``/poi`` offers charging locations and their connectors, both
     documented, both stable, and which one is correct depends on what the
     customer is building. So this field records **what the user confirmed**, not
-    what the laboratory concluded, and nothing here validates it against a
+    what Forge API concluded, and nothing here validates it against a
     candidate list. ``None`` means the decision has not been made yet.
 
     What is deliberately absent: no schedule, no write mode, no column mapping,

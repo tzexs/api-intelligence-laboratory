@@ -13,7 +13,7 @@ two questions apart on purpose:
 
 Only the schemes milestone 1 needs are implemented. OAuth2 client credentials
 is deliberately absent: with no Tier B credentials in scope there is no way to
-test it, and an untested auth flow in the laboratory would be a liability
+test it, and an untested auth flow in Forge API would be a liability
 rather than a capability.
 """
 
@@ -174,7 +174,7 @@ class AuthConfig:
         for ``api_key_header`` with the default header name is **the key
         itself**, written into evidence unredacted. Reading it from the mode,
         the header name and the query parameter -- all of which are public
-        configuration already shown in the workbench -- means there is no code
+        configuration already shown in Forge API -- means there is no code
         path where a secret can become this string.
         """
         match self.mode:

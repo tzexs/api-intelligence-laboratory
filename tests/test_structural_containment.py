@@ -471,7 +471,7 @@ def test_the_columnar_parent_is_a_container_and_is_the_wrong_answer():
     columnar -- and Phase 3.2 established that this exact candidate is a false
     positive, pairing unrelated customers with unrelated subscriptions by position.
 
-    So the only FIELD containment the laboratory can produce has the container as
+    So the only FIELD containment Forge API can produce has the container as
     the wrong answer, while every RECORD containment in the real corpus has the
     container as the plausible one. One rule over both would be wrong half the
     time, on a sample of two.

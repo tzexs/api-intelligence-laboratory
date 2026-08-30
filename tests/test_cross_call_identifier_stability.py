@@ -30,7 +30,7 @@ two distinct response bodies** before calling a comparison informative.
 
 Applying both filters to the whole corpus leaves **one** endpoint
 (:func:`test_only_one_endpoint_can_answer_the_research_question`). That is the
-headline, and it is a limitation rather than a result: the laboratory can barely
+headline, and it is a limitation rather than a result: Forge API can barely
 ask this question of the evidence it has.
 
 On that one endpoint the answer is clean and narrow

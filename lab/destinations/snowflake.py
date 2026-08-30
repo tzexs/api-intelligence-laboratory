@@ -1,12 +1,12 @@
 """Reaching a Snowflake destination, once, to find out whether it is there.
 
-The first destination the laboratory can actually contact. Its whole job is the
+The first destination Forge API can actually contact. Its whole job is the
 ``Test Connection`` step of the create → configure → **test** → ready lifecycle:
 open a session, run ``SELECT 1``, close it, and report which of four things
 happened. It does not create tables, write rows, or hold a pool open.
 
-**Why this is not routed through ``lab.runtime``.** Every HTTP request in the
-laboratory goes through ``LabClient`` because that is where the host allowlist,
+**Why this is not routed through ``lab.runtime``.** Every HTTP request in
+Forge API goes through ``LabClient`` because that is where the host allowlist,
 the request budget, the rate limiter, the recorder and the redactor live.
 Snowflake does not speak HTTP to us -- it speaks its own driver protocol -- so
 that path cannot carry it. What the driver does *not* get to skip is the part
@@ -22,14 +22,14 @@ that matters:
   credential.
 
 **Four outcomes, not two.** ``ok`` and ``failed`` are the obvious pair.
-``blocked`` means the laboratory declined to try -- no profile, no secret,
+``blocked`` means Forge API declined to try -- no profile, no secret,
 missing configuration -- which is a statement about us, not about Snowflake.
 ``unsupported`` means the driver is not installed, which is a statement about
 this build. Collapsing either into ``failed`` would report "your warehouse is
 unreachable" about a warehouse nobody contacted.
 
 The driver is an optional extra (``pip install -e '.[snowflake]'``). It is
-imported inside the function so that every other part of the laboratory --
+imported inside the function so that every other part of Forge API --
 including the whole test suite -- runs without it.
 """
 
@@ -158,7 +158,7 @@ def test_connection(
 
     ``connect`` and ``resolve_secret`` are injectable so the whole decision tree
     is testable without a warehouse or a driver. The default ``connect`` imports
-    the optional driver; the default ``resolve_secret`` uses the laboratory's
+    the optional driver; the default ``resolve_secret`` uses Forge API's
     own resolver, which is the same one an API request goes through.
     """
     if destination.type != SNOWFLAKE:

@@ -131,7 +131,7 @@ class IncrementalCandidates:
             )
         observation.note(
             "these are NOMINATIONS. Whether any of them advances when a record is modified "
-            "cannot be shown without modifying a record, which the laboratory does not do "
+            "cannot be shown without modifying a record, which Forge API does not do "
             "against a third-party production API"
         )
         if not date_params.known:

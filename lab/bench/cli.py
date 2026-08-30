@@ -560,7 +560,7 @@ def serve(
 ) -> None:
     """Start the Experimental API Workbench.
 
-    Binds to localhost by default. The workbench reads the corpus, spends a
+    Binds to localhost by default. Forge API reads the corpus, spends a
     request budget against third-party providers and holds credentials in its
     process environment; none of that should become reachable from the network
     by passing a host flag without meaning to.
@@ -590,14 +590,14 @@ def serve(
             )
             typer.echo(
                 "  Either stop it, or pick another port with --port. Note that the browser "
-                "will happily\n  show a cached page from a workbench that is no longer "
+                "will happily\n  show a cached page from an instance that is no longer "
                 "running, so check the URL bar\n  matches the port printed below."
             )
             raise typer.Exit(1)
 
     apis = load_all(base)
     configured = [a for a in apis.values() if a.endpoints]
-    typer.secho(f"API Intelligence Workbench  ->  http://{host}:{port}", bold=True)
+    typer.secho(f"Forge API  ->  http://{host}:{port}", bold=True)
     typer.echo(f"  root          {base}")
     typer.echo(f"  corpus        {len(apis)} API(s), {len(configured)} with endpoint definitions")
     typer.echo(
@@ -650,8 +650,8 @@ def experiments() -> None:
 # ---------------------------------------------------------------------------
 #
 # Three commands and no magic: create the tables, mirror the workspace into
-# them, say what is in there. The database is a mirror -- nothing in the
-# laboratory reads it back -- so every one of these is safe to run twice and
+# them, say what is in there. The database is a mirror -- nothing in
+# Forge API reads it back -- so every one of these is safe to run twice and
 # safe never to run at all.
 
 db = typer.Typer(help="The database mirror. Files stay the record.")

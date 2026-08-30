@@ -17,14 +17,14 @@ mock = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
 ]
-# The Experimental API Workbench. Same two packages as the mock provider, named
+# The Forge API browser interface. Same two packages as the mock provider, named
 # separately so `bench serve` does not read as depending on a test fixture.
 workbench = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
 ]
 # The Snowflake destination. Optional because it is a warehouse driver that most
-# installs never use, and because every other part of the laboratory -- the whole
+# installs never use, and because every other part of Forge API -- the whole
 # test suite included -- must run without it. `lab.destinations.snowflake`
 # imports it inside the function that connects, and reports `unsupported` rather
 # than failing when it is absent.

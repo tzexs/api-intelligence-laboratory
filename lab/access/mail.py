@@ -1,11 +1,11 @@
 """Forgot your password: a sign-in link by email, because there is nothing to reset.
 
 Worth being exact about, because "reset password" is the expected phrase and it
-would be a lie here. This workbench does not store passwords. An account names a
+would be a lie here. Forge API does not store passwords. An account names a
 reference — ``env:LAB_PASSWORD_ADA``, ``aws:lab/ada`` — and the value lives in a
-shell or a vault that the workbench can read and cannot write. There is no field
+shell or a vault that Forge API can read and cannot write. There is no field
 to overwrite, so a reset form would have to invent one, and inventing it would
-put the first stored credential into the laboratory.
+put the first stored credential into Forge API.
 
 So the flow does the thing the person actually wants: it emails them a one-time
 **sign-in link**. Clicking it signs them in without a password; changing the
@@ -157,7 +157,7 @@ def send_confirmation(
         )
 
     message = EmailMessage()
-    message["Subject"] = "Confirm your API Intelligence Workbench account"
+    message["Subject"] = "Confirm your Forge API account"
     message["From"] = config.sender
     message["To"] = email
     message.set_content(
@@ -197,7 +197,7 @@ def send_sign_in_link(user: User, link: str, *, resolve=None, sender=None) -> st
         )
 
     message = EmailMessage()
-    message["Subject"] = "Your sign-in link for the API Intelligence Workbench"
+    message["Subject"] = "Your sign-in link for Forge API"
     message["From"] = config.sender
     message["To"] = user.email
     message.set_content(
@@ -205,7 +205,7 @@ def send_sign_in_link(user: User, link: str, *, resolve=None, sender=None) -> st
         f"Here is a one-time link that signs you in. It works once and expires in "
         f"{int(LINK_TTL_SECONDS // 60)} minutes:\n\n"
         f"{link}\n\n"
-        f"There is no password to reset: this workbench never stores one. Your "
+        f"There is no password to reset: Forge API never stores one. Your "
         f"account names a reference ({user.password_ref}) and the value lives "
         f"wherever that points — change it there.\n\n"
         f"If you did not ask for this, ignore it. The link signs in one account "

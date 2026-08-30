@@ -69,7 +69,7 @@ observed on the first rule change after the mechanism existed.
 
 ## 3. Which conclusions changed, and why
 
-### 3.1 Corrections of behaviour — the laboratory was stating something false
+### 3.1 Corrections of behaviour — Forge API was stating something false
 
 **Open Charge Map now records that it is locked out.** C1a.
 Before: 696 claims, **zero** with runtime evidence, after two definitive 403s.
@@ -86,8 +86,8 @@ No vocabulary was needed — the words already existed, the evidence simply neve
 arrived.
 
 **Open-Meteo no longer claims it does not paginate.** C4a.
-Before: `pagination_style = none`, concluded from a response in which the
-laboratory read zero records and never sent a page-size parameter. After:
+Before: `pagination_style = none`, concluded from a response in which
+Forge API read zero records and never sent a page-size parameter. After:
 `unknown`, with the reason recorded. `full_load` correctly fell from 4/5 to 3/5.
 
 **Elexon's self-contradiction is gone.** C4a + re-derivation.
@@ -186,7 +186,7 @@ suggest otherwise.
 
 And one criticism from Findings 0003 §6.4 is only half-answered: gate scores
 still track understanding poorly. Open-Meteo fell from 4/5 to 3/5, but it still
-scores 3/5 on a collection the laboratory cannot read at all.
+scores 3/5 on a collection Forge API cannot read at all.
 
 ---
 

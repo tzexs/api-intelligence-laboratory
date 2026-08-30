@@ -71,7 +71,7 @@ TARGETS_YAML = {
 
 #: The specification declares a server for this operation, as every
 #: specification in the corpus does. If a target could not outrank that, targets
-#: would be inert for every API the laboratory holds.
+#: would be inert for every API Forge API holds.
 ENDPOINT = {
     "id": "get__cdrs",
     "source": {"kind": "openapi", "artifact_id": "src_demo"},

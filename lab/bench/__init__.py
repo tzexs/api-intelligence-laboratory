@@ -9,7 +9,7 @@ and stops there. Nothing here resolves a conflict, scores a confidence, or
 decides what an API "is". Those questions are what the evidence produced here is
 meant to inform, and answering them now would be answering them from intuition.
 
-The bench reuses the laboratory's safety layer wholesale -- ``lab.runtime`` for
+The bench reuses Forge API's safety layer wholesale -- ``lab.runtime`` for
 budget, host and method allowlists, rate limiting and recording, and
 ``lab.core.redaction`` for secrets -- because the requirement that no credential
 reaches an artifact is identical in both, and a second implementation of it

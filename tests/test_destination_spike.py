@@ -4,7 +4,7 @@ This is an experiment, and its output is evidence rather than a feature. Three
 findings are asserted here rather than merely described in a report.
 
 :func:`test_what_crosses_the_boundary_is_a_recorded_response_not_records` is the
-one that matters. The laboratory has no records to send: ``lab.bench.inspect``
+one that matters. Forge API has no records to send: ``lab.bench.inspect``
 produces ranked *candidates*, each carrying a caveat naming why it might be
 wrong, because deciding which one holds the data is a conclusion it refuses to
 reach from a schema. So the smallest honest payload is the recorded response,
@@ -112,7 +112,7 @@ def test_what_crosses_the_boundary_is_a_recorded_response_not_records(
 
     The payload is the response the runtime recorded, carried whole, with the
     provenance needed to reconcile it against the evidence tree. Nothing is
-    reshaped into "records", because the laboratory does not know which part of
+    reshaped into "records", because Forge API does not know which part of
     a body the records are — it knows candidates, and it says so.
     """
     interaction = _source_interaction(recorder)
@@ -134,8 +134,8 @@ def test_what_crosses_the_boundary_is_a_recorded_response_not_records(
 def test_the_payload_carries_no_derived_interpretation(recorder: Recorder):
     """No record count, no chosen candidate, no shape verdict.
 
-    Every one of those would be this experiment answering a question the
-    laboratory deliberately leaves open.
+    Every one of those would be this experiment answering a question
+    Forge API deliberately leaves open.
     """
     envelope = SourcePayload.from_interaction(_source_interaction(recorder)).to_json()
     assert set(envelope) == {"source", "body"}

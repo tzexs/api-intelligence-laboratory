@@ -79,7 +79,7 @@ HTTP 400  {"error": true, "reason": "Parameter 'forecast_days' is mutually
 OpenAPI cannot express mutual exclusion between parameters, so no amount of
 reading would have found this. The resolution was one line of configuration
 (`forecast_days: null` in the endpoint's `runtime` block) and no code. That is
-the seam Proposal 0002 §0 said the laboratory lacked.
+the seam Proposal 0002 §0 said Forge API lacked.
 
 **3.2 A specification is not necessarily served by the API.** Nager.Date's
 `/swagger/v3/swagger.json` returns **HTTP 200 with an HTML documentation shell**.

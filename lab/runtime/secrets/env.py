@@ -45,7 +45,7 @@ class EnvSecretProvider:
         if not value:
             return SecretState(
                 SecretStatus.ABSENT,
-                f"${name} is not set in the workbench's environment. Export it before "
+                f"${name} is not set in Forge API's environment. Export it before "
                 f"starting the process; it is read at request time and never stored.",
                 ref=ref.raw,
                 provider=self.id,

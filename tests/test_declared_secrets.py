@@ -1,7 +1,7 @@
 """Declaring a credential reference, and browsing the store it points at.
 
 Two new abilities on the secrets screen, and both are one step away from the
-thing the laboratory must never do. So every test here is about the step *not*
+thing Forge API must never do. So every test here is about the step *not*
 taken:
 
 - **declaring** writes a name for where a credential lives. There is no field on
@@ -108,7 +108,7 @@ def test_the_route_refuses_a_value_rather_than_ignoring_one(client: TestClient):
 
     FastAPI's default is to drop an unknown field, which for an evolving API is
     right and for this one is not: the client would be told the declaration
-    succeeded, and whoever wrote it would believe the laboratory is now holding
+    succeeded, and whoever wrote it would believe Forge API is now holding
     their credential.
     """
     response = client.post(

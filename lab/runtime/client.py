@@ -1,11 +1,11 @@
-"""The only way the laboratory talks to an API.
+"""The only way Forge API talks to an API.
 
 Everything the safety policy requires is attached here rather than at call
 sites, so no experiment can bypass it by accident: budget check, host and
 method allowlist, rate limiting, credential application, recording, redaction.
 
 The client never raises on an HTTP error status. A 401, a 429 and a 500 are
-observations the laboratory exists to collect, so they come back as recorded
+observations Forge API exists to collect, so they come back as recorded
 interactions like any other. It *does* raise on policy violations and budget
 exhaustion, because those mean the run itself was wrong.
 """
@@ -130,15 +130,15 @@ class LabClient:
         auth_scheme = self.auth.attachment_scheme() if auth_present else None
 
         if not auth_present and any(k.lower() == "authorization" for k in merged_headers):
-            # A credential the caller attached by hand rather than one the
-            # laboratory applied. Still a credential: the field answers "did
+            # A credential the caller attached by hand rather than one
+            # Forge API applied. Still a credential: the field answers "did
             # this request carry one", not "did we supply it". Reported by
             # header *name*, because parsing the value is exactly how a bare
             # key used to become the recorded "scheme".
             #
             # Only `Authorization` is recognised here. A hand-written
             # `X-API-Key` is not detectable without a vocabulary of credential
-            # header names, and the workbench refuses those as text before they
+            # header names, and Forge API refuses those as text before they
             # can reach this layer at all.
             auth_present = True
             auth_scheme = "header:Authorization"

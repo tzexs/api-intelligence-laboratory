@@ -1,6 +1,6 @@
 """A credential this workspace intends to use, named and never held.
 
-The smallest model in the laboratory, and the one with the strongest negative
+The smallest model in Forge API, and the one with the strongest negative
 claim: **there is no field here a secret value could occupy**, and
 ``extra="forbid"`` means a hand edit cannot add one. A file that parses is a file
 with no credential in it, which is what makes ``secrets/*.yaml`` committable.

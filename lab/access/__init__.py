@@ -1,4 +1,4 @@
-"""Who is using the workbench, and what they are allowed to do.
+"""Who is using Forge API, and what they are allowed to do.
 
 Two roles, and the distinction between them is the one the product needs
 rather than a general permission system:
@@ -14,7 +14,7 @@ rather than a general permission system:
     what it says it is, and a word anybody can give is not worth anything.
 
 **Authentication is off until a user is declared.** With no ``users/`` directory
-the workbench behaves exactly as it always has: one local operator, every route
+Forge API behaves exactly as it always has: one local operator, every route
 open, admin privileges. That is not a loophole -- it is the honest description
 of a tool bound to localhost on somebody's own machine, and making the login
 mandatory before anybody has an account would just mean inventing a default

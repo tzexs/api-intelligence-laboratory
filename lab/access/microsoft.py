@@ -1,7 +1,7 @@
 """Outlook / Microsoft sign-in. The same flow as Google, with Microsoft's URLs.
 
 ``/common/`` rather than a tenant id, so a personal Outlook address and a work
-or school account both work. As with Google, what the laboratory takes is one
+or school account both work. As with Google, what Forge API takes is one
 verified email address: ``openid email profile`` and nothing that could act on
 somebody's behalf.
 

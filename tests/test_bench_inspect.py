@@ -196,7 +196,7 @@ def test_valid_json_dropped_for_size_is_not_reported_as_non_json():
 
     assert structure.parse_state == ParseState.OVERSIZED
     assert structure.empty_verdict()["verdict"] == "not_inspected"
-    assert "laboratory limit" in " ".join(structure.notes)
+    assert "Forge API limit" in " ".join(structure.notes)
     # And it must not be confused with a provider that returned nothing.
     assert structure.empty_verdict()["verdict"] != "provider_returned_no_records"
 

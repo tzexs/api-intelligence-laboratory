@@ -5,7 +5,7 @@ the code that comes back, ask who that was — and the differences between them
 are four URLs and the names of two environment variables. So the flow is written
 once here and each provider is a :class:`Provider` record.
 
-What the laboratory takes from either of them is **one verified email address**.
+What Forge API takes from either of them is **one verified email address**.
 Not a token to keep, not a refresh token, not a scope that could act on somebody's
 behalf: ``openid email profile`` and nothing more. The tokens are used once, in
 :func:`exchange`, and never stored.
@@ -48,8 +48,8 @@ class Provider:
     authorize_url: str
     token_url: str
     userinfo_url: str
-    #: Only what identifies the person. Anything wider would be a permission the
-    #: laboratory has no use for and would have to be trusted with.
+    #: Only what identifies the person. Anything wider would be a permission
+    #: Forge API has no use for and would have to be trusted with.
     scopes: str
     client_id_env: str
     secret_ref_env: str

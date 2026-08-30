@@ -1,12 +1,12 @@
 """Asking a store what it holds. Names come back; values never do.
 
-The one place in the laboratory that talks to a secret store for a reason other
+The one place in Forge API that talks to a secret store for a reason other
 than building a request. That deserves a justification, because "list the
 secrets" is a sentence one letter away from "fetch the secrets".
 
 What it exists for: an operator writing a reference has to get a path exactly
 right -- ``prod/lab/yardi#password`` -- and today the only way to check one is to
-leave the workbench for a console. Typing it from memory produces a reference
+leave Forge API for a console. Typing it from memory produces a reference
 that resolves to ``absent``, which is indistinguishable from a credential nobody
 has created, and the operator ends up adding a second secret beside the one that
 was already there. Browsing removes the guess.

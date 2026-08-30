@@ -63,7 +63,7 @@ def stored_path_for(
     """Where these bytes will live, computed without writing them.
 
     A pure function of the bytes and the media type, which is what lets a caller
-    name the file *before* it exists. The workbench's upload flow needs that:
+    name the file *before* it exists. Forge API's upload flow needs that:
     ``api.yaml`` has to declare its own source before the source is written,
     because the file is validated by the corpus loader first.
 
@@ -95,7 +95,7 @@ def record_bytes(
     artifact": the same digest, the same path convention, the same compression
     threshold, the same declared-version reading.
 
-    The second caller is the workbench's *add a new API* flow, which has already
+    The second caller is Forge API's *add a new API* flow, which has already
     fetched a specification in order to analyse it and show a person what it
     contains. Re-fetching it on confirmation would mean the document that was
     reviewed and the document that was imported are two different retrievals of

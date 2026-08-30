@@ -1,8 +1,8 @@
 """Signing up and signing in against the database.
 
-This is the **platform** login: who may open the workbench. It is not, and must
-never be confused with, an authentication profile — the credential the
-laboratory presents to a provider. An account never reaches an API; a profile
+This is the **platform** login: who may open Forge API. It is not, and must
+never be confused with, an authentication profile — the credential
+Forge API presents to a provider. An account never reaches an API; a profile
 never signs anybody in. Two words that sound alike, two systems that do not
 touch.
 
@@ -22,7 +22,7 @@ Three doors, all ending in the same place:
     confirmed, because the provider has done the confirming.
 
 **The password is stored as a verifier, not as a secret.** Everywhere else in
-this laboratory a credential is *named* rather than kept, because it exists
+Forge API a credential is *named* rather than kept, because it exists
 somewhere else and copying it would be strictly worse. A sign-up password exists
 nowhere else — the person made it up at the form — so there is nothing to name.
 The choice is a hash or no sign-up, and what is stored cannot be sent anywhere,
