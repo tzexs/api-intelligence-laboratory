@@ -45,16 +45,16 @@ from decimal import Decimal
 from typing import Any
 
 from lab.connections.model import SNOWFLAKE, Connection
-from lab.profiles.model import SOURCE, AuthProfile
+from lab.profiles.model import AuthProfile
 from lab.warehouse.snowflake import (
     BLOCKED,
     FAILED,
     OK,
     UNSUPPORTED,
-    USABLE_PROFILE_TYPES,
     CredentialUnavailable,
     credential_for,
     open_session,
+    profile_refusal,
 )
 
 #: Rows shown. The product decision, stated once.
@@ -252,29 +252,8 @@ def preview(
             f"fine can still have nothing to run on",
         )
 
-    if profile is None:
-        return _blocked(
-            connection,
-            "no authentication profile is selected, so there is no credential to "
-            "present. This is a configuration gap, not a failure to connect",
-        )
-
-    if not profile.usable_for(SOURCE):
-        return _blocked(
-            connection,
-            f"profile {profile.id!r} is declared for the {profile.category!r} side "
-            f"and cannot authenticate a source connection",
-            profile.id,
-        )
-
-    if profile.type not in USABLE_PROFILE_TYPES:
-        return _blocked(
-            connection,
-            f"profile {profile.id!r} is a {profile.type!r} configuration, and "
-            f"Snowflake authenticates with a user and a password. Types that fit: "
-            f"{sorted(USABLE_PROFILE_TYPES)}",
-            profile.id,
-        )
+    if refusal := profile_refusal(profile):
+        return _blocked(connection, refusal, getattr(profile, "id", None))
 
     try:
         credential = credential_for(profile, resolve_secret=resolve_secret)

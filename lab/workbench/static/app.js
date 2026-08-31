@@ -3844,15 +3844,18 @@ async function showConnectionForm(existing = null) {
 
   const render = () => {
     const d = S.connDraft;
-    // Two filters, and the second is the one that matters. A profile has to be
-    // for this side, AND its type has to be one Snowflake can present: it
+    // Filtered by TYPE, and deliberately not by category. Snowflake
     // authenticates with a user and a password, so an api_key_query profile
-    // cannot serve however it is categorised. Offering one invites somebody to
-    // pick a credential that cannot work and read the refusal as a wrong password.
+    // cannot serve it — offering one invites somebody to pick a credential that
+    // cannot work and read the refusal as a wrong password.
+    //
+    // Category is not consulted, because for a warehouse it would hide the one
+    // case people actually have: a single Snowflake login used to read and to
+    // write. See `lab.warehouse.snowflake.profile_refusal`, which is the
+    // function the server uses to decide the same thing — so everything offered
+    // here is something the transport will accept.
     const fits = usableTypes[d.type] || null;
-    const usable = allProfiles
-      .filter((pr) => pr.category === 'source' || pr.category === 'both')
-      .filter((pr) => !fits || fits.includes(pr.type));
+    const usable = allProfiles.filter((pr) => !fits || fits.includes(pr.type));
 
     const grid = el('div', { class: 'grid' },
       el('label', { for: 'cf-name' }, 'Name'),
@@ -3900,13 +3903,14 @@ async function showConnectionForm(existing = null) {
       }, `${pr.name} (${pr.type} · ${pr.category})`))),
       el('div', { class: 'field-note' },
         usable.length
-          ? `Source-side profiles of type ${(fits || ['any']).join(' or ')}. `
-            + 'There is no password field on this form, and that is deliberate: '
-            + 'the value lives behind the profile\'s secret reference and never '
-            + 'reaches this page.'
-          : `No profile fits yet. ${d.type} authenticates with `
-            + `${(fits || ['a credential']).join(' or ')}, so create one of that `
-            + 'type with category "source" and it will appear here.')));
+          ? `Every ${(fits || ['any']).join(' or ')} profile in the workspace, `
+            + 'whichever side it was declared for — one Snowflake login reads and '
+            + 'writes with the same credential. There is no password field on this '
+            + 'form, and that is deliberate: the value lives behind the profile\'s '
+            + 'secret reference and never reaches this page.'
+          : `No profile fits yet. ${d.type} authenticates with a user and a `
+            + `password, so it needs a ${(fits || ['basic']).join(' or ')} profile. `
+            + 'Create one under Authentication Profiles and it will appear here.')));
 
     ws.replaceChildren(el('div', { class: 'workspace' },
       wsHead(existing ? `Edit ${existing.name}` : 'Create Connection',

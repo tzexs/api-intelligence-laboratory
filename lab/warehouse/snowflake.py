@@ -57,6 +57,45 @@ UNSUPPORTED = "unsupported"
 USABLE_PROFILE_TYPES: frozenset[str] = frozenset({"basic"})
 
 
+def profile_refusal(profile: AuthProfile | None) -> str | None:
+    """Why ``profile`` cannot open a Snowflake session, or ``None`` if it can.
+
+    One answer, used by the connection test, by the preview, and by the view
+    that decides whether to offer a profile in a picker — so a credential the
+    interface offers is exactly a credential the transport will accept.
+
+    **``category`` is deliberately not consulted.** It records which side a
+    profile was declared for, and per :meth:`AuthProfile.usable_for` the thing
+    it exists to stop is "a source API key selected as a warehouse credential".
+    For a warehouse that is already stopped, and stopped more precisely, by
+    :data:`USABLE_PROFILE_TYPES`: an ``api_key_query`` profile cannot present a
+    user and a password whatever its category says.
+
+    What a category check *would* block here is the legitimate case — one
+    Snowflake login used to read and to write. Same account, same user, same
+    secret; the direction data happens to flow through it is not a property of
+    the credential, and making somebody keep two profiles for one login would
+    produce exactly the drift the single-profile model exists to prevent.
+
+    Note the asymmetry this leaves: the destination side still checks category
+    in ``lab.destinations.snowflake``. That is untouched rather than endorsed —
+    the same argument applies to it, and making the two agree is a change to
+    behaviour somebody already relies on.
+    """
+    if profile is None:
+        return (
+            "no authentication profile is selected, so there is no credential to "
+            "present. This is a configuration gap, not a failure to connect"
+        )
+    if profile.type not in USABLE_PROFILE_TYPES:
+        return (
+            f"profile {profile.id!r} is a {profile.type!r} configuration, and "
+            f"Snowflake authenticates with a user and a password. Types that fit: "
+            f"{sorted(USABLE_PROFILE_TYPES)}"
+        )
+    return None
+
+
 class CredentialUnavailable(RuntimeError):
     """No password could be presented, and nothing was sent.
 

@@ -246,15 +246,41 @@ def test_a_successful_connection_test_runs_exactly_one_probe():
     assert seen["password"] == "s3cret-long-enough"
 
 
-def test_a_destination_profile_cannot_authenticate_a_source_connection():
-    """Side is preserved on this side too, and the message says which side."""
+@pytest.mark.parametrize("category", ["source", "destination", "both"])
+def test_one_snowflake_login_serves_a_connection_whichever_side_it_was_declared_for(
+    category: str
+):
+    """Category is deliberately not consulted for a warehouse.
+
+    What `AuthProfile.usable_for` exists to stop is "a source API key selected
+    as a warehouse credential", and for Snowflake the *type* check stops that
+    more precisely — see the test below. What a category check would block
+    instead is the case people actually have: one login, used to read and to
+    write. Same account, same user, same secret; the direction data flows
+    through it is not a property of the credential.
+    """
     result = run_connection_test(
-        connection(), source_profile(category="destination"),
+        connection(), source_profile(category=category),
+        resolve_secret=lambda ref: "s3cret-long-enough",
+        connect=lambda **_: FakeConnection())
+
+    assert result.status == OK, f"{category} should authenticate a connection"
+
+
+def test_an_api_key_is_still_refused_whatever_its_category_says():
+    """The refusal category was protecting, done by type instead.
+
+    This is the OCM case: a key sent as a URL parameter, offered as a warehouse
+    credential. It carries `category: both`, so category alone would let it
+    through — type is what actually excludes it.
+    """
+    result = run_connection_test(
+        connection(), source_profile(type="api_key_query", category="both"),
         resolve_secret=lambda ref: "s3cret-long-enough",
         connect=lambda **_: FakeConnection())
 
     assert result.status == BLOCKED
-    assert "cannot authenticate a source connection" in result.detail
+    assert "authenticates with a user and a password" in result.detail
 
 
 def test_a_missing_driver_is_unsupported_not_failed():
@@ -275,8 +301,6 @@ def test_a_missing_driver_is_unsupported_not_failed():
     (connection(), source_profile(), None, "no value is available"),
     (connection(config={"user": "U"}), source_profile(), "x" * 12,
      "not configured yet: account"),
-    (connection(), source_profile(type="api_key_query"), "x" * 12,
-     "authenticates with a user and a password"),
 ])
 def test_every_reason_to_decline_blocks_without_sending_anything(
     conn: Connection, profile: AuthProfile | None, secret: str | None, expected: str
@@ -647,3 +671,35 @@ def test_an_id_that_is_not_a_slug_cannot_reach_the_filesystem(root: Path, bad: s
         connections_mod.load_connection(root, bad)
     with pytest.raises(datasets_mod.DatasetError, match="invalid dataset id"):
         datasets_mod.load_dataset(root, bad)
+
+
+def test_a_destination_tagged_snowflake_login_is_offered_to_a_connection(
+    client: TestClient
+):
+    """The case that sent somebody to ask why the picker was empty.
+
+    A workspace whose only Snowflake credential was declared for the
+    destination side — because that is the side that existed first — had no
+    profile to offer a source connection at all. The credential was right there
+    and hidden.
+    """
+    client.post("/api/profiles", json={
+        "name": "Snowflake Loader", "type": "basic", "category": "destination",
+        "secret_ref": "env:SNOWFLAKE_PASSWORD"})
+    # And an API key, which must stay excluded: it is what the type check is for.
+    client.post("/api/profiles", json={
+        "name": "OCM Production", "type": "api_key_query", "parameter": "key",
+        "secret_ref": "ocm/api-key"})
+
+    created = make_connection(client, auth_profile_id="snowflake-loader")
+    assert created["auth"]["state"] == "ok"
+    assert created["ready_to_test"] is True
+    assert created["ready_to_query"] is True
+
+    rejected = client.post("/api/connections", json={
+        "name": "Wrong Credential", "type": "snowflake",
+        "config": dict(SNOWFLAKE_CONFIG),
+        "auth_profile_id": "ocm-production"}).json()
+    assert rejected["auth"]["state"] == "wrong_type"
+    assert "user and a password" in rejected["auth"]["detail"]
+    assert rejected["ready_to_test"] is False

@@ -63,7 +63,6 @@ from lab.bench.state import api_surface, endpoint_state, read_history
 from lab.connections import CONNECTION_TYPES, Connection, ConnectionError_
 from lab.connections import registry as connections_mod
 from lab.connections import snowflake as connection_snowflake
-from lab.connections.model import SNOWFLAKE as CONNECTION_SNOWFLAKE
 from lab.connections.model import SNOWFLAKE_QUERY_REQUIRED
 from lab.core.paths import records_at
 from lab.core.redaction import (
@@ -104,7 +103,7 @@ from lab.library.model import PERSONAL, PUBLISHED, REJECTED, SUBMITTED, LibraryE
 from lab.library.registry import LibraryError
 from lab.profiles import AuthProfile, ProfileError
 from lab.profiles import registry as profiles_mod
-from lab.profiles.model import DESTINATION, SOURCE
+from lab.profiles.model import DESTINATION
 from lab.projects import registry as projects_mod
 from lab.projects.model import (
     PROJECT_STATUSES,
@@ -125,6 +124,7 @@ from lab.secrets import catalog as secret_catalog_mod
 from lab.secrets import registry as declared_mod
 from lab.secrets.model import DeclaredSecret
 from lab.secrets.registry import SecretRegistryError
+from lab.warehouse import snowflake as warehouse_snowflake
 
 #: Header names Forge API refuses to accept from the browser.
 #:
@@ -2035,9 +2035,11 @@ class Workbench:
                 ),
             }
 
-        usable = profile.usable_for(SOURCE)
-        if usable and connection.type == CONNECTION_SNOWFLAKE:
-            usable = profile.type in connection_snowflake.USABLE_PROFILE_TYPES
+        # The same function the transport uses, so a profile this view calls
+        # usable is exactly a profile `test_connection` will accept. Two
+        # implementations of "does this credential fit" is how a picker ends up
+        # offering something that is then refused.
+        refusal = warehouse_snowflake.profile_refusal(profile)
 
         credential = None
         if profile.secret_ref:
@@ -2047,18 +2049,8 @@ class Workbench:
             credential = {**state.to_json(), "ref": profile.secret_ref}
 
         return auth | {
-            "state": "ok" if usable else "wrong_side",
-            "detail": (
-                f"{profile.name}"
-                if usable
-                else (
-                    f"{profile.name} is declared for the {profile.category!r} side "
-                    f"and cannot authenticate a source connection"
-                    if not profile.usable_for(SOURCE)
-                    else f"{profile.name} is a {profile.type!r} configuration, "
-                    f"which cannot authenticate a {connection.type} connection"
-                )
-            ),
+            "state": "ok" if refusal is None else "wrong_type",
+            "detail": profile.name if refusal is None else refusal,
             "profile_name": profile.name,
             "profile_category": profile.category,
             "credential": credential,
@@ -2103,7 +2095,7 @@ class Workbench:
             # Which profile types each connection type can present, so the
             # picker offers only credentials that could work.
             "usable_profile_types": {
-                SNOWFLAKE: sorted(connection_snowflake.USABLE_PROFILE_TYPES),
+                SNOWFLAKE: sorted(warehouse_snowflake.USABLE_PROFILE_TYPES),
             },
         }
 
