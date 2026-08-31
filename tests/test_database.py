@@ -26,6 +26,7 @@ from lab.db.models import (  # noqa: E402
     Api,
     ApiShape,
     AppUser,
+    Connection,
     Destination,
     Endpoint,
     InputEvent,
@@ -36,6 +37,7 @@ from lab.db.models import (  # noqa: E402
     Run,
     SavedRequest,
     SecretRef,
+    SourceDataset,
     Workspace,
 )
 from lab.db.sync import sync_workspace  # noqa: E402
@@ -93,6 +95,23 @@ def workspace(root: Path) -> Path:
         "id": "warehouse", "name": "Warehouse", "type": "snowflake",
         "config": {"account": "AC-1", "user": "LOADER", "database": "LAB"},
         "auth_profile_id": None,
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "updated_at": "2026-01-01T00:00:00+00:00",
+    }), encoding="utf-8")
+
+    (root / "connections").mkdir()
+    (root / "connections" / "analytics.yaml").write_text(yaml.safe_dump({
+        "id": "analytics", "name": "Analytics", "type": "snowflake",
+        "config": {"account": "AC-1", "user": "READER", "warehouse": "WH"},
+        "auth_profile_id": None,
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "updated_at": "2026-01-01T00:00:00+00:00",
+    }), encoding="utf-8")
+
+    (root / "datasets").mkdir()
+    (root / "datasets" / "customers.yaml").write_text(yaml.safe_dump({
+        "id": "customers", "name": "Customers", "connection_id": "analytics",
+        "sql": "SELECT C_CUSTKEY FROM CUSTOMER",
         "created_at": "2026-01-01T00:00:00+00:00",
         "updated_at": "2026-01-01T00:00:00+00:00",
     }), encoding="utf-8")
@@ -475,3 +494,62 @@ def test_telemetry_never_raises_at_the_call_site():
     """A mirror that can break a create flow is worse than no mirror."""
     assert record_event(None, surface="x", action="submitted") is None
     assert record_event("not an engine", surface="x", action="submitted") is None
+
+
+# ---------------------------------------------------------------------------
+# The source side
+# ---------------------------------------------------------------------------
+
+
+def test_a_connection_and_its_datasets_are_mirrored(workspace: Path, engine):
+    """Both sides of the source pair land, and neither carries a credential."""
+    report = sync_workspace(workspace, engine, organisation="acme")
+    assert report.counts["connections"] == 1
+    assert report.counts["datasets"] == 1
+
+    with session_scope(engine) as session:
+        connection = session.execute(select(Connection)).scalar_one()
+        assert connection.connection_key == "analytics"
+        assert connection.config == {"account": "AC-1", "user": "READER",
+                                     "warehouse": "WH"}
+        # Connection metadata only. There is no column a password could sit in.
+        assert "password" not in connection.config
+
+        dataset = session.execute(select(SourceDataset)).scalar_one()
+        assert dataset.dataset_key == "customers"
+        assert dataset.connection_id == connection.id
+        assert dataset.sql == "SELECT C_CUSTKEY FROM CUSTOMER"
+
+
+def test_syncing_the_source_side_twice_changes_nothing(workspace: Path, engine):
+    sync_workspace(workspace, engine, organisation="acme")
+    sync_workspace(workspace, engine, organisation="acme")
+
+    with session_scope(engine) as session:
+        assert session.execute(
+            select(func.count()).select_from(Connection)).scalar_one() == 1
+        assert session.execute(
+            select(func.count()).select_from(SourceDataset)).scalar_one() == 1
+
+
+def test_a_removed_connection_takes_its_datasets_out_of_the_mirror(
+    workspace: Path, engine
+):
+    """The mirror agrees with the rule the service enforces on the files.
+
+    A connection cannot be deleted through the product while datasets are on it.
+    If one leaves anyway — a hand-edited workspace, a file removed outside the
+    interface — the mirror must not keep reporting datasets that can never run.
+    """
+    sync_workspace(workspace, engine, organisation="acme")
+    (workspace / "connections" / "analytics.yaml").unlink()
+    (workspace / "datasets" / "customers.yaml").unlink()
+
+    report = sync_workspace(workspace, engine, organisation="acme")
+    assert report.counts["connections_removed"] == 1
+
+    with session_scope(engine) as session:
+        assert session.execute(
+            select(func.count()).select_from(Connection)).scalar_one() == 0
+        assert session.execute(
+            select(func.count()).select_from(SourceDataset)).scalar_one() == 0

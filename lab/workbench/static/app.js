@@ -627,6 +627,7 @@ const MEMBER_STATE = {
 // added it to a project.
 const WORKSPACE_VIEWS = new Set(
   ['home', 'projects', 'library', 'workspace-profiles', 'workspace-destinations',
+    'workspace-connections', 'workspace-datasets',
     'workspace-secrets', 'workspace-access', 'account'],
 );
 
@@ -764,6 +765,17 @@ function navHead() {
         class: 'btn ghost wide' + (S.view === 'workspace-profiles' ? ' on' : ''),
         onclick: () => showWorkspaceProfiles(),
       }, 'Authentication Profiles'),
+      // Source before destination, and both before Secrets. The column reads in
+      // the order the work happens: reach a system, save a query on it, choose
+      // where the result lands.
+      el('button', {
+        class: 'btn ghost wide' + (S.view === 'workspace-connections' ? ' on' : ''),
+        onclick: () => showWorkspaceConnections(),
+      }, 'Connections'),
+      el('button', {
+        class: 'btn ghost wide' + (S.view === 'workspace-datasets' ? ' on' : ''),
+        onclick: () => showWorkspaceDatasets(),
+      }, 'Datasets'),
       el('button', {
         class: 'btn ghost wide' + (S.view === 'workspace-destinations' ? ' on' : ''),
         onclick: () => showWorkspaceDestinations(),
@@ -3697,6 +3709,557 @@ async function testDestinationInto(selector, d) {
 }
 
 /* ---------------------------------------------------------------------------
+ * Connections and Datasets — the source side
+ *
+ * Two areas, because they are two things:
+ *
+ *   Connection   how to reach a system. Credentials, by reference.
+ *   Dataset      one saved query on a connection. No credential, no config.
+ *
+ * Both flows reach their outbound step BEFORE saving — "test the credentials
+ * are right", "see what the query returns" — so both talk to a draft route that
+ * takes a body rather than an id. Nothing is written to get an answer.
+ * ------------------------------------------------------------------------- */
+
+const CONNECTION_FIELDS = ['account', 'user', 'warehouse', 'database', 'schema', 'role'];
+
+const CONNECTION_HELP = {
+  account: 'Account identifier, e.g. ab12345.eu-west-1. Not a URL.',
+  user: 'The Snowflake login name. Its password comes from the profile below.',
+  warehouse: 'The compute a query runs on. Not needed to test the connection, '
+    + 'but a dataset cannot preview without one.',
+  database: 'Optional. The default database for the session.',
+  schema: 'Optional. The default schema for the session.',
+  role: 'Optional. Grant it SELECT only if you want read-only enforced by '
+    + 'Snowflake rather than by us.',
+};
+
+/** Four outcomes, four tones. `blocked` and `unsupported` are statements about
+ *  Forge API, not about the warehouse, and colouring them like a failure sends
+ *  somebody to check a warehouse nobody contacted. */
+const WAREHOUSE_TONE = {
+  ok: 'ok', failed: 'warn', blocked: 'blocked', unsupported: 'info',
+};
+
+/* ── Connections ───────────────────────────────────────────── */
+
+async function showWorkspaceConnections() {
+  leaveForArea('workspace-connections', '#/connections');
+
+  const data = await api('/api/connections');
+
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    wsHead('Connections', 'workspace level · a dataset names one',
+      createAction('+ Create Connection', () => showConnectionForm())),
+    el('p', { class: 'muted' },
+      'How Forge API reaches a system data is read out of. A connection is '
+      + 'owned by nobody: every dataset built on it holds a reference, so one '
+      + 'credential correction fixes every query at once. It names a credential '
+      + 'by reference and never holds one.'),
+    data.errors.length
+      ? el('div', { class: 'banner warn' },
+        el('b', {}, 'Some files could not be read'),
+        data.errors.join(' · '))
+      : null,
+    data.connections.length
+      ? el('table', { class: 'rows' },
+        el('thead', {}, el('tr', {},
+          el('th', { class: 'w-name' }, 'connection'), el('th', {}, 'type'),
+          el('th', {}, 'where'), el('th', {}, 'credential'),
+          el('th', {}, 'datasets'), el('th', { class: 'w-menu' }, ''))),
+        el('tbody', {}, data.connections.map((c) => el('tr', {},
+          el('td', { class: 'w-name' },
+            el('div', { class: 'index-name' }, c.name),
+            c.description
+              ? el('div', { class: 'index-desc plain' }, c.description) : null,
+            c.missing_for_query.length
+              ? el('div', { class: 'field-note cred-missing' },
+                `cannot run a query yet: ${c.missing_for_query.join(', ')}`)
+              : null),
+          el('td', { class: 'mono' }, c.type),
+          el('td', { class: 'mono' }, connectionSummary(c)),
+          el('td', {},
+            c.auth && c.auth.state === 'ok'
+              ? credentialPill(c.auth.credential)
+              : el('span', { class: 'unknown-val' },
+                (c.auth && c.auth.detail) || 'no profile')),
+          el('td', { class: 'n' },
+            c.dataset_count
+              ? String(c.dataset_count)
+              : el('span', { class: 'unknown-val' }, 'none')),
+          el('td', { class: 'w-menu' }, rowMenu([
+            { label: 'Edit', onclick: () => showConnectionForm(c) },
+            {
+              label: 'Test connection',
+              note: c.ready_to_test ? null : 'not configured',
+              disabled: !c.ready_to_test,
+              onclick: () => testConnectionInto('#connection-test', { id: c.id }),
+            },
+            {
+              label: 'Delete',
+              danger: true,
+              // The refusal is the server's, and it names the datasets. The
+              // browser does not pre-empt it: a count here and a list there is
+              // two answers to one question, and they drift.
+              onclick: async () => {
+                if (!confirm(`Delete connection "${c.name}"?`)) return;
+                try {
+                  await api(`/api/connections/${c.id}`, { method: 'DELETE' });
+                  showWorkspaceConnections();
+                } catch (e) {
+                  $('#connection-test').replaceChildren(
+                    el('div', { class: 'banner warn' },
+                      el('b', {}, 'Not deleted'), e.message));
+                }
+              },
+            },
+          ]))))))
+      : el('p', { class: 'muted' }, 'None yet.'),
+    el('div', { id: 'connection-test' })));
+}
+
+async function showConnectionForm(existing = null) {
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+
+  let allProfiles = [];
+  let usableTypes = {};
+  try {
+    allProfiles = (await api('/api/profiles')).profiles;
+    usableTypes = (await api('/api/connections')).usable_profile_types || {};
+  } catch (e) {
+    toast(e.message);
+  }
+
+  S.connDraft = {
+    name: (existing && existing.name) || '',
+    type: (existing && existing.type) || 'snowflake',
+    auth_profile_id: (existing && existing.auth_profile_id) || '',
+    ...Object.fromEntries(CONNECTION_FIELDS.map((f) =>
+      [f, ((existing && existing.config) || {})[f] || ''])),
+  };
+
+  const render = () => {
+    const d = S.connDraft;
+    // Two filters, and the second is the one that matters. A profile has to be
+    // for this side, AND its type has to be one Snowflake can present: it
+    // authenticates with a user and a password, so an api_key_query profile
+    // cannot serve however it is categorised. Offering one invites somebody to
+    // pick a credential that cannot work and read the refusal as a wrong password.
+    const fits = usableTypes[d.type] || null;
+    const usable = allProfiles
+      .filter((pr) => pr.category === 'source' || pr.category === 'both')
+      .filter((pr) => !fits || fits.includes(pr.type));
+
+    const grid = el('div', { class: 'grid' },
+      el('label', { for: 'cf-name' }, 'Name'),
+      el('div', {},
+        el('input', {
+          type: 'text', id: 'cf-name', value: d.name, placeholder: 'Analytics Warehouse',
+          oninput: (e) => { d.name = e.target.value; },
+        }),
+        el('div', { class: 'field-note' },
+          'Yours to recognise. A filesystem-safe id is derived from it.')),
+      el('label', {}, 'Type'),
+      el('div', {},
+        el('select', {
+          id: 'cf-type', onchange: (e) => { d.type = e.target.value; render(); },
+        }, ['snowflake'].map((t) => el('option', {
+          value: t, selected: t === d.type ? '' : null,
+        }, t))),
+        el('div', { class: 'field-note' },
+          'Snowflake is the first system this build can read from. Others are '
+          + 'added when an integration needs one, so this list stays an honest '
+          + 'answer to what is supported.')),
+    );
+
+    if (d.type === 'snowflake') {
+      for (const f of CONNECTION_FIELDS) {
+        grid.append(el('label', { for: `cf-${f}` }, f));
+        grid.append(el('div', {},
+          el('input', {
+            type: 'text', id: `cf-${f}`, value: d[f] || '',
+            oninput: (e) => { d[f] = e.target.value; },
+          }),
+          el('div', { class: 'field-note' }, CONNECTION_HELP[f])));
+      }
+    }
+
+    grid.append(el('label', {}, 'Authentication profile'));
+    grid.append(el('div', {},
+      el('select', {
+        id: 'cf-profile',
+        onchange: (e) => { d.auth_profile_id = e.target.value; },
+      },
+      el('option', { value: '', selected: d.auth_profile_id ? null : '' }, '— none —'),
+      usable.map((pr) => el('option', {
+        value: pr.id, selected: pr.id === d.auth_profile_id ? '' : null,
+      }, `${pr.name} (${pr.type} · ${pr.category})`))),
+      el('div', { class: 'field-note' },
+        usable.length
+          ? `Source-side profiles of type ${(fits || ['any']).join(' or ')}. `
+            + 'There is no password field on this form, and that is deliberate: '
+            + 'the value lives behind the profile\'s secret reference and never '
+            + 'reaches this page.'
+          : `No profile fits yet. ${d.type} authenticates with `
+            + `${(fits || ['a credential']).join(' or ')}, so create one of that `
+            + 'type with category "source" and it will appear here.')));
+
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      wsHead(existing ? `Edit ${existing.name}` : 'Create Connection',
+        'workspace level'),
+      el('p', { class: 'muted' },
+        'Connection metadata here, credentials behind a profile reference. '
+        + 'Creating a connection contacts nothing — Test connection is its own '
+        + 'act, and it works before you save so you can confirm the details are '
+        + 'right first.'),
+      grid,
+      el('div', { class: 'actions' },
+        el('button', {
+          class: 'btn', id: 'cf-test',
+          onclick: () => testConnectionInto('#connection-form-test', { draft: true }),
+        }, 'Test connection'),
+        el('button', { class: 'btn primary', onclick: () => saveConnection(existing) },
+          existing ? 'Save connection' : 'Create Connection'),
+        el('button', {
+          class: 'btn ghost', onclick: () => showWorkspaceConnections(),
+        }, 'Cancel')),
+      el('div', { id: 'connection-form-test' }),
+      el('div', { id: 'connection-error' })));
+  };
+  render();
+}
+
+/** The draft as the API takes it. One place, so the test and the save cannot
+ *  disagree about what is being configured. */
+function connectionBody() {
+  const d = S.connDraft;
+  const config = {};
+  if (d.type === 'snowflake') {
+    for (const f of CONNECTION_FIELDS) if ((d[f] || '').trim()) config[f] = d[f].trim();
+  }
+  return { name: d.name || 'Untitled', type: d.type, config,
+    auth_profile_id: d.auth_profile_id || null };
+}
+
+async function saveConnection(existing) {
+  try {
+    const saved = existing
+      ? await api(`/api/connections/${existing.id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(connectionBody()),
+      })
+      : await post('/api/connections', connectionBody());
+    await showWorkspaceConnections();
+    toast(`Connection "${saved.name}" saved.`);
+  } catch (e) {
+    $('#connection-error').replaceChildren(
+      el('div', { class: 'banner warn' }, el('b', {}, 'Not saved'), e.message));
+  }
+}
+
+/** Contact the connection, once, on an explicit click.
+ *
+ *  `draft` posts the form as it stands, so the credentials can be confirmed
+ *  before anything is written. Without it the saved connection is tested by id. */
+async function testConnectionInto(selector, { id = null, draft = false } = {}) {
+  const box = $(selector);
+  const button = $('#cf-test');
+  if (button) button.disabled = true;
+  if (box) {
+    box.replaceChildren(el('p', { class: 'muted' },
+      el('span', { class: 'spinner' }), ' Opening a session…'));
+  }
+  try {
+    const result = draft
+      ? await post('/api/connections/test', connectionBody())
+      : await post(`/api/connections/${id}/test`, {});
+    if (box) {
+      box.replaceChildren(el('div', { class: `banner ${WAREHOUSE_TONE[result.status] || 'warn'}` },
+        el('b', {}, result.status === 'ok' ? 'Connected' : `Not connected — ${result.status}`),
+        result.detail,
+        el('div', { class: 'field-note mono' },
+          `probe ${result.probe} · `
+          + Object.entries(result.context || {}).map(([k, v]) => `${k}=${v}`).join(' '))));
+    }
+  } catch (e) {
+    if (box) {
+      box.replaceChildren(el('div', { class: 'banner warn' },
+        el('b', {}, 'The test could not run'), e.message));
+    }
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+/* ── Datasets ──────────────────────────────────────────────── */
+
+async function showWorkspaceDatasets() {
+  leaveForArea('workspace-datasets', '#/datasets');
+
+  const data = await api('/api/datasets');
+
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    wsHead('Datasets', 'workspace level · the origin of a pipeline',
+      createAction('+ Create Dataset', () => showDatasetForm())),
+    el('p', { class: 'muted' },
+      'One saved query, and the connection it runs on. The query is yours; the '
+      + `system and the credential belong to the connection. A preview shows at `
+      + `most ${data.preview_limit} rows, whatever the query asks for.`),
+    data.errors.length
+      ? el('div', { class: 'banner warn' },
+        el('b', {}, 'Some files could not be read'), data.errors.join(' · '))
+      : null,
+    data.datasets.length
+      ? el('table', { class: 'rows' },
+        el('thead', {}, el('tr', {},
+          el('th', { class: 'w-name' }, 'dataset'), el('th', {}, 'connection'),
+          el('th', {}, 'query'), el('th', { class: 'w-menu' }, ''))),
+        el('tbody', {}, data.datasets.map((d) => el('tr', {},
+          el('td', { class: 'w-name' },
+            el('div', { class: 'index-name' }, d.name),
+            d.description
+              ? el('div', { class: 'index-desc plain' }, d.description) : null),
+          el('td', {},
+            d.connection.state === 'ok'
+              ? el('span', {}, d.connection.name)
+              : el('span', { class: 'unknown-val' }, d.connection.detail)),
+          el('td', { class: 'mono' }, oneLine(d.sql)),
+          el('td', { class: 'w-menu' }, rowMenu([
+            { label: 'Edit', onclick: () => showDatasetForm(d) },
+            {
+              label: 'Preview',
+              note: d.can_preview ? null : 'connection not ready',
+              disabled: !d.can_preview,
+              onclick: () => previewInto('#dataset-preview', { dataset_id: d.id }),
+            },
+            {
+              label: 'Delete',
+              danger: true,
+              onclick: async () => {
+                if (!confirm(`Delete dataset "${d.name}"?\n\n`
+                  + 'The query is deleted with it. The connection is untouched.')) return;
+                await api(`/api/datasets/${d.id}`, { method: 'DELETE' });
+                showWorkspaceDatasets();
+              },
+            },
+          ]))))))
+      : el('p', { class: 'muted' }, 'None yet.'),
+    el('div', { id: 'dataset-preview' })));
+}
+
+/** A query on one line, for a table cell. The whole thing is one click away. */
+const oneLine = (sql, max = 60) => {
+  const flat = (sql || '').replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+};
+
+async function showDatasetForm(existing = null) {
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+
+  let connections = [];
+  try {
+    connections = (await api('/api/connections')).connections;
+  } catch (e) {
+    toast(e.message);
+  }
+
+  S.dsDraft = {
+    name: (existing && existing.name) || '',
+    connection_id: (existing && existing.connection_id)
+      || ((connections.find((c) => c.ready_to_query) || connections[0] || {}).id) || '',
+    sql: (existing && existing.sql) || '',
+  };
+
+  const d = S.dsDraft;
+  const chosen = () => connections.find((c) => c.id === d.connection_id) || null;
+
+  const grid = el('div', { class: 'grid' },
+    el('label', { for: 'ds-name' }, 'Name'),
+    el('div', {},
+      el('input', {
+        type: 'text', id: 'ds-name', value: d.name, placeholder: 'Customers',
+        oninput: (e) => { d.name = e.target.value; },
+      }),
+      el('div', { class: 'field-note' },
+        'Yours to recognise. A filesystem-safe id is derived from it.')),
+    el('label', { for: 'ds-connection' }, 'Connection'),
+    el('div', {},
+      el('select', {
+        id: 'ds-connection',
+        onchange: (e) => {
+          d.connection_id = e.target.value;
+          $('#ds-connection-note').replaceChildren(...connectionNote(chosen()));
+        },
+      }, connections.length
+        ? connections.map((c) => el('option', {
+          value: c.id, selected: c.id === d.connection_id ? '' : null,
+        }, `${c.name} (${c.type})`))
+        : [el('option', { value: '' }, '— no connections yet —')]),
+      el('div', { class: 'field-note', id: 'ds-connection-note' },
+        ...connectionNote(chosen()))),
+  );
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    wsHead(existing ? `Edit ${existing.name}` : 'Create Dataset', 'workspace level'),
+    el('p', { class: 'muted' },
+      'A query and the connection it runs on. Nothing about the connection is '
+      + 'copied here — correcting it there corrects this dataset too.'),
+    grid,
+    el('div', { style: 'margin-top:16px' },
+      el('label', { for: 'ds-sql', class: 'field-label' }, 'Query'),
+      el('textarea', {
+        id: 'ds-sql', class: 'sql', spellcheck: 'false',
+        placeholder: 'SELECT C_CUSTKEY, C_NAME\nFROM SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.CUSTOMER',
+        oninput: (e) => { d.sql = e.target.value; },
+        // Tab indents rather than leaving the field. In a box whose only job is
+        // writing SQL, the browser default is the wrong one.
+        onkeydown: (e) => {
+          if (e.key !== 'Tab') return;
+          e.preventDefault();
+          const t = e.target;
+          const { selectionStart: from, selectionEnd: to } = t;
+          t.value = `${t.value.slice(0, from)}  ${t.value.slice(to)}`;
+          t.selectionStart = t.selectionEnd = from + 2;
+          d.sql = t.value;
+        },
+      }, d.sql),
+      el('div', { class: 'field-note' },
+        'One SELECT (or WITH). Several statements separated by semicolons are '
+        + 'refused, because a preview that runs two statements is a preview that '
+        + 'can write. That check catches mistakes — the real guarantee is the '
+        + 'Snowflake role this connection uses, so grant it SELECT only.')),
+    el('div', { class: 'actions' },
+      el('button', {
+        class: 'btn', id: 'ds-preview',
+        onclick: () => previewInto('#dataset-form-preview', {
+          connection_id: d.connection_id, sql: d.sql,
+        }),
+      }, 'Preview'),
+      el('button', { class: 'btn primary', onclick: () => saveDataset(existing) },
+        existing ? 'Save dataset' : 'Create Dataset'),
+      el('button', { class: 'btn ghost', onclick: () => showWorkspaceDatasets() },
+        'Cancel')),
+    el('div', { id: 'dataset-error' }),
+    el('div', { id: 'dataset-form-preview' })));
+}
+
+function connectionNote(connection) {
+  if (!connection) {
+    return [el('span', { class: 'cred-missing' },
+      'No connection exists yet. Create one first — a dataset is a query on a '
+      + 'system, and there is nothing to run it on.')];
+  }
+  if (!connection.ready_to_query) {
+    return [el('span', { class: 'cred-missing' },
+      `${connection.name} cannot run a query yet: `
+      + (connection.missing_for_query.length
+        ? connection.missing_for_query.join(', ')
+        : (connection.auth && connection.auth.detail) || 'no credential')
+      + '. You can still save the dataset; the preview will stay unavailable.')];
+  }
+  return [el('span', {}, `Runs on ${connection.name}. `),
+    el('span', { class: 'dim mono' },
+      Object.entries(connection.config || {}).map(([k, v]) => `${k}=${v}`).join(' '))];
+}
+
+async function saveDataset(existing) {
+  const d = S.dsDraft;
+  const body = { name: d.name, connection_id: d.connection_id, sql: d.sql };
+  try {
+    const saved = existing
+      ? await api(`/api/datasets/${existing.id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      : await post('/api/datasets', body);
+    await showWorkspaceDatasets();
+    toast(`Dataset "${saved.name}" saved.`);
+  } catch (e) {
+    $('#dataset-error').replaceChildren(
+      el('div', { class: 'banner warn' }, el('b', {}, 'Not saved'), e.message));
+  }
+}
+
+/** Run the query and render what came back.
+ *
+ *  `dataset_id` previews a saved dataset; a `connection_id` + `sql` pair
+ *  previews what is in the editor right now, which is the step the flow
+ *  actually reaches third — before there is anything to save. */
+async function previewInto(selector, { dataset_id = null, connection_id = null, sql = '' } = {}) {
+  const box = $(selector);
+  const button = $('#ds-preview');
+  if (button) button.disabled = true;
+  if (box) {
+    box.replaceChildren(el('p', { class: 'muted' },
+      el('span', { class: 'spinner' }), ' Running the query…'));
+  }
+  try {
+    const result = dataset_id
+      ? await post(`/api/datasets/${dataset_id}/preview`, {})
+      : await post('/api/datasets/preview', { connection_id, sql });
+    if (box) box.replaceChildren(previewResult(result));
+  } catch (e) {
+    // A refusal before anything ran — an unparseable statement, a connection
+    // that is gone. It belongs where the query is, not in a toast that vanishes
+    // while somebody is still reading it.
+    if (box) {
+      box.replaceChildren(el('div', { class: 'banner warn' },
+        el('b', {}, 'Not run'), e.message));
+    }
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function previewResult(result) {
+  if (result.status !== 'ok') {
+    return el('div', { class: `banner ${WAREHOUSE_TONE[result.status] || 'warn'}` },
+      el('b', {}, result.status === 'failed'
+        ? 'Snowflake refused the query'
+        : `Nothing ran — ${result.status}`),
+      // The driver's own message, in full. It is the entire value of the
+      // button: a SQL error you cannot read is a SQL error you cannot fix.
+      el('div', { class: 'mono', style: 'white-space:pre-wrap' }, result.detail));
+  }
+
+  const table = el('table', { class: 'preview' },
+    el('thead', {}, el('tr', {}, result.columns.map((c) => el('th', {},
+      el('div', { class: 'preview-col-name' }, c.name),
+      el('div', { class: 'preview-col-type' }, columnType(c)))))),
+    el('tbody', {}, result.rows.map((row) => el('tr', {}, row.map((value) =>
+      el('td', {}, value === null
+        // Absent and empty are different, and this product does not collapse
+        // them anywhere else either.
+        ? el('span', { class: 'null' }, 'null')
+        : String(value)))))));
+
+  return el('div', {},
+    el('div', { class: 'preview-wrap' }, table),
+    el('p', { class: 'preview-note' },
+      result.truncated
+        ? `${result.row_count} rows shown — the query returns more. `
+          + `Every preview stops at ${result.limit}, whatever the query asks for.`
+        : `${result.row_count} row${result.row_count === 1 ? '' : 's'} — `
+          + 'the whole result.'));
+}
+
+/** `FIXED` alone cannot tell an identifier from a currency amount; the scale
+ *  can. Shown only when Snowflake reported one. */
+function columnType(c) {
+  if (c.precision === null || c.precision === undefined) return c.type;
+  if (c.scale === null || c.scale === undefined) return `${c.type}(${c.precision})`;
+  return `${c.type}(${c.precision},${c.scale})`;
+}
+
+/* ---------------------------------------------------------------------------
  * Ingestion plans
  * ------------------------------------------------------------------------- */
 
@@ -6185,6 +6748,9 @@ async function loadHistory() {
  *   #/                                home
  *   #/home                            home
  *   #/projects                        projects
+ *   #/connections                     source connections
+ *   #/datasets                        saved queries
+ *   #/destinations                    where data lands
  *   #/p/<project>                     one project
  *   #/p/<project>/a/<api>[/<endpoint>]
  *   #/p/<project>/r/<saved request>
@@ -6269,6 +6835,16 @@ async function loadHistory() {
 
     if (area === 'destinations') {
       await showWorkspaceDestinations();
+      return;
+    }
+
+    if (area === 'connections') {
+      await showWorkspaceConnections();
+      return;
+    }
+
+    if (area === 'datasets') {
+      await showWorkspaceDatasets();
       return;
     }
 

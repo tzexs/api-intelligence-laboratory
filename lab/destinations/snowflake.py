@@ -43,31 +43,41 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from lab.core.redaction import Redactor
 from lab.destinations.model import SNOWFLAKE, Destination
 from lab.profiles.model import DESTINATION, AuthProfile
 
-#: What the test is allowed to run. A literal, not a parameter: this function
-#: exists to prove a session can be opened, and anything else would make it a
-#: query interface nobody asked for.
-PROBE = "SELECT 1"
+# The session and credential mechanics moved to `lab.warehouse.snowflake` when
+# the source side gained a Snowflake connection of its own: resolving a secret
+# behind a redactor is the part that has to be right, and two copies of it is
+# one copy too many. Re-exported under the names this module has always used,
+# because `from lab.destinations.snowflake import OK` is written in several
+# places and none of them should have to care where the constant now lives.
+from lab.warehouse.snowflake import (
+    BLOCKED,
+    FAILED,
+    OK,
+    PROBE,
+    UNSUPPORTED,
+    USABLE_PROFILE_TYPES,
+    CredentialUnavailable,
+    credential_for,
+    open_session,
+)
 
-OK = "ok"
-FAILED = "failed"
-BLOCKED = "blocked"
-UNSUPPORTED = "unsupported"
-
-#: Profile types this destination can actually present. Snowflake authenticates
-#: a session with a user and a password: the user is connection metadata and
-#: lives in ``config``, the password is the profile's ``secret_ref``. So only a
-#: ``basic`` profile fits.
-#:
-#: This is a fact about Snowflake's connection mechanism, not a preference. An
-#: ``api_key_query`` profile describes a key sent as a URL parameter -- there is
-#: no URL here, and offering one as a warehouse credential invites somebody to
-#: select a credential that cannot work and to read the refusal as their
-#: password being wrong.
-USABLE_PROFILE_TYPES: frozenset[str] = frozenset({"basic"})
+__all__ = [
+    "APPEND",
+    "BLOCKED",
+    "FAILED",
+    "OK",
+    "PROBE",
+    "REPLACE",
+    "UNSUPPORTED",
+    "USABLE_PROFILE_TYPES",
+    "LoadResult",
+    "SnowflakeTestResult",
+    "load",
+    "test_connection",
+]
 
 #: How a load treats what is already in the table.
 APPEND = "append"
@@ -141,12 +151,6 @@ def _blocked(destination: Destination, detail: str, profile_id: str | None = Non
     )
 
 
-def _default_connect(**parameters: Any) -> Any:  # pragma: no cover - needs the driver
-    import snowflake.connector  # noqa: PLC0415  (optional extra, imported on use)
-
-    return snowflake.connector.connect(**parameters)
-
-
 def test_connection(
     destination: Destination,
     profile: AuthProfile | None,
@@ -199,48 +203,16 @@ def test_connection(
             profile.id,
         )
 
-    if not profile.secret_ref:
-        return _blocked(
-            destination,
-            f"profile {profile.id!r} names no secret_ref, so no password can be "
-            f"resolved for it",
-            profile.id,
-        )
-
-    resolver = resolve_secret
-    if resolver is None:  # pragma: no cover - exercised via injection in tests
-        from lab.runtime.secrets import default_resolver
-
-        resolver = default_resolver().resolve
-
-    redactor = Redactor()
     try:
-        password = resolver(profile.secret_ref)
-    except Exception as exc:
-        return _blocked(
-            destination,
-            f"the credential behind {profile.secret_ref!r} could not be resolved: "
-            f"{redactor.text(f'{type(exc).__name__}: {exc}')}. Nothing was sent",
-            profile.id,
-        )
+        credential = credential_for(profile, resolve_secret=resolve_secret)
+    except CredentialUnavailable as exc:
+        return _blocked(destination, str(exc), profile.id)
 
-    if not password:
-        return _blocked(
-            destination,
-            f"no value is available at {profile.secret_ref!r}. Nothing was sent",
-            profile.id,
-        )
-
-    # Registered before the driver exists, so a driver exception that quotes the
-    # password cannot carry it out of this function.
-    redactor.register(password)
-
+    redactor = credential.redactor
     context = {k: v for k, v in sorted(destination.config.items())}
-    parameters = {**destination.config, "password": password}
-    opener = connect or _default_connect
 
     try:
-        connection = opener(**parameters)
+        connection = open_session(destination.config, credential, connect=connect)
     except ImportError as exc:
         return SnowflakeTestResult(
             status=UNSUPPORTED,
@@ -473,18 +445,15 @@ def load(
     # Resolved a second time rather than carried out of the probe: a credential
     # that has been in a local variable across a network round trip is a
     # credential with a longer life than it needs.
-    resolver = resolve_secret
-    if resolver is None:  # pragma: no cover - exercised via injection in tests
-        from lab.runtime.secrets import default_resolver
-
-        resolver = default_resolver().resolve
-
-    redactor = Redactor()
-    password = resolver(profile.secret_ref) if profile and profile.secret_ref else None
-    if not password:
+    if profile is None:
         return blocked("the credential could not be resolved a second time; nothing "
-                       "was written", profile.id if profile else None)
-    redactor.register(password)
+                       "was written")
+    try:
+        credential = credential_for(profile, resolve_secret=resolve_secret)
+    except CredentialUnavailable:
+        return blocked("the credential could not be resolved a second time; nothing "
+                       "was written", profile.id)
+    redactor = credential.redactor
 
     loaded_at = datetime.now(UTC).replace(tzinfo=None)
     rows = [
@@ -507,8 +476,7 @@ def load(
     if mode == REPLACE:
         statements.append(f"TRUNCATE TABLE {table}")
 
-    opener = connect or _default_connect
-    connection = opener(**{**destination.config, "password": password})
+    connection = open_session(destination.config, credential, connect=connect)
     written = 0
     schema_note: str | None = None
     try:

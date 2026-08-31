@@ -480,7 +480,45 @@ button:focus-visible, .api-item:focus-visible, .endpoint-item:focus-visible,
 .banner.blocked { background: #241c2e; border-color: #4d3a5e; color: #dcbcf0; }
 .banner.warn { background: #2a2416; border-color: #574923; color: #e8d3a0; }
 .banner.info { background: #16202e; border-color: #2b3f5b; color: #a8c6e8; }
+/* `ok` was being asked for by the destination test since it existed and had no
+   rule, so a connection that answered rendered in the unstyled base. */
+.banner.ok { background: #16261d; border-color: #2c4a38; color: #a6d8ba; }
 .banner b { display: block; margin-bottom: 3px; }
+
+/* ── the SQL editor and its result ─────────────────────────────
+ *
+ * A textarea, deliberately. A real editor would be the first bundled
+ * dependency this project has — there is no JS build step — and the thing that
+ * actually makes a query writable here is a monospace font, a tab that indents
+ * instead of leaving the field, and an error that stays on screen while you fix
+ * it. All three are below. */
+textarea.sql {
+  width: 100%; min-height: 190px; resize: vertical;
+  font-family: var(--mono); font-size: 12.5px; line-height: 1.6;
+  background: var(--bg-input); color: var(--fg); tab-size: 2;
+  border: 1px solid var(--line); border-radius: 5px; padding: 10px 11px;
+}
+textarea.sql:focus { outline: none; border-color: var(--accent, #4d7ea8); }
+
+/* The result scrolls inside itself. A wide query must not make the whole page
+   scroll sideways — the editor above it would go off screen. */
+.preview-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 5px;
+                margin: 10px 0; max-height: 520px; overflow-y: auto; }
+table.preview { width: 100%; border-collapse: collapse; font-size: 12px;
+                font-family: var(--mono); }
+table.preview th { text-align: left; padding: 6px 10px; position: sticky; top: 0;
+                   background: var(--bg-input); border-bottom: 1px solid var(--line);
+                   white-space: nowrap; }
+table.preview td { padding: 4px 10px; border-bottom: 1px solid var(--line-soft);
+                   white-space: nowrap; max-width: 420px; overflow: hidden;
+                   text-overflow: ellipsis; }
+.preview-col-name { color: var(--fg); font-size: 11.5px; }
+.preview-col-type { color: var(--fg-faint); font-size: 10px; font-weight: 400;
+                    margin-top: 2px; }
+/* Absent is not empty. Rendering NULL as a blank cell would make a column of
+   nulls and a column of empty strings look like the same data. */
+.preview .null { color: var(--fg-faint); font-style: italic; }
+.preview-note { font-size: 11px; color: var(--fg-faint); margin: 6px 0 0; }
 
 pre.code {
   background: var(--bg-input); border: 1px solid var(--line); border-radius: 5px;

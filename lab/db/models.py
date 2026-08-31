@@ -481,6 +481,73 @@ class Destination(Row):
     )
 
 
+class Connection(Row):
+    """How a system data is read *out* of is reached. Never a credential.
+
+    The source-side mirror of :class:`Destination`, and a separate table for the
+    same reason they are separate models: ``config`` means different things on
+    the two sides, and one table with a ``side`` column would make every query
+    about sources filter for it and every query that forgot to be wrong.
+    """
+
+    __tablename__ = "connection"
+
+    workspace_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("workspace.id", ondelete="CASCADE")
+    )
+    connection_key: Mapped[str] = mapped_column(String(80))
+    name: Mapped[str] = mapped_column(Text)
+    type: Mapped[str] = mapped_column(String(32), default="snowflake")
+    config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    auth_profile_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("auth_profile.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    datasets: Mapped[list[SourceDataset]] = relationship(
+        back_populates="connection", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "connection_key", name="uq_connection_key"),
+    )
+
+
+class SourceDataset(Row):
+    """One saved query, and the connection it runs on.
+
+    Named ``SourceDataset`` in Python and ``dataset`` in SQL. The class name
+    carries the disambiguation because ``dataset`` already appears in this
+    schema in an older, unrelated sense — ``plan.dataset_path``, the JSON path
+    inside an API response where records live. The table name stays plain
+    because that is what somebody writing SQL will reach for.
+
+    ``connection_id`` is NOT nullable, and it is the one place this mirror
+    departs from the "a reference may dangle" rule the rest of the schema
+    follows. A dataset without a connection cannot run, cannot resolve its
+    columns, and would still be offered as a pipeline source — so the service
+    refuses to delete a connection that has datasets, and the cascade here is
+    the mirror agreeing with that rather than a second policy.
+    """
+
+    __tablename__ = "dataset"
+
+    connection_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("connection.id", ondelete="CASCADE")
+    )
+    dataset_key: Mapped[str] = mapped_column(String(80))
+    name: Mapped[str] = mapped_column(Text)
+    sql: Mapped[str] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    connection: Mapped[Connection] = relationship(back_populates="datasets")
+
+    __table_args__ = (
+        UniqueConstraint("connection_id", "dataset_key", name="uq_dataset_key"),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Intent — what a person decided
 # ---------------------------------------------------------------------------
@@ -769,6 +836,8 @@ class InputField(Row):
 #: The tables a query starts from, and therefore the ones row-level security is
 #: applied to. Everything else reaches its workspace through a parent.
 WORKSPACE_SCOPED: tuple[str, ...] = (
-    "api", "project", "secret_ref", "auth_profile", "destination", "run",
-    "input_event",
+    "api", "project", "secret_ref", "auth_profile", "destination", "connection",
+    "run", "input_event",
 )
+# `dataset` is deliberately absent: it reaches its workspace through the
+# connection it belongs to, which is why `connection_id` is not nullable there.

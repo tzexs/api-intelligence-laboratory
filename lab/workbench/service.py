@@ -60,6 +60,11 @@ from lab.bench.security import AuthCandidate, Match, best_match
 from lab.bench.serialize import dump_endpoint
 from lab.bench.shape import api_shape
 from lab.bench.state import api_surface, endpoint_state, read_history
+from lab.connections import CONNECTION_TYPES, Connection, ConnectionError_
+from lab.connections import registry as connections_mod
+from lab.connections import snowflake as connection_snowflake
+from lab.connections.model import SNOWFLAKE as CONNECTION_SNOWFLAKE
+from lab.connections.model import SNOWFLAKE_QUERY_REQUIRED
 from lab.core.paths import records_at
 from lab.core.redaction import (
     CREDENTIAL_HEADER_NAMES,
@@ -67,6 +72,10 @@ from lab.core.redaction import (
     credential_header_reason,
 )
 from lab.core.store import KnowledgeStore
+from lab.datasets import Dataset, DatasetError, normalised_sql
+from lab.datasets import registry as datasets_mod
+from lab.datasets.preview import PREVIEW_LIMIT
+from lab.datasets.preview import preview as run_preview
 from lab.destinations import DESTINATION_TYPES, Destination, DestinationError
 from lab.destinations import registry as destinations_mod
 from lab.destinations import snowflake as snowflake_mod
@@ -95,7 +104,7 @@ from lab.library.model import PERSONAL, PUBLISHED, REJECTED, SUBMITTED, LibraryE
 from lab.library.registry import LibraryError
 from lab.profiles import AuthProfile, ProfileError
 from lab.profiles import registry as profiles_mod
-from lab.profiles.model import DESTINATION
+from lab.profiles.model import DESTINATION, SOURCE
 from lab.projects import registry as projects_mod
 from lab.projects.model import (
     PROJECT_STATUSES,
@@ -1986,6 +1995,401 @@ class Workbench:
             except ProfileError:
                 profile = None
         return snowflake_mod.test_connection(destination, profile).to_json()
+
+    # -- connections and datasets -------------------------------------------
+    #
+    # The source side of the same shape the destinations block above implements,
+    # and split into two entities for a reason worth keeping in view:
+    #
+    #   Connection   how to reach a system.  Credentials, by reference.
+    #   Dataset      one saved query on it.  No credential, no connection config.
+    #
+    # A connection is reusable and a dataset is not a copy of one, so correcting
+    # an account identifier corrects every query built on it.
+
+    def _connection_auth(self, connection: Connection) -> dict[str, Any]:
+        """The credential state behind a connection, without resolving it.
+
+        Listing connections must not read a vault: the tri-state a profile
+        reports is enough to render the row, and reaching a secret provider once
+        per row on every list is how a listing screen becomes slow and, worse,
+        how a credential gets read for no reason.
+        """
+        auth: dict[str, Any] = {
+            "profile_id": connection.auth_profile_id,
+            "state": "none",
+            "detail": "no authentication profile is selected",
+            "credential": None,
+        }
+        if not connection.auth_profile_id:
+            return auth
+
+        try:
+            profile = profiles_mod.load_profile(self.root, connection.auth_profile_id)
+        except ProfileError:
+            return auth | {
+                "state": "profile_missing",
+                "detail": (
+                    f"profile {connection.auth_profile_id!r} is no longer in the "
+                    f"workspace. The selection is kept rather than cleared"
+                ),
+            }
+
+        usable = profile.usable_for(SOURCE)
+        if usable and connection.type == CONNECTION_SNOWFLAKE:
+            usable = profile.type in connection_snowflake.USABLE_PROFILE_TYPES
+
+        credential = None
+        if profile.secret_ref:
+            state = AuthConfig(
+                secret_ref=profile.secret_ref, mode=AuthMode.BEARER
+            ).credential()
+            credential = {**state.to_json(), "ref": profile.secret_ref}
+
+        return auth | {
+            "state": "ok" if usable else "wrong_side",
+            "detail": (
+                f"{profile.name}"
+                if usable
+                else (
+                    f"{profile.name} is declared for the {profile.category!r} side "
+                    f"and cannot authenticate a source connection"
+                    if not profile.usable_for(SOURCE)
+                    else f"{profile.name} is a {profile.type!r} configuration, "
+                    f"which cannot authenticate a {connection.type} connection"
+                )
+            ),
+            "profile_name": profile.name,
+            "profile_category": profile.category,
+            "credential": credential,
+        }
+
+    def _connection(self, connection: Connection) -> dict[str, Any]:
+        """One connection as the interface sees it. Never a credential value."""
+        auth = self._connection_auth(connection)
+        datasets = datasets_mod.datasets_on_connection(self.root, connection.id)
+        return {
+            "id": connection.id,
+            "name": connection.name,
+            "description": connection.description,
+            "type": connection.type,
+            "config": dict(sorted(connection.config.items())),
+            "auth_profile_id": connection.auth_profile_id,
+            "auth": auth,
+            "notes": connection.notes,
+            "missing_config": list(connection.missing_config),
+            "missing_for_query": list(connection.missing_for_query),
+            "ready_to_test": connection.ready_to_test and auth["state"] == "ok",
+            "ready_to_query": connection.ready_to_query and auth["state"] == "ok",
+            # Surfaced on the connection because it is what the delete refusal
+            # is about, and a person should be able to see the obstacle before
+            # they meet it.
+            "dataset_ids": [d.id for d in datasets],
+            "dataset_count": len(datasets),
+            "created_at": connection.created_at.isoformat(),
+            "updated_at": connection.updated_at.isoformat(),
+        }
+
+    def connections(self) -> dict[str, Any]:
+        """Every connection in the workspace."""
+        loaded = connections_mod.load_connections(self.root)
+        return {
+            "connections": [self._connection(c) for c in loaded.connections],
+            "errors": list(loaded.errors),
+            "types": sorted(CONNECTION_TYPES),
+            "snowflake_keys": sorted(SNOWFLAKE_KEYS),
+            "snowflake_required": list(SNOWFLAKE_REQUIRED),
+            "snowflake_query_required": list(SNOWFLAKE_QUERY_REQUIRED),
+            # Which profile types each connection type can present, so the
+            # picker offers only credentials that could work.
+            "usable_profile_types": {
+                SNOWFLAKE: sorted(connection_snowflake.USABLE_PROFILE_TYPES),
+            },
+        }
+
+    def connection_detail(self, connection_id: str) -> dict[str, Any]:
+        return self._connection(self._connection_model(connection_id))
+
+    def _connection_model(self, connection_id: str) -> Connection:
+        try:
+            return connections_mod.load_connection(self.root, connection_id)
+        except ConnectionError_ as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+    def create_connection(self, config: dict[str, Any]) -> dict[str, Any]:
+        try:
+            created = connections_mod.create_connection(
+                self.root, self._to_connection("pending", config)
+            )
+        except (ConnectionError_, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._connection(created)
+
+    def update_connection(
+        self, connection_id: str, config: dict[str, Any]
+    ) -> dict[str, Any]:
+        existing = self._connection_model(connection_id)
+        try:
+            updated = connections_mod.update_connection(
+                self.root,
+                self._to_connection(existing.id, config, created_at=existing.created_at),
+            )
+        except (ConnectionError_, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._connection(updated)
+
+    def delete_connection(self, connection_id: str) -> dict[str, Any]:
+        """Remove a connection, unless datasets are built on it.
+
+        **Refused rather than cascaded, and this is a deliberate departure from
+        how a destination behaves.** Deleting a destination leaves references
+        dangling and reports them as missing, on the principle that intent
+        outlives the configuration it pointed at. That is right there and wrong
+        here, for two reasons.
+
+        A dataset's SQL is authored work. A connection is configuration that can
+        be typed again. Cascading destroys the expensive thing to tidy the cheap
+        one, from a screen where somebody was only cleaning up a list.
+
+        And a dangling dataset is not inert the way a dangling plan reference is.
+        It cannot preview, cannot resolve its columns, and still appears in the
+        list a pipeline picks its source from — a broken source entering a
+        pipeline quietly is worse than a refusal somebody has to read.
+
+        The refusal names what is in the way, so the next action is obvious.
+        """
+        connection = self._connection_model(connection_id)
+        blocking = datasets_mod.datasets_on_connection(self.root, connection.id)
+        if blocking:
+            names = ", ".join(sorted(d.name for d in blocking))
+            raise WorkbenchError(
+                f"{connection.name!r} still has {len(blocking)} dataset(s) on it: "
+                f"{names}. Point them at another connection or delete them first — "
+                f"a saved query is work somebody wrote, and removing a connection "
+                f"is not allowed to take it with them."
+            )
+        try:
+            connections_mod.delete_connection(self.root, connection.id)
+        except ConnectionError_ as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self.connections()
+
+    @staticmethod
+    def _to_connection(
+        connection_id: str, config: dict[str, Any], created_at: Any = None
+    ) -> Connection:
+        name = str(config.get("name") or "").strip()
+        if not name:
+            raise WorkbenchError("a connection needs a name")
+        raw = config.get("config") or {}
+        if not isinstance(raw, dict):
+            raise WorkbenchError("connection config must be a mapping")
+        fields: dict[str, Any] = {
+            "id": connection_id,
+            "name": name,
+            "description": config.get("description") or None,
+            "type": str(config.get("type") or SNOWFLAKE),
+            "config": {k: str(v).strip() for k, v in raw.items() if str(v).strip()},
+            "auth_profile_id": config.get("auth_profile_id") or None,
+            "notes": config.get("notes") or None,
+        }
+        if created_at is not None:
+            fields["created_at"] = created_at
+        return Connection(**fields)
+
+    def _profile_for(self, auth_profile_id: str | None) -> AuthProfile | None:
+        if not auth_profile_id:
+            return None
+        try:
+            return profiles_mod.load_profile(self.root, auth_profile_id)
+        except ProfileError:
+            return None
+
+    def test_connection(self, connection_id: str) -> dict[str, Any]:
+        """Contact a saved connection, once, on an explicit request."""
+        connection = self._connection_model(connection_id)
+        return connection_snowflake.test_connection(
+            connection, self._profile_for(connection.auth_profile_id)
+        ).to_json()
+
+    def test_connection_draft(self, config: dict[str, Any]) -> dict[str, Any]:
+        """Contact a connection that has not been saved yet.
+
+        The flow is fill in → **test** → save, so the test has to work on
+        something that does not exist yet. The draft body carries configuration
+        and a profile *id*; there is no field a credential could occupy here any
+        more than there is on the stored model, so nothing changes about where
+        the password comes from.
+        """
+        try:
+            connection = self._to_connection("draft", config)
+        except (ValueError, WorkbenchError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return connection_snowflake.test_connection(
+            connection, self._profile_for(connection.auth_profile_id)
+        ).to_json()
+
+    # -- datasets -----------------------------------------------------------
+
+    def _dataset(self, dataset: Dataset) -> dict[str, Any]:
+        """One dataset, with its connection reference resolved to a state.
+
+        The connection is not copied in. A reference that stopped resolving is a
+        state to render — the dataset keeps its query and says what it is
+        missing, rather than being repaired or hidden.
+        """
+        connection_state: dict[str, Any] = {
+            "state": "missing",
+            "detail": (
+                f"connection {dataset.connection_id!r} is no longer in the workspace"
+            ),
+            "name": None,
+            "ready_to_query": False,
+        }
+        try:
+            connection = connections_mod.load_connection(self.root, dataset.connection_id)
+        except ConnectionError_:
+            connection = None
+
+        if connection is not None:
+            auth = self._connection_auth(connection)
+            ready = connection.ready_to_query and auth["state"] == "ok"
+            connection_state = {
+                "state": "ok" if ready else "not_ready",
+                "detail": (
+                    connection.name
+                    if ready
+                    else (
+                        f"{connection.name} cannot run a query yet: "
+                        + (
+                            ", ".join(connection.missing_for_query)
+                            if connection.missing_for_query
+                            else auth["detail"]
+                        )
+                    )
+                ),
+                "name": connection.name,
+                "type": connection.type,
+                "ready_to_query": ready,
+            }
+
+        return {
+            "id": dataset.id,
+            "name": dataset.name,
+            "description": dataset.description,
+            "connection_id": dataset.connection_id,
+            "connection": connection_state,
+            "sql": dataset.sql,
+            "notes": dataset.notes,
+            "can_preview": connection_state["ready_to_query"],
+            "created_at": dataset.created_at.isoformat(),
+            "updated_at": dataset.updated_at.isoformat(),
+        }
+
+    def datasets(self, connection_id: str | None = None) -> dict[str, Any]:
+        loaded = datasets_mod.load_datasets(self.root)
+        found = [
+            d for d in loaded.datasets
+            if connection_id is None or d.connection_id == connection_id
+        ]
+        return {
+            "datasets": [self._dataset(d) for d in found],
+            "errors": list(loaded.errors),
+            "preview_limit": PREVIEW_LIMIT,
+        }
+
+    def dataset_detail(self, dataset_id: str) -> dict[str, Any]:
+        return self._dataset(self._dataset_model(dataset_id))
+
+    def _dataset_model(self, dataset_id: str) -> Dataset:
+        try:
+            return datasets_mod.load_dataset(self.root, dataset_id)
+        except DatasetError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+    def create_dataset(self, config: dict[str, Any]) -> dict[str, Any]:
+        try:
+            created = datasets_mod.create_dataset(
+                self.root, self._to_dataset("pending", config)
+            )
+        except (DatasetError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._dataset(created)
+
+    def update_dataset(self, dataset_id: str, config: dict[str, Any]) -> dict[str, Any]:
+        existing = self._dataset_model(dataset_id)
+        try:
+            updated = datasets_mod.update_dataset(
+                self.root,
+                self._to_dataset(existing.id, config, created_at=existing.created_at),
+            )
+        except (DatasetError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._dataset(updated)
+
+    def delete_dataset(self, dataset_id: str) -> dict[str, Any]:
+        try:
+            datasets_mod.delete_dataset(self.root, dataset_id)
+        except DatasetError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self.datasets()
+
+    def _to_dataset(
+        self, dataset_id: str, config: dict[str, Any], created_at: Any = None
+    ) -> Dataset:
+        name = str(config.get("name") or "").strip()
+        if not name:
+            raise WorkbenchError("a dataset needs a name")
+        connection_id = str(config.get("connection_id") or "").strip()
+        if not connection_id:
+            raise WorkbenchError("a dataset needs a connection to run on")
+        # Checked at write time rather than rendered as a gap later: unlike a
+        # connection that was deleted afterwards, a reference that never
+        # resolved is a mistake being made now, and it is cheaper to refuse it
+        # than to store it and explain it on every screen from here on.
+        self._connection_model(connection_id)
+
+        fields: dict[str, Any] = {
+            "id": dataset_id,
+            "name": name,
+            "description": config.get("description") or None,
+            "connection_id": connection_id,
+            "sql": config.get("sql") or "",
+            "notes": config.get("notes") or None,
+        }
+        if created_at is not None:
+            fields["created_at"] = created_at
+        return Dataset(**fields)
+
+    def preview_dataset(self, dataset_id: str) -> dict[str, Any]:
+        """Run a saved dataset's query and return at most 100 rows."""
+        dataset = self._dataset_model(dataset_id)
+        connection = self._connection_model(dataset.connection_id)
+        return run_preview(
+            connection,
+            self._profile_for(connection.auth_profile_id),
+            dataset.sql,
+            tag=dataset.id,
+        ).to_json()
+
+    def preview_draft(self, connection_id: str, sql: str) -> dict[str, Any]:
+        """Run SQL that has not been saved as a dataset yet.
+
+        Step three of write → **preview** → save, so it cannot require a saved
+        dataset. The SQL is normalised through the same validator the model
+        uses, which is what keeps a draft preview and a saved one subject to one
+        rule rather than two.
+        """
+        connection = self._connection_model(str(connection_id or "").strip())
+        try:
+            statement = normalised_sql(sql)
+        except ValueError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return run_preview(
+            connection,
+            self._profile_for(connection.auth_profile_id),
+            statement,
+        ).to_json()
 
     # -- ingestion plans ----------------------------------------------------
 

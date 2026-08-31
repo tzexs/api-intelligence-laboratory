@@ -27,12 +27,15 @@ from lab.access import registry as access_mod
 from lab.bench import evidence as evidence_mod
 from lab.bench.registry import BenchError, load_bench_api
 from lab.bench.shape import api_shape, pagination_of, protocol_of, response_formats
+from lab.connections import registry as connections_mod
+from lab.datasets import registry as datasets_mod
 from lab.db.engine import session_scope
 from lab.db.models import (
     Api,
     ApiHost,
     ApiShape,
     AppUser,
+    Connection,
     Destination,
     Endpoint,
     EndpointParameter,
@@ -46,6 +49,7 @@ from lab.db.models import (
     Run,
     SavedRequest,
     SecretRef,
+    SourceDataset,
     Workspace,
 )
 from lab.destinations import registry as destinations_mod
@@ -135,16 +139,19 @@ def sync_workspace(
         apis = _sync_apis(session, root, workspace, secrets, report)
         profiles = _sync_profiles(session, root, workspace, secrets, apis, report)
         destinations = _sync_destinations(session, root, workspace, profiles, report)
+        connections = _sync_connections(session, root, workspace, profiles, report)
         projects = _sync_projects(session, root, workspace, apis, destinations, report)
         _sync_runs(session, root, workspace, apis, report)
-        _prune(session, workspace, apis, profiles, destinations, projects, report)
+        _prune(session, workspace, apis, profiles, destinations, connections,
+               projects, report)
 
     return report
 
 
 def _prune(
     session: Any, workspace: Any, apis: dict[str, Any], profiles: dict[str, Any],
-    destinations: dict[str, Any], projects: dict[str, Any], report: SyncReport,
+    destinations: dict[str, Any], connections: dict[str, Any],
+    projects: dict[str, Any], report: SyncReport,
 ) -> None:
     """Forget what the filesystem no longer has.
 
@@ -159,17 +166,22 @@ def _prune(
     """
     from sqlalchemy import delete, select
 
-    from lab.db.models import Api, Destination, Profile, Project
+    from lab.db.models import Api, Connection, Destination, Profile, Project
 
     for model, seen, label in (
         (Api, set(apis), "apis"),
         (Profile, set(profiles), "profiles"),
         (Destination, set(destinations), "destinations"),
+        # Datasets are not pruned separately: they hang off a connection with
+        # `ondelete="CASCADE"`, so a connection leaving takes its datasets with
+        # it — which is the same rule the service enforces on the files.
+        (Connection, set(connections), "connections"),
         (Project, set(projects), "projects"),
     ):
         key_column = {
             Api: Api.api_key, Profile: Profile.profile_key,
-            Destination: Destination.destination_key, Project: Project.project_key,
+            Destination: Destination.destination_key,
+            Connection: Connection.connection_key, Project: Project.project_key,
         }[model]
         stored = set(session.execute(
             select(key_column).filter_by(workspace_id=workspace.id)
@@ -415,6 +427,58 @@ def _sync_destinations(
             },
         )
         report.record("destinations")
+    return rows
+
+
+def _sync_connections(
+    session: Any, root: Path, workspace: Any, profiles: dict[str, Any],
+    report: SyncReport,
+) -> dict[str, Any]:
+    """Source connections, and the datasets on each.
+
+    Datasets are synced here rather than in a pass of their own because they are
+    reached through their connection: the natural key is (connection, slug), so
+    there is no point at which a dataset row exists without one.
+    """
+    loaded = connections_mod.load_connections(root)
+    report.errors.extend(f"connections: {e}" for e in loaded.errors)
+    rows: dict[str, Any] = {}
+    for connection in loaded.connections:
+        profile = profiles.get(connection.auth_profile_id or "")
+        row = _upsert(
+            session, Connection,
+            {"workspace_id": workspace.id, "connection_key": connection.id},
+            {
+                "name": connection.name,
+                "type": connection.type,
+                # Connection metadata. The credential is reached through the
+                # profile, by reference, exactly as in the file.
+                "config": dict(connection.config),
+                "auth_profile_id": getattr(profile, "id", None),
+                "created_at": connection.created_at,
+            },
+        )
+        rows[connection.id] = row
+        report.record("connections")
+
+        for dataset in datasets_mod.datasets_on_connection(root, connection.id):
+            _upsert(
+                session, SourceDataset,
+                {"connection_id": row.id, "dataset_key": dataset.id},
+                {
+                    "name": dataset.name,
+                    "sql": dataset.sql,
+                    "description": dataset.description,
+                    "created_at": dataset.created_at,
+                },
+            )
+            report.record("datasets")
+
+    # A dataset whose connection is gone cannot be reached by the loop above, so
+    # the errors from the dataset directory are reported here rather than lost.
+    report.errors.extend(
+        f"datasets: {e}" for e in datasets_mod.load_datasets(root).errors
+    )
     return rows
 
 
