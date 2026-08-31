@@ -6221,48 +6221,58 @@ async function loadHistory() {
     document.body.classList.remove('portal-open');
 
     const parts = (location.hash || '').replace(/^#\/?/, '').split('/').filter(Boolean);
+    // The area is named, with an empty-string default, rather than read out of
+    // `parts` at each test. `#/` and a bare URL both filter down to nothing --
+    // and that is the front door, the most common way anybody opens Forge API.
+    // Reading `parts[0]` directly made the one route that calls a string method
+    // on it throw before a single screen rendered, which leaves the pane on
+    // "Reading the workspace…" with a toast, permanently. A default keeps every
+    // test below a comparison against a string that exists.
+    const area = parts[0] || '';
 
-    if (parts[0] === 'access') {
+    if (area === 'access') {
       await showAccess();
       return;
     }
 
-    if (parts[0].startsWith('account')) {
+    // `startsWith`, because an area reached with a hash query -- `#/account?...`
+    // -- carries it in the same segment.
+    if (area.startsWith('account')) {
       await showAccount();
       return;
     }
 
-    if (parts[0] === 'home') {
+    if (area === 'home') {
       await showHome();
       return;
     }
 
-    if (parts[0] === 'projects') {
+    if (area === 'projects') {
       await loadProjects();
       return;
     }
 
-    if (parts[0] === 'apis') {
+    if (area === 'apis') {
       await showApis();
       return;
     }
 
-    if (parts[0] === 'secrets') {
+    if (area === 'secrets') {
       await showSecrets();
       return;
     }
 
-    if (parts[0] === 'profiles') {
+    if (area === 'profiles') {
       await showWorkspaceProfiles();
       return;
     }
 
-    if (parts[0] === 'destinations') {
+    if (area === 'destinations') {
       await showWorkspaceDestinations();
       return;
     }
 
-    if (parts[0] === 'p' && parts[1]) {
+    if (area === 'p' && parts[1]) {
       await loadProjects();
       await openProject(parts[1]);
       if (parts[2] === 'a' && parts[3]) {
@@ -6274,12 +6284,12 @@ async function loadHistory() {
       return;
     }
 
-    if (parts[0]) {
+    if (area) {
       // A pre-project link. Browse the corpus directly, as before.
       S.view = 'library';
       await loadApis();
       navHead();
-      await selectApi(parts[0]);
+      await selectApi(area);
       if (parts[1]) await openEndpoint(parts[1]);
       return;
     }
