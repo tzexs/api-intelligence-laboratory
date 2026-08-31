@@ -3831,6 +3831,11 @@ async function showConnectionForm(existing = null) {
     allProfiles = (await api('/api/profiles')).profiles;
     usableTypes = (await api('/api/connections')).usable_profile_types || {};
   } catch (e) {
+    // A session that expired has already had the portal rendered for it inside
+    // `api`. Carrying on would paint this form straight over it, and what
+    // somebody would then see is a profile picker that is empty for no visible
+    // reason — the sign-out being the one fact the screen failed to mention.
+    if (e.unauthorized) return;
     toast(e.message);
   }
 
@@ -4072,6 +4077,8 @@ async function showDatasetForm(existing = null) {
   try {
     connections = (await api('/api/connections')).connections;
   } catch (e) {
+    // Same reason as the connection form: do not draw over the portal.
+    if (e.unauthorized) return;
     toast(e.message);
   }
 
