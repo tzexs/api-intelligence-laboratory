@@ -3,11 +3,17 @@
   "configurations": [
     {
       "name": "workbench",
-      "runtimeExecutable": ".venv/bin/bench",
+      // Port 8765 is not incidental. The Google and Microsoft OAuth redirect
+      // URIs are registered against http://localhost:8765/api/auth/*/callback,
+      // so a reassigned port turns every sign-in into redirect_uri_mismatch.
+      "autoPort": false,
+      // Wrapped in a shell so `.env.local` is sourced first. The process reads
+      // its environment once, at start, and the provider client ids live there
+      // — without this the portal renders both buttons as "not configured".
+      "runtimeExecutable": "bash",
       "runtimeArgs": [
-        "serve",
-        "--port",
-        "8765"
+        "-c",
+        "set -a; [ -f .env.local ] && . ./.env.local; set +a; exec .venv/bin/bench serve --port 8765"
       ],
       "port": 8765
     }
