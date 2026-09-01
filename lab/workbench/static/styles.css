@@ -1262,3 +1262,28 @@ table.rows th { padding: 0 10px 7px; }
 /* What the form still needs, said continuously. Sits with the actions, because
    it is the answer to "why is that button disabled". */
 .form-gate { margin: var(--s5) 0 0; }
+
+/* ── narrower viewports ──────────────────────────────────────────
+   Decided rather than left to wrap. What goes first is what a person
+   can reconstruct: the count is derivable from the rows in front of
+   them, so it leaves before the filter or the search do.
+
+   Nothing here shrinks the desktop layout uniformly — the table keeps
+   its density, and the columns that carry identity keep their room. */
+@media (max-width: 1180px) {
+  input.search-input { flex: 1 1 180px; width: auto; max-width: 320px; }
+}
+@media (max-width: 940px) {
+  /* Derivable from the rows below it. */
+  .toolbar-count { display: none; }
+  /* Two lines of identity are the row; a secondary column is not. */
+  table.rows th:nth-last-child(2), table.rows td:nth-last-child(2) { display: none; }
+  .page-head { flex-direction: column; gap: var(--s3); }
+  .page-actions { width: 100%; }
+}
+@media (max-width: 720px) {
+  .pane-apis { width: 168px; }
+  .detail-grid, .grid { grid-template-columns: 1fr; gap: var(--s1) 0; }
+  .grid > label { padding-top: var(--s3); }
+  .inventory { gap: var(--s4); }
+}
