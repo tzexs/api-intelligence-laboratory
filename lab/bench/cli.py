@@ -674,14 +674,30 @@ def db_init(
     url: str = typer.Option(None, "--url", help="Overrides LAB_DATABASE_URL."),
 ) -> None:
     """Create the tables, and on PostgreSQL the policies that isolate them."""
-    from lab.db.engine import create_all, database_url, supports_row_level_security
+    from lab.db.engine import (
+        bypasses_row_level_security,
+        create_all,
+        database_url,
+        supports_row_level_security,
+    )
 
     base = _root(root)
     engine = _database(base, url)
     create_all(engine)
     typer.secho(f"schema created at {url or database_url(base)}", bold=True)
     if supports_row_level_security(engine):
-        typer.echo("  row-level security enabled on the workspace-scoped tables")
+        typer.echo("  row-level security enabled and forced on the workspace-scoped tables")
+        if bypasses_row_level_security(engine):
+            # The policies exist and this connection ignores all of them. Said
+            # as loudly as the SQLite case below, because it is the same class
+            # of mistake and much harder to notice: everything works, and one
+            # customer can read another's rows.
+            typer.secho(
+                "  ! this role is a SUPERUSER or has BYPASSRLS, so those policies do "
+                "not apply to it. Connect the application as a role with neither — "
+                "FORCE cannot close this one.",
+                fg=typer.colors.RED,
+            )
     else:
         # Said plainly rather than left to be assumed. A SQLite file on a laptop
         # is not enforcing tenancy, and believing it does is worse than knowing
@@ -753,36 +769,68 @@ def db_stats(
     root: str = RootOpt,
     url: str = typer.Option(None, "--url"),
 ) -> None:
-    """What the mirror holds, and the two questions it exists to answer."""
+    """What the mirror holds, and the two questions it exists to answer.
+
+    The one operator question that legitimately spans tenants, which is why it
+    is the one command that has to walk the workspaces rather than ask once.
+    """
+    from collections import Counter
+
     from sqlalchemy import func, select
 
     from lab.db.engine import session_scope
-    from lab.db.models import Api, Endpoint, InputEvent, Run
+    from lab.db.models import Api, Endpoint, InputEvent, Run, Workspace
 
     engine = _database(_root(root), url)
+
+    # `endpoint` carries no `workspace_id` and therefore no policy: it is visible
+    # to an unscoped session and counting it once is right. `api`, `run` and
+    # `input_event` are policy tables — an unscoped session sees none of them —
+    # so those are summed across workspaces, with the `WHERE` written out rather
+    # than left to the policy, so the numbers are the same on SQLite.
     with session_scope(engine) as session:
-        def counted(column, model):
+        def by(column):
             return session.execute(
                 select(column, func.count()).group_by(column)
                 .order_by(func.count().desc())
             ).all()
 
-        typer.secho("protocols across every endpoint", bold=True)
-        for protocol, count in counted(Endpoint.protocol, Endpoint):
-            typer.echo(f"  {protocol:<18} {count}")
+        protocols, pagination = by(Endpoint.protocol), by(Endpoint.pagination_style)
+        workspaces = list(session.execute(select(Workspace.id)).scalars())
 
-        typer.secho("\nauthentication across every API", bold=True)
-        for mode, count in counted(Api.auth_mode, Api):
-            typer.echo(f"  {mode:<18} {count}")
+    auth: Counter = Counter()
+    runs = events = 0
+    for workspace_id in workspaces:
+        with session_scope(engine, workspace_id) as session:
+            rows = session.execute(
+                select(Api.auth_mode, func.count())
+                .where(Api.workspace_id == workspace_id).group_by(Api.auth_mode)
+            ).all()
+            for mode, count in rows:
+                auth[mode] += count
+            runs += session.execute(
+                select(func.count()).select_from(Run)
+                .where(Run.workspace_id == workspace_id)
+            ).scalar_one()
+            events += session.execute(
+                select(func.count()).select_from(InputEvent)
+                .where(InputEvent.workspace_id == workspace_id)
+            ).scalar_one()
 
-        typer.secho("\npagination, where a definition declares one", bold=True)
-        for style, count in counted(Endpoint.pagination_style, Endpoint):
-            label = style or "unknown — nobody has established it"
-            typer.echo(f"  {label:<40} {count}")
+    typer.secho("protocols across every endpoint", bold=True)
+    for protocol, count in protocols:
+        typer.echo(f"  {protocol:<18} {count}")
 
-        runs = session.execute(select(func.count()).select_from(Run)).scalar_one()
-        events = session.execute(select(func.count()).select_from(InputEvent)).scalar_one()
-        typer.echo(f"\n{runs} run(s) · {events} input event(s) recorded")
+    typer.secho("\nauthentication across every API", bold=True)
+    for mode, count in auth.most_common():
+        typer.echo(f"  {mode:<18} {count}")
+
+    typer.secho("\npagination, where a definition declares one", bold=True)
+    for style, count in pagination:
+        label = style or "unknown — nobody has established it"
+        typer.echo(f"  {label:<40} {count}")
+
+    typer.echo(f"\n{runs} run(s) · {events} input event(s) recorded")
 
 
 def main() -> None:  # pragma: no cover - console entry point

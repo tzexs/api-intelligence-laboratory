@@ -33,6 +33,27 @@ snowflake = [
 ]
 db = [
     "sqlalchemy>=2.0",
+    # Migrations. `create_all` adds missing tables and silently ignores changed
+    # columns, which is fine for a schema nobody has deployed and a data-loss
+    # bug the moment one exists. See Proposal 0007, R4.
+    "alembic>=1.14",
+]
+# The PostgreSQL driver, separate from `db` because most installs point
+# LAB_DATABASE_URL at nothing and use the SQLite file beside the workspace.
+# Needed for `tests/test_tenancy.py`, which is the only place row-level security
+# can actually be exercised — see compose.yaml.
+postgres = [
+    "psycopg[binary]>=3.2",
+]
+# Cache, the revocation denylist, and the run queue. Optional because every one
+# of those has a correct single-process fallback — see lab/platform/.
+redis = [
+    "redis>=5.0",
+]
+# Object storage for uploaded documents. `boto3` is already an optional
+# dependency for AWS Secrets Manager; this names the second reason to want it.
+s3 = [
+    "boto3>=1.35",
 ]
 
 [project.scripts]

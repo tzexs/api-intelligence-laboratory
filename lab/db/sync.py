@@ -114,23 +114,39 @@ def sync_workspace(
     opinion about whose it is: a directory is not a tenant. Until the product
     has real organisations, both default to something obviously local rather
     than to something that looks like a customer.
+
+    Runs in **two** transactions, for the reason spelled out inline: the
+    workspace has to exist before anything can be written into it under an
+    enforced isolation policy.
     """
     root = Path(root).resolve()
     report = SyncReport(workspace=name or root.name)
 
-    with session_scope(engine) as session:
+    # Two transactions, and the split is required rather than tidy. Once
+    # row-level security is enforced, a policy with no `WITH CHECK` of its own
+    # uses its `USING` clause for writes, so a session may only insert rows into
+    # the workspace it is scoped to — and this function has to *create* that
+    # workspace before it can scope to it. `organisation` and `workspace` carry
+    # no policy (neither is in WORKSPACE_SCOPED), so the first transaction is
+    # allowed to be unscoped; everything after it is not.
+    with session_scope(engine) as bootstrap:
         org = _upsert(
-            session, Organisation, {"slug": organisation},
+            bootstrap, Organisation, {"slug": organisation},
             {"name": organisation.replace("-", " ").title()},
         )
         workspace = _upsert(
-            session, Workspace, {"slug": f"{organisation}-{root.name}"},
+            bootstrap, Workspace, {"slug": f"{organisation}-{root.name}"},
             {
                 "organisation_id": org.id,
                 "name": name or root.name,
                 "root_path": str(root),
             },
         )
+        organisation_id, workspace_id = org.id, workspace.id
+
+    with session_scope(engine, workspace_id) as session:
+        org = session.get(Organisation, organisation_id)
+        workspace = session.get(Workspace, workspace_id)
 
         _sync_users(session, root, org, report)
         secrets = _sync_secrets(session, root, workspace, report)

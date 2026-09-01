@@ -22,12 +22,27 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from lab.runtime.secrets import SecretConfigurationError, SecretRef
 from lab.runtime.secrets.registry import known_providers
 
-#: Works in their own library, and may submit an API to the Store.
-USER = "user"
-#: May also credential a submitted API into the Store, where anybody can take it.
+#: Reads the workspace. Runs nothing.
+VIEWER = "viewer"
+#: Edits configuration, and may plan a request — which sends nothing.
+MEMBER = "member"
+#: Also executes against real APIs and writes to destinations. This is what the
+#: old ``user`` role could already do, which is why that is what it becomes:
+#: demoting everybody would be a permission change disguised as a rename.
+OPERATOR = "operator"
+#: Also declares secret references, connects destinations, and manages members.
 ADMIN = "admin"
+#: Organisation level. The only role that may credential an API into the Store,
+#: where anybody can take it.
+OWNER = "owner"
 
-ROLES: frozenset[str] = frozenset({USER, ADMIN})
+#: Closed and ordered by capability. Kept in step with
+#: :data:`lab.db.models.WORKSPACE_ROLES` by ``tests/test_permissions.py``.
+ROLES: frozenset[str] = frozenset({VIEWER, MEMBER, OPERATOR, ADMIN, OWNER})
+
+#: The role a plain account gets, and what ``user`` meant before this vocabulary
+#: existed. Referenced by name so the rename has one home.
+USER = OPERATOR
 
 MAX_ID_LENGTH = 64
 

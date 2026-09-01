@@ -23,6 +23,12 @@ before it is written:
 can break a create flow is worse than no telemetry. And with no database
 configured, every function here is a no-op — the instrument works identically
 with the mirror switched off.
+
+**Every event belongs to a workspace, including the ones nobody can attribute.**
+An event recorded before ``bench db sync`` has run has no workspace to name, and
+it is still a true event. It goes to the unattributed workspace rather than to
+NULL, because NULL is the one value the isolation column cannot hold — see
+:data:`lab.db.engine.UNATTRIBUTED_SLUG`.
 """
 
 from __future__ import annotations
@@ -128,8 +134,14 @@ def record_event(
     try:
         from sqlalchemy import select
 
-        from lab.db.engine import session_scope
+        from lab.db.engine import session_scope, unattributed_workspace_id
         from lab.db.models import AppUser, InputEvent, InputField
+
+        # An event with no workspace still has to land in one: `workspace_id` is
+        # what row-level security filters on, and an enforced policy refuses a
+        # NULL rather than storing an invisible row. See `UNATTRIBUTED_SLUG`.
+        if workspace_id is None:
+            workspace_id = unattributed_workspace_id(engine)
 
         with session_scope(engine, workspace_id) as session:
             # The caller passes whatever identifies the person in *their* store:
