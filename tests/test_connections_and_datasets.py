@@ -681,3 +681,25 @@ def test_a_connection_names_its_own_credential_whichever_way_it_points(
 
     # And no profile was created or consulted to get there.
     assert client.get("/api/profiles").json()["profiles"] == []
+
+
+def test_the_home_screen_reads_a_workspace_of_connections(client: TestClient):
+    """The screen that surveys everything, over the merged model.
+
+    Regression: this went on asking a connection for `auth_profile_id` after the
+    field was removed, so `/api/home` — the landing screen — returned 500 while
+    every other test passed. Nothing had exercised home with a connection in the
+    workspace.
+    """
+    make_connection(client, name="Ready One")
+    make_connection(client, name="No Credential", secret_ref=None)
+    make_connection(client, name="Half Configured",
+                    config={"account": "a"}, secret_ref="env:SNOWFLAKE_PASSWORD")
+
+    home = client.get("/api/home")
+    assert home.status_code == 200
+
+    titles = [item["title"] for item in home.json()["attention"]]
+    assert "Half Configured is not configured" in titles
+    assert "No Credential has no credential" in titles
+    assert not any(t.startswith("Ready One") for t in titles)

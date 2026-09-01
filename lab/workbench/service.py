@@ -3039,17 +3039,20 @@ class Workbench:
                      "will register, so it would be written into evidence verbatim",
                      "secrets", ref=row["ref"])
 
-        # -- destinations, profiles, projects --------------------------------
-        for destination in destinations:
-            if missing := destination.missing_config:
-                flag("warn", f"{destination.name} is not configured",
+        # -- connections, profiles, projects ---------------------------------
+        # Both directions, not only the writing half: a source that cannot run a
+        # query blocks every dataset on it, which is exactly the kind of thing
+        # this screen exists to surface before somebody discovers it mid-run.
+        for connection in loaded_connections.connections:
+            if missing := connection.missing_config:
+                flag("warn", f"{connection.name} is not configured",
                      f"still needed before a connection can be attempted: "
-                     f"{', '.join(missing)}", "destinations", destination_id=destination.id)
-            elif destination.auth_profile_id is None:
-                flag("warn", f"{destination.name} has no credential",
-                     "no authentication profile is selected, so there is nothing to "
-                     "present when connecting", "destinations",
-                     destination_id=destination.id)
+                     f"{', '.join(missing)}", "connections",
+                     connection_id=connection.id)
+            elif not connection.secret_ref:
+                flag("warn", f"{connection.name} has no credential",
+                     "names no password reference, so there is nothing to present "
+                     "when connecting", "connections", connection_id=connection.id)
 
         for project in projects:
             if project.get("error"):

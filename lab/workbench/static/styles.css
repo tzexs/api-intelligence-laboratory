@@ -35,12 +35,56 @@
   --accent: #e2e5ec;
   --accent-line: #4a505f;
 
-  --ok: #5ecb8f;
-  --warn: #e8b84b;
-  --bad: #f4756b;
-  --blocked: #c98bea;
+  --ok: #4ec98a;
+  --warn: #e5b449;
+  --bad: #f2726a;
+  --blocked: #c489ea;
+  --info: #6ba6f5;
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  /* One visible focus colour, used for nothing else. A ring that also appears
+     as decoration stops meaning "you are here". */
+  --focus: #5b8cff;
+
+  /* ── type ──────────────────────────────────────────────────────
+     Two families, and the split is the hierarchy.
+
+     MONO is for data: identifiers, values, configuration, SQL, anything the
+     provider or the person typed. It is the product's subject and it stays
+     monospaced, because alignment across rows is how you scan a warehouse
+     config for the one key that is wrong.
+
+     SANS is for chrome: navigation, headings, labels, buttons, explanation.
+     Everything that talks *about* the data rather than being it.
+
+     Before this, both were mono at 12px, so a page title and a schema name
+     carried identical weight and colour was left to do all the hierarchy work
+     by itself. Splitting the families does that work for free, on every screen,
+     without adding a single visual element. */
+  --t-page: 19px;      /* the one thing a page is about */
+  --t-title: 14px;     /* a resource's name in a detail view */
+  --t-section: 12px;   /* a group of related fields */
+  --t-body: 13px;      /* prose and controls */
+  --t-data: 12px;      /* values */
+  --t-label: 11px;     /* field labels, table headers */
+  --t-micro: 10.5px;   /* annotations under a value */
+
+  /* ── space ─────────────────────────────────────────────────────
+     A 4px base. Whitespace groups things; borders are a last resort. */
+  --s1: 4px;  --s2: 8px;  --s3: 12px; --s4: 16px;
+  --s5: 24px; --s6: 32px; --s7: 48px;
+
+  --r-sm: 4px; --r-md: 6px; --r-lg: 9px;
+}
+
+/* Fast, subtle, and only where it aids comprehension. Honoured below by every
+   transition; a person who asked the OS for less motion gets none. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important; animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important; scroll-behavior: auto !important;
+  }
 }
 
 * { box-sizing: border-box; }
@@ -57,17 +101,22 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-h1 { font-size: 16px; margin: 0 0 12px; font-weight: 600; letter-spacing: -.01em; }
-h2 { font-size: 10px; text-transform: uppercase; letter-spacing: .11em;
-     color: var(--fg-faint); margin: 0; padding: 12px 14px 8px; font-weight: 600; }
-/* A section heading in the workspace. The hairline is what makes a run of
-   sections scannable — without it every heading is the same grey word and the
-   screen has no structure to skim. */
-h3 { font-size: 10px; text-transform: uppercase; letter-spacing: .11em;
-     color: var(--fg-faint); margin: 26px 0 10px; font-weight: 600;
-     padding-bottom: 6px; border-bottom: 1px solid var(--line-soft); }
-h4 { font-size: 11px; margin: 14px 0 6px; font-weight: 600; color: var(--fg-dim);
-     letter-spacing: .02em; }
+/* Headings are chrome, so they are sans and they are sentence case. Uppercase
+   micro-type reads as a label; a page needs something that reads as a title. */
+h1, h2, h3, h4 { font-family: var(--sans); }
+h1 { font-size: var(--t-page); margin: 0 0 var(--s3); font-weight: 600;
+     letter-spacing: -.02em; color: var(--fg); }
+h2 { font-size: var(--t-label); letter-spacing: .08em; text-transform: uppercase;
+     color: var(--fg-faint); margin: 0; padding: var(--s3) var(--s3) var(--s2);
+     font-weight: 600; }
+/* A section heading in the workspace. Sentence case at a readable size, with a
+   hairline that makes a run of sections skimmable — without it every heading is
+   the same grey word and the screen has no structure. */
+h3 { font-size: var(--t-section); text-transform: none; letter-spacing: 0;
+     color: var(--fg-dim); margin: var(--s6) 0 var(--s3); font-weight: 600;
+     padding-bottom: var(--s2); border-bottom: 1px solid var(--line-soft); }
+h4 { font-size: var(--t-body); margin: var(--s4) 0 var(--s2); font-weight: 600;
+     color: var(--fg-dim); letter-spacing: 0; }
 code, .mono { font-family: var(--mono); font-size: 12px; }
 a { color: var(--fg); text-underline-offset: 2px; }
 a:hover { text-decoration-color: var(--fg-faint); }
@@ -913,3 +962,238 @@ tr.sel td { background: var(--bg-sel); }
 .ws-title-link:hover { text-decoration: underline; text-underline-offset: 3px;
                        text-decoration-color: var(--fg-faint); }
 .ws-title-link:focus-visible { outline: 1px solid var(--fg); outline-offset: 2px; }
+
+/* ═══════════════════════════════════════════════════════════════
+   DESIGN SYSTEM
+   ───────────────────────────────────────────────────────────────
+   Everything below is shared. A rule here changes every screen, and
+   that is the point: the product had 27 screens each solving
+   hierarchy locally, with colour doing the work that type should.
+   ═══════════════════════════════════════════════════════════════ */
+
+/* ── chrome speaks sans ──────────────────────────────────────────
+   Enumerated rather than set on `body`, so everything that inherits
+   mono keeps it. Data stays data. */
+button.btn, .btn, .nav-item, .nav-group, .field-note, .muted, .ws-title,
+.ws-sub, .page-sub, .empty, .empty-title, .banner, .grid > label, .seg-item,
+table.rows th, .detail-label, .status, .tab, .crumbs, .cell-name {
+  font-family: var(--sans);
+}
+button.btn { font-size: var(--t-body); letter-spacing: 0; }
+
+/* ── focus: one ring, everywhere ─────────────────────────────────
+   Keyboard users get a visible ring; pointer users do not see it on
+   click. Nothing else in the product uses this colour. */
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+/* ── status: the one state language ──────────────────────────────
+   Never colour alone. A filled dot asserts, a hollow ring means we
+   do not know, and the word is always present — so the state
+   survives greyscale, colour blindness, and a screen reader. */
+.status { display: inline-flex; align-items: center; gap: 6px;
+          font-size: var(--t-label); white-space: nowrap; }
+.status::before {
+  content: ""; width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: currentColor;
+}
+.status.ok       { color: var(--ok); }
+.status.warn     { color: var(--warn); }
+.status.bad      { color: var(--bad); }
+.status.blocked  { color: var(--blocked); }
+.status.info     { color: var(--info); }
+/* Unknown and absent are hollow: the ring says "asked, no answer",
+   which is a different claim from "answered, and it is fine". */
+.status.unknown, .status.none {
+  color: var(--fg-faint);
+}
+.status.unknown::before, .status.none::before {
+  background: none; box-shadow: inset 0 0 0 1.5px currentColor;
+}
+.status.pending::before { animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
+
+/* ── page header ─────────────────────────────────────────────────
+   One title, one sentence, one primary action. The sentence is the
+   only place an area explains itself, so it earns its line. */
+.page-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: var(--s5); padding-bottom: var(--s4); margin-bottom: var(--s4);
+  border-bottom: 1px solid var(--line);
+}
+.page-head-text { min-width: 0; }
+.page-head h1 { margin: 0 0 var(--s2); }
+.page-sub { font-size: var(--t-body); color: var(--fg-dim); margin: 0;
+            max-width: 68ch; line-height: 1.5; }
+.page-actions { display: flex; gap: var(--s2); flex: none; }
+
+/* ── toolbar: filter, search, count ──────────────────────────────
+   A control row, not a card. Cards imply contents that belong
+   together; these are three unrelated controls over one table. */
+.toolbar { display: flex; align-items: center; gap: var(--s3);
+           margin-bottom: var(--s3); flex-wrap: wrap; }
+.toolbar .spacer { flex: 1; }
+.toolbar-count { font-size: var(--t-label); color: var(--fg-faint);
+                 font-family: var(--sans); }
+
+/* Segmented control. Quiet until it is the current one. */
+.seg { display: inline-flex; background: var(--bg-input); padding: 2px;
+       border: 1px solid var(--line); border-radius: var(--r-md); }
+.seg-item {
+  border: 0; background: none; color: var(--fg-faint); cursor: pointer;
+  font-size: var(--t-label); padding: 4px 10px; border-radius: var(--r-sm);
+  transition: color .12s ease, background .12s ease;
+}
+.seg-item:hover { color: var(--fg-dim); }
+.seg-item.on { background: var(--bg-sel); color: var(--fg); }
+
+input.search-input {
+  background: var(--bg-input); border: 1px solid var(--line);
+  border-radius: var(--r-md); color: var(--fg); font-family: var(--sans);
+  font-size: var(--t-body); padding: 5px 10px;
+  width: 260px; flex: none;
+  transition: border-color .12s ease;
+}
+.search-input::placeholder { color: var(--fg-faint); }
+.search-input:focus { border-color: var(--accent-line); outline: none; }
+
+/* ── tables as a first-class component ───────────────────────────
+   Rows are objects, so a row is clickable and the whole row is the
+   target. Actions stay hidden until the row is under the pointer or
+   focused, which keeps a list of forty rows from being a wall of
+   forty identical buttons. */
+table.rows th {
+  font-size: var(--t-label); font-weight: 500; letter-spacing: .02em;
+  text-transform: none; color: var(--fg-faint);
+}
+tr.row-link { cursor: pointer; }
+tr.row-link:hover td { background: var(--bg-hover); }
+tr.row-link:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+tr.row-link .row-actions { opacity: 0; transition: opacity .12s ease; }
+tr.row-link:hover .row-actions,
+tr.row-link:focus-within .row-actions { opacity: 1; }
+
+/* The identity cell: name, and under it the one line that says which
+   of several similar things this is. */
+.cell-name { font-family: var(--sans); font-size: var(--t-body);
+             font-weight: 500; color: var(--fg); }
+.cell-sub { font-family: var(--mono); font-size: var(--t-micro);
+            color: var(--fg-faint); margin-top: 2px; }
+
+/* ── detail: progressive disclosure ──────────────────────────────
+   Essentials open, everything else behind a summary. A person
+   opening a connection wants to know it works and where it points;
+   the role and the schema are for the visit where something is
+   wrong. */
+.detail-head { display: flex; align-items: flex-start; gap: var(--s3);
+               justify-content: space-between; margin-bottom: var(--s4); }
+ /* On a detail screen the resource IS the page, so its name is the page
+    title. It was a size below that, which made the object look like a field
+    inside something larger. */
+.detail-title { font-family: var(--sans); font-size: var(--t-page);
+                font-weight: 600; letter-spacing: -.02em; }
+.detail-grid { display: grid; grid-template-columns: 140px 1fr;
+               gap: var(--s2) var(--s4); align-items: baseline; }
+.detail-label { font-size: var(--t-label); color: var(--fg-faint); }
+.detail-value { font-family: var(--mono); font-size: var(--t-data);
+                color: var(--fg); overflow-wrap: anywhere; }
+
+/* Consecutive disclosures are one group, so they sit on a shared rhythm
+   rather than floating apart. Only the first carries the rule that separates
+   the group from the essentials above it. */
+details.more { border-top: 1px solid var(--line-soft); padding: var(--s3) 0; }
+details.more + details.more { border-top: 0; padding-top: 0; }
+details.more:first-of-type { margin-top: var(--s5); }
+details.more[open] { padding-bottom: var(--s4); }
+details.more > summary {
+  cursor: pointer; list-style: none; font-family: var(--sans);
+  font-size: var(--t-label); color: var(--fg-faint); display: flex;
+  align-items: center; gap: 6px; transition: color .12s ease;
+}
+details.more > summary::-webkit-details-marker { display: none; }
+details.more > summary::before {
+  content: "›"; display: inline-block; transition: transform .12s ease;
+  font-size: 13px; line-height: 1;
+}
+details.more[open] > summary::before { transform: rotate(90deg); }
+details.more > summary:hover { color: var(--fg-dim); }
+details.more > *:not(summary) { margin-top: var(--s3); }
+
+/* ── empty states ────────────────────────────────────────────────
+   A sentence about what would be here and the one action that puts
+   something here. No illustration: it would be the largest thing on
+   an otherwise empty screen and it would say nothing. */
+.empty { padding: var(--s6) 0; max-width: 56ch; }
+.empty-title { font-size: var(--t-body); color: var(--fg-dim);
+               margin-bottom: var(--s2); font-weight: 500; }
+.empty p { font-size: var(--t-body); color: var(--fg-faint); margin: 0 0 var(--s4); }
+
+/* ── skeleton: loading that keeps the layout still ───────────────
+   A spinner moves the content when it resolves; a skeleton does not.
+   Used where the shape of what is coming is already known. */
+.skeleton { background: var(--bg-hover); border-radius: var(--r-sm);
+            animation: shimmer 1.2s ease-in-out infinite; height: 12px; }
+@keyframes shimmer { 0%,100% { opacity: .5 } 50% { opacity: .85 } }
+
+/* ── navigation ──────────────────────────────────────────────────
+   Grouped, because eight entries at one level is a list you read
+   rather than a structure you learn. The group label is the quietest
+   type on the screen: it orients once and then gets out of the way.
+
+   The current item is marked by ground and a rail, not by colour —
+   the palette belongs to what Forge API believes about data, and
+   "you are here" must not look like a claim. */
+.nav-group {
+  font-size: var(--t-micro); text-transform: uppercase; letter-spacing: .1em;
+  color: var(--fg-faint); font-weight: 600;
+  padding: var(--s4) var(--s2) var(--s1);
+}
+.nav-group:first-child { padding-top: var(--s2); }
+.nav-item {
+  display: block; width: 100%; text-align: left; cursor: pointer;
+  background: none; border: 0; border-left: 2px solid transparent;
+  color: var(--fg-dim); font-size: var(--t-body); font-weight: 450;
+  padding: 6px var(--s2); border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  transition: color .12s ease, background .12s ease;
+}
+.nav-item:hover { color: var(--fg); background: var(--bg-hover); }
+.nav-item.on {
+  color: var(--fg); background: var(--bg-sel);
+  border-left-color: var(--accent-line); font-weight: 550;
+}
+.nav-head { padding: 0 var(--s2) var(--s4); }
+
+/* Direction, and any other one-word fact about a row. Quieter than a status:
+   it is an attribute, not a state, and it must not compete with one. */
+table.rows .tag {
+  font-family: var(--mono); font-size: var(--t-micro); color: var(--fg-faint);
+  background: none; border: 0; padding: 0; letter-spacing: .02em;
+}
+
+/* A relationship, rendered as the link it is. */
+table.rows .link-button {
+  font-family: var(--sans); font-size: var(--t-label); color: var(--fg-dim);
+  text-decoration: none; border-bottom: 1px solid var(--line-strong, #2e323d);
+  padding: 0;
+}
+table.rows .link-button:hover { color: var(--fg); border-bottom-color: var(--fg-faint); }
+
+/* Rows breathe: two lines of identity need room, and a table of objects is
+   read down the first column rather than across every cell. */
+table.rows td { padding: 9px 10px; vertical-align: top; }
+table.rows th { padding: 0 10px 7px; }
+
+/* The overflow menu beside a primary action. A target, not a glyph floating
+   in space — it has the same height as the buttons it sits with. */
+.page-actions .row-menu > button,
+.detail-head .row-menu > button {
+  min-width: 32px; height: 30px; border: 1px solid var(--line);
+  border-radius: var(--r-md); color: var(--fg-dim);
+}
+.page-actions .row-menu > button:hover,
+.detail-head .row-menu > button:hover {
+  background: var(--bg-hover); color: var(--fg); border-color: var(--accent-line);
+}

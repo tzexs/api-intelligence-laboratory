@@ -556,10 +556,30 @@ const SOURCE_BASIS = {
   date_window: 'heuristic', generated: 'heuristic', unresolved: 'absent',
 };
 
+/** What each basis actually claims, in one sentence.
+ *
+ *  This used to be a permanent legend in the top bar — six chips naming a
+ *  vocabulary most screens never use. It reads better here: attached to the
+ *  badge, so the explanation arrives with the thing it explains and costs
+ *  nothing on a screen where no value carries a basis. */
+const BASIS_MEANING = {
+  spec: 'From the specification document. The provider wrote this down.',
+  documented: 'From prose documentation, not from a machine-readable schema.',
+  heuristic: 'Forge API inferred this. It is a guess, and it is labelled as one.',
+  operator: 'A person chose this. It reflects intent, not evidence.',
+  observed: 'Seen in a real response. This is the only basis backed by a request.',
+  absent: 'Not known. Deliberately not rendered as none, empty or false.',
+};
+
 /** The basis badge. The only place colour carries meaning. */
 function basis(b, title) {
-  return el('span', { class: `basis ${b || 'absent'}`, title: title || '' },
-    b === 'absent' ? 'unknown' : b);
+  const key = b || 'absent';
+  return el('span', {
+    class: `basis ${key}`,
+    // The caller's own explanation wins when there is one; otherwise the
+    // vocabulary explains itself.
+    title: title || BASIS_MEANING[key] || '',
+  }, key === 'absent' ? 'unknown' : key);
 }
 
 /** An `Interpreted` from the service: value + basis + why. */
@@ -747,43 +767,40 @@ function navHead() {
     // `replaceChildren(null)` inserts the literal string "null" — the same trap
     // `append` exists to avoid. Filtered here because one of these entries is
     // conditional on the role.
+    // Eight flat entries became three groups, because eight things at one level
+    // is a list to read rather than a structure to learn. The groups are the
+    // mental model: one place that summarises, the things the work is made of,
+    // and the things that let you reach them.
+    //
+    // Destinations is gone from here on purpose. Since a destination became a
+    // connection with a direction, a separate entry offered a second door to
+    // rows the first door already shows -- so it is a filter on Connections
+    // now, and `#/destinations` still opens exactly that.
+    const item = (view, label, go, hint = null) => el('button', {
+      class: 'nav-item' + (S.view === view ? ' on' : ''),
+      onclick: go,
+      title: hint,
+      'aria-current': S.view === view ? 'page' : null,
+    }, label);
+
     head.replaceChildren(...[
-      el('h2', {}, 'Workspace'),
-      el('button', {
-        class: 'btn ghost wide' + (S.view === 'home' ? ' on' : ''),
-        onclick: () => showHome(),
-      }, 'Home'),
-      el('button', {
-        class: 'btn ghost wide' + (S.view === 'projects' ? ' on' : ''),
-        onclick: () => backToProjects(),
-      }, 'Projects'),
-      el('button', {
-        class: 'btn ghost wide' + (S.view === 'library' ? ' on' : ''),
-        onclick: () => showApis(),
-      }, 'API Library'),
-      el('button', {
-        class: 'btn ghost wide' + (S.view === 'workspace-profiles' ? ' on' : ''),
-        onclick: () => showWorkspaceProfiles(),
-      }, 'Authentication Profiles'),
-      // Source before destination, and both before Secrets. The column reads in
-      // the order the work happens: reach a system, save a query on it, choose
-      // where the result lands.
-      el('button', {
-        class: 'btn ghost wide' + (S.view === 'workspace-connections' ? ' on' : ''),
-        onclick: () => showWorkspaceConnections(),
-      }, 'Connections'),
-      el('button', {
-        class: 'btn ghost wide' + (S.view === 'workspace-datasets' ? ' on' : ''),
-        onclick: () => showWorkspaceDatasets(),
-      }, 'Datasets'),
-      el('button', {
-        class: 'btn ghost wide' + (S.view === 'workspace-destinations' ? ' on' : ''),
-        onclick: () => showWorkspaceDestinations(),
-      }, 'Destinations'),
-      el('button', {
-        class: 'btn ghost wide' + (S.view === 'workspace-secrets' ? ' on' : ''),
-        onclick: () => showSecrets(),
-      }, 'Secrets'),
+      item('home', 'Overview', () => showHome()),
+
+      el('div', { class: 'nav-group' }, 'Workspace'),
+      item('projects', 'Projects', () => backToProjects(),
+        'Investigations. A project references APIs and owns saved requests.'),
+      item('library', 'APIs', () => showApis(),
+        'The corpus: every API Forge API knows how to describe.'),
+      item('workspace-connections', 'Connections', () => showWorkspaceConnections(),
+        'Systems you read from and write to, and the credentials that reach them.'),
+      item('workspace-datasets', 'Datasets', () => showWorkspaceDatasets(),
+        'Saved queries. Each one runs on a connection.'),
+
+      el('div', { class: 'nav-group' }, 'Access'),
+      item('workspace-profiles', 'Authentication', () => showWorkspaceProfiles(),
+        'How you authenticate against an API.'),
+      item('workspace-secrets', 'Secrets', () => showSecrets(),
+        'Where credential values live, and whether this machine can reach them.'),
       // Accounts are deliberately not an area. This column is the workspace —
       // the things the work is made of — and who may sign in is not one of
       // them. It lives behind the profile menu, with everything else about
@@ -836,7 +853,7 @@ async function showHome() {
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('Home', 'the workspace, and what it needs from you'),
+    wsHead('Overview', 'the workspace, and what it needs from you'),
     el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Reading…')));
 
   let data;
@@ -874,14 +891,15 @@ async function showHome() {
   const blocked = data.attention.filter((a) => a.severity === 'blocked').length;
 
   ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('Home', 'the workspace, and what it needs from you',
-      createAction('+ New project', () => showCreateProject())),
+    wsHead('Overview', 'the workspace, and what it needs from you',
+      createAction('New project', () => showCreateProject())),
 
     el('div', { class: 'stats' },
       tile(c.projects, 'projects', null, () => backToProjects()),
       tile(c.apis, 'APIs', `${c.endpoints} endpoints`, () => showApis()),
       tile(c.runs, 'runs', `${c.saved_requests} saved requests`, null),
-      tile(c.destinations, 'destinations', null, () => showWorkspaceDestinations()),
+      tile(c.destinations, 'destinations', 'connections that write',
+        () => showWorkspaceConnections('destination')),
       tile(c.profiles, 'auth profiles', null, () => showWorkspaceProfiles()),
       tile(c.secrets, 'credentials', `${c.declared_secrets} declared`,
         () => showSecrets())),
@@ -2472,7 +2490,17 @@ async function showWorkspaceProfiles() {
  * destination to a project stays inside that project, which is where the
  * decision belongs.
  */
+/** Kept as an entry point, not as an area.
+ *
+ *  A destination is a connection with a direction, so a second screen listing
+ *  them would be a second door onto rows the first door already shows — and two
+ *  lists of one thing drift. Project screens and old links land here and get
+ *  Connections, filtered. */
 async function showWorkspaceDestinations() {
+  return showWorkspaceConnections('destination');
+}
+
+async function _retiredWorkspaceDestinations() {
   leaveForArea('workspace-destinations', '#/destinations');
 
   const data = await api('/api/destinations');
@@ -3719,107 +3747,342 @@ const WAREHOUSE_TONE = {
 
 /* ── Connections ───────────────────────────────────────────── */
 
-async function showWorkspaceConnections() {
-  leaveForArea('workspace-connections', '#/connections');
+/** One connection's state, in the product's own vocabulary.
+ *
+ *  Derived in one place so the list, the detail view and the dataset picker
+ *  cannot disagree about whether a connection is usable. `blocked` is kept
+ *  distinct from `failed` for the reason the transport keeps them apart: one is
+ *  a statement about us, the other about the warehouse.
+ */
+function connectionState(c) {
+  if (!c.secret_ref) {
+    return { tone: 'none', label: 'No credential',
+      detail: 'Names no password reference, so nothing can be presented.' };
+  }
+  const cred = (c.auth && c.auth.credential) || {};
+  if (cred.status === 'absent') {
+    return { tone: 'warn', label: 'Credential absent',
+      detail: `Nothing is available at ${c.secret_ref}.` };
+  }
+  if (cred.status === 'unresolved') {
+    return { tone: 'unknown', label: 'Unresolved',
+      detail: `This machine could not check ${c.secret_ref}.` };
+  }
+  if (c.missing_for_query && c.missing_for_query.length) {
+    return { tone: 'warn', label: 'Incomplete',
+      detail: `Still needs ${c.missing_for_query.join(', ')} before a query can run.` };
+  }
+  return { tone: 'ok', label: 'Ready',
+    detail: 'Configured, and the credential resolves. Not yet contacted.' };
+}
 
-  const data = await api('/api/connections');
+const statusEl = (state, extra = '') =>
+  el('span', { class: `status ${state.tone} ${extra}`, title: state.detail }, state.label);
+
+/* ── Connections: the list ───────────────────────────────────────
+ *
+ * A connection is an object with relationships, so the table shows the
+ * relationships rather than the raw record. What somebody scans for, in order:
+ * can I use this, which system is it, which way does it point, and what depends
+ * on it. Account and warehouse sit under the name as identity rather than in
+ * six columns of their own — the detail view is one click away and that is
+ * where the full configuration belongs.
+ */
+async function showWorkspaceConnections(direction = null) {
+  leaveForArea('workspace-connections', direction === 'destination'
+    ? '#/destinations' : '#/connections');
+  S.connFilter = direction;
+  S.connSearch = S.connSearch || '';
 
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('Connections', 'workspace level · a dataset names one',
-      createAction('+ Create Connection', () => showConnectionForm())),
-    el('p', { class: 'muted' },
-      'How Forge API reaches a system data is read out of. A connection is '
-      + 'owned by nobody: every dataset built on it holds a reference, so one '
-      + 'credential correction fixes every query at once. It names a credential '
-      + 'by reference and never holds one.'),
-    data.errors.length
-      ? el('div', { class: 'banner warn' },
-        el('b', {}, 'Some files could not be read'),
-        data.errors.join(' · '))
-      : null,
-    data.connections.length
-      ? el('table', { class: 'rows' },
-        el('thead', {}, el('tr', {},
-          el('th', { class: 'w-name' }, 'connection'), el('th', {}, 'direction'),
-          el('th', {}, 'type'), el('th', {}, 'where'), el('th', {}, 'credential'),
-          el('th', {}, 'datasets'), el('th', { class: 'w-menu' }, ''))),
-        el('tbody', {}, data.connections.map((c) => el('tr', {},
-          el('td', { class: 'w-name' },
-            el('div', { class: 'index-name' }, c.name),
-            c.description
-              ? el('div', { class: 'index-desc plain' }, c.description) : null,
-            c.missing_for_query.length
-              ? el('div', { class: 'field-note cred-missing' },
-                `cannot run a query yet: ${c.missing_for_query.join(', ')}`)
-              : null),
-          el('td', { class: 'mono' }, c.direction),
-          el('td', { class: 'mono' }, c.type),
-          el('td', { class: 'mono' }, connectionSummary(c)),
+    el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Reading…')));
+
+  let data;
+  try {
+    data = await api('/api/connections');
+  } catch (e) {
+    if (e.unauthorized) return;
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'banner warn' }, el('b', {}, 'Could not load'), e.message)));
+    return;
+  }
+
+  const render = () => {
+    const q = (S.connSearch || '').trim().toLowerCase();
+    const shown = data.connections
+      .filter((c) => !S.connFilter || c.direction === S.connFilter)
+      .filter((c) => !q || `${c.name} ${c.type} ${JSON.stringify(c.config)}`
+        .toLowerCase().includes(q));
+
+    const seg = (value, label) => el('button', {
+      class: 'seg-item' + (S.connFilter === value ? ' on' : ''),
+      onclick: () => { S.connFilter = value; render(); },
+    }, label);
+
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'page-head' },
+        el('div', { class: 'page-head-text' },
+          el('h1', {}, 'Connections'),
+          el('p', { class: 'page-sub' },
+            'A system Forge API can reach, and the credential that reaches it. '
+            + 'Datasets read from a source; ingestion plans write to a destination. '
+            + 'One definition, referenced everywhere — correcting it here corrects '
+            + 'everything built on it.')),
+        el('div', { class: 'page-actions' },
+          el('button', {
+            class: 'btn primary',
+            onclick: () => showConnectionForm(null, S.connFilter || 'source'),
+          }, 'New connection'))),
+
+      el('div', { class: 'toolbar' },
+        el('div', { class: 'seg', role: 'tablist' },
+          seg(null, 'All'), seg('source', 'Sources'), seg('destination', 'Destinations')),
+        el('input', {
+          type: 'search', class: 'search-input', value: S.connSearch,
+          placeholder: 'Filter by name, account, warehouse…',
+          'aria-label': 'Filter connections',
+          oninput: (e) => {
+            S.connSearch = e.target.value;
+            const t = $('#conn-table-slot');
+            if (t) t.replaceChildren(tableFor(currentRows()));
+          },
+        }),
+        el('div', { class: 'spacer' }),
+        el('div', { class: 'toolbar-count' },
+          `${shown.length} of ${data.connections.length}`)),
+
+      data.errors.length
+        ? el('div', { class: 'banner warn' },
+          el('b', {}, `${data.errors.length} file(s) could not be read`),
+          el('div', { class: 'mono', style: 'white-space:pre-wrap' },
+            data.errors.join('\n')))
+        : null,
+
+      el('div', { id: 'conn-table-slot' }, tableFor(shown)),
+      el('div', { id: 'connection-test' })));
+  };
+
+  const currentRows = () => {
+    const q = (S.connSearch || '').trim().toLowerCase();
+    return data.connections
+      .filter((c) => !S.connFilter || c.direction === S.connFilter)
+      .filter((c) => !q || `${c.name} ${c.type} ${JSON.stringify(c.config)}`
+        .toLowerCase().includes(q));
+  };
+
+  function tableFor(rows) {
+    if (!rows.length) {
+      return el('div', { class: 'empty' },
+        el('div', { class: 'empty-title' },
+          data.connections.length ? 'Nothing matches those filters.'
+            : 'No connections yet.'),
+        el('p', {}, data.connections.length
+          ? 'Clear the search or switch to All.'
+          : 'A connection is how Forge API reaches Snowflake — an account, a '
+            + 'user, and a reference to where the password lives. Creating one '
+            + 'contacts nothing; testing it is a separate, explicit act.'),
+        data.connections.length ? null : el('button', {
+          class: 'btn primary', onclick: () => showConnectionForm(null, 'source'),
+        }, 'New connection'));
+    }
+
+    return el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', { style: 'width:130px' }, 'Status'),
+        el('th', {}, 'Connection'),
+        el('th', { style: 'width:110px' }, 'Direction'),
+        el('th', { style: 'width:120px' }, 'Used by'),
+        el('th', { class: 'w-menu' }, ''))),
+      el('tbody', {}, rows.map((c) => {
+        const state = connectionState(c);
+        const open = () => showConnection(c.id);
+        return el('tr', {
+          class: 'row-link', tabindex: '0', role: 'link',
+          'aria-label': `${c.name}, ${state.label}`,
+          onclick: (ev) => { if (!ev.target.closest('button')) open(); },
+          onkeydown: (ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
+          },
+        },
+          el('td', {}, statusEl(state)),
           el('td', {},
-            c.auth && c.auth.state === 'ok'
-              ? credentialPill(c.auth.credential)
-              : el('span', { class: 'unknown-val' },
-                (c.auth && c.auth.detail) || 'no credential named')),
-          el('td', { class: 'n' },
+            el('div', { class: 'cell-name' }, c.name),
+            el('div', { class: 'cell-sub' },
+              [c.type, c.config.account, c.config.warehouse].filter(Boolean).join(' · ')
+              || 'nothing configured')),
+          el('td', {}, el('span', { class: 'tag' }, c.direction)),
+          el('td', {},
             c.dataset_count
-              ? String(c.dataset_count)
-              : el('span', { class: 'unknown-val' }, 'none')),
-          el('td', { class: 'w-menu' }, rowMenu([
-            { label: 'Edit', onclick: () => showConnectionForm(c) },
-            {
-              label: 'Test connection',
-              note: c.ready_to_test ? null : 'not configured',
-              disabled: !c.ready_to_test,
-              onclick: () => testConnectionInto('#connection-test', { id: c.id }),
-            },
-            {
-              label: 'Delete',
-              danger: true,
-              // The datasets are named before the click, not refused after it.
-              // A connection somebody wants gone — one typed with the wrong
-              // username, say — has to be removable; what the person is owed is
-              // knowing what it takes with it, which is nothing, and what it
-              // leaves behind, which is a query that can no longer run.
-              onclick: async () => {
-                const n = c.dataset_count;
-                const warning = n
-                  ? `\n\n${n} dataset${n === 1 ? '' : 's'} run${n === 1 ? 's' : ''} on it `
-                    + `(${c.dataset_ids.join(', ')}). The quer${n === 1 ? 'y is' : 'ies are'} `
-                    + 'kept — nothing you wrote is deleted — but they will report a '
-                    + 'missing connection and cannot preview until you point them at '
-                    + 'another one.'
-                  : '';
-                if (!confirm(`Delete connection "${c.name}"?${warning}`)) return;
-                try {
-                  const after = await api(`/api/connections/${c.id}`, { method: 'DELETE' });
-                  await showWorkspaceConnections();
-                  const left = (after.orphaned || []).length;
-                  toast(left
-                    ? `"${c.name}" deleted. ${left} dataset${left === 1 ? '' : 's'} now `
-                      + 'report a missing connection.'
-                    : `"${c.name}" deleted.`);
-                } catch (e) {
-                  $('#connection-test').replaceChildren(
-                    el('div', { class: 'banner warn' },
-                      el('b', {}, 'Not deleted'), e.message));
-                }
+              ? el('button', {
+                class: 'link-button',
+                onclick: (ev) => { ev.stopPropagation(); showWorkspaceDatasets(); },
+              }, `${c.dataset_count} dataset${c.dataset_count === 1 ? '' : 's'}`)
+              : el('span', { class: 'unknown-val' }, '—')),
+          el('td', { class: 'w-menu' },
+            el('div', { class: 'row-actions' }, rowMenu([
+              { label: 'Open', onclick: open },
+              {
+                label: 'Test connection',
+                note: c.ready_to_test ? null : 'not configured',
+                disabled: !c.ready_to_test,
+                onclick: () => testConnectionInto('#connection-test', { id: c.id }),
               },
-            },
-          ]))))))
-      : el('p', { class: 'muted' }, 'None yet.'),
-    el('div', { id: 'connection-test' })));
+              { label: 'Edit', onclick: () => showConnectionForm(c) },
+              { label: 'Delete', danger: true, onclick: () => deleteConnection(c) },
+            ]))));
+      })));
+  }
+
+  render();
 }
 
-async function showConnectionForm(existing = null) {
+/** Remove a connection, naming what it leaves behind before the click. */
+async function deleteConnection(c) {
+  const n = c.dataset_count;
+  const warning = n
+    ? `\n\n${n} dataset${n === 1 ? '' : 's'} run${n === 1 ? 's' : ''} on it `
+      + `(${c.dataset_ids.join(', ')}). The quer${n === 1 ? 'y is' : 'ies are'} kept — `
+      + 'nothing you wrote is deleted — but they will report a missing connection '
+      + 'and cannot preview until you point them at another one.'
+    : '';
+  if (!confirm(`Delete connection "${c.name}"?${warning}`)) return;
+  try {
+    const after = await api(`/api/connections/${c.id}`, { method: 'DELETE' });
+    await showWorkspaceConnections(S.connFilter);
+    const left = (after.orphaned || []).length;
+    toast(left
+      ? `"${c.name}" deleted. ${left} dataset${left === 1 ? '' : 's'} now report a `
+        + 'missing connection.'
+      : `"${c.name}" deleted.`);
+  } catch (e) {
+    toast(e.message, { sticky: true });
+  }
+}
+
+/* ── Connections: one connection ─────────────────────────────────
+ *
+ * The object, not the record. Essentials are open; session context and the
+ * credential are behind a summary, because the visit where you need the role
+ * and the schema is the visit where something is already wrong. What is *not*
+ * hidden is the relationship: which datasets run on this, because that is what
+ * makes a connection matter and it is the thing a delete would strand.
+ */
+async function showConnection(connectionId) {
+  leaveForArea('workspace-connections', `#/connections/${connectionId}`);
+
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Reading…')));
+
+  let c;
+  let datasets = [];
+  try {
+    c = await api(`/api/connections/${connectionId}`);
+    datasets = (await api(`/api/datasets?connection_id=${connectionId}`)).datasets;
+  } catch (e) {
+    if (e.unauthorized) return;
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'banner warn' }, el('b', {}, 'Could not load'), e.message)));
+    return;
+  }
+
+  const state = connectionState(c);
+  const row = (label, value) => [
+    el('div', { class: 'detail-label' }, label),
+    el('div', { class: 'detail-value' }, value),
+  ];
+  const optional = (v) => v || el('span', { class: 'unknown-val' }, 'not set');
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('button', {
+      class: 'crumb-back', onclick: () => showWorkspaceConnections(S.connFilter),
+    }, '← Connections'),
+
+    el('div', { class: 'detail-head' },
+      el('div', {},
+        el('div', { class: 'detail-title' }, c.name),
+        el('div', { style: 'margin-top:6px' }, statusEl(state)),
+        el('p', { class: 'page-sub', style: 'margin-top:10px' }, state.detail)),
+      el('div', { class: 'page-actions' },
+        el('button', {
+          class: 'btn primary', disabled: !c.ready_to_test ? '' : null,
+          title: c.ready_to_test ? null : 'Not configured enough to attempt',
+          onclick: () => testConnectionInto('#connection-test', { id: c.id }),
+        }, 'Test connection'),
+        el('button', { class: 'btn', onclick: () => showConnectionForm(c) }, 'Edit'),
+        rowMenu([
+          { label: 'Delete', danger: true, onclick: () => deleteConnection(c) },
+        ]))),
+
+    el('div', { id: 'connection-test' }),
+
+    // Essentials: which system, which way, who connects.
+    el('div', { class: 'detail-grid' },
+      ...row('System', `${c.type}`),
+      ...row('Direction', c.direction),
+      ...row('Account', optional(c.config.account)),
+      ...row('User', optional(c.config.user)),
+      ...row('Warehouse', optional(c.config.warehouse))),
+
+    el('details', { class: 'more' },
+      el('summary', {}, 'Session context'),
+      el('div', { class: 'detail-grid' },
+        ...row('Database', optional(c.config.database)),
+        ...row('Schema', optional(c.config.schema)),
+        ...row('Role', optional(c.config.role))),
+      el('p', { class: 'field-note' },
+        'Defaults for the session this connection opens. A query may name '
+        + 'anything the role can reach; these only decide what it can leave out.')),
+
+    el('details', { class: 'more' },
+      el('summary', {}, 'Credential'),
+      el('div', { class: 'detail-grid' },
+        ...row('Reference', optional(c.secret_ref)),
+        ...row('Resolves', c.auth && c.auth.credential
+          ? credentialPill(c.auth.credential)
+          : el('span', { class: 'unknown-val' }, 'nothing to resolve'))),
+      el('p', { class: 'field-note' },
+        'The reference is stored; the password is not, and there is no field on '
+        + 'this connection a value could occupy. It is read once, at the moment '
+        + 'of connecting, behind the redactor.')),
+
+    // The relationship, deliberately not hidden.
+    el('h3', {}, `Used by ${datasets.length} dataset${datasets.length === 1 ? '' : 's'}`),
+    datasets.length
+      ? el('table', { class: 'rows' },
+        el('tbody', {}, datasets.map((d) => el('tr', { class: 'row-link',
+          onclick: () => showDatasetForm(d) },
+          el('td', {},
+            el('div', { class: 'cell-name' }, d.name),
+            el('div', { class: 'cell-sub' }, oneLine(d.sql, 72))),
+          el('td', { style: 'width:120px' },
+            d.can_preview
+              ? statusEl({ tone: 'ok', label: 'Runnable', detail: d.connection.detail })
+              : statusEl({ tone: 'warn', label: 'Blocked', detail: d.connection.detail }))))))
+      : el('div', { class: 'empty' },
+        el('p', {}, c.direction === 'source'
+          ? 'No dataset reads from this connection yet. A dataset is a saved '
+            + 'query — it is how this connection becomes something a pipeline '
+            + 'can use.'
+          : 'Nothing writes to this connection yet. Ingestion plans in a project '
+            + 'choose a destination.'),
+        c.direction === 'source'
+          ? el('button', { class: 'btn', onclick: () => showDatasetForm() },
+            'New dataset')
+          : null)));
+}
+
+async function showConnectionForm(existing = null, direction = 'source') {
   $('#welcome').hidden = true;
   const ws = $('#workspace');
   ws.hidden = false;
 
   S.connDraft = {
     name: (existing && existing.name) || '',
-    direction: (existing && existing.direction) || 'source',
+    direction: (existing && existing.direction) || direction,
     type: (existing && existing.type) || 'snowflake',
     secret_ref: (existing && existing.secret_ref) || '',
     ...Object.fromEntries(CONNECTION_FIELDS.map((f) =>
@@ -3905,7 +4168,9 @@ async function showConnectionForm(existing = null) {
         el('button', { class: 'btn primary', onclick: () => saveConnection(existing) },
           existing ? 'Save connection' : 'Create Connection'),
         el('button', {
-          class: 'btn ghost', onclick: () => showWorkspaceConnections(),
+          class: 'btn ghost',
+          onclick: () => (existing ? showConnection(existing.id)
+            : showWorkspaceConnections(S.connFilter)),
         }, 'Cancel')),
       el('div', { id: 'connection-form-test' }),
       el('div', { id: 'connection-error' })));
@@ -3933,7 +4198,9 @@ async function saveConnection(existing) {
         body: JSON.stringify(connectionBody()),
       })
       : await post('/api/connections', connectionBody());
-    await showWorkspaceConnections();
+    // Land on the object, not back in the list: you almost always want to test
+    // the thing you just described.
+    await showConnection(saved.id);
     toast(`Connection "${saved.name}" saved.`);
   } catch (e) {
     $('#connection-error').replaceChildren(
@@ -6751,9 +7018,10 @@ async function loadHistory() {
  *   #/                                home
  *   #/home                            home
  *   #/projects                        projects
- *   #/connections                     source connections
+ *   #/connections                     every connection
+ *   #/connections/<id>                one connection
+ *   #/destinations                    connections, filtered to the writing half
  *   #/datasets                        saved queries
- *   #/destinations                    where data lands
  *   #/p/<project>                     one project
  *   #/p/<project>/a/<api>[/<endpoint>]
  *   #/p/<project>/r/<saved request>
@@ -6842,7 +7110,9 @@ async function loadHistory() {
     }
 
     if (area === 'connections') {
-      await showWorkspaceConnections();
+      // `#/connections/<id>` is a linkable object, not a state of the list.
+      if (parts[1]) await showConnection(parts[1]);
+      else await showWorkspaceConnections();
       return;
     }
 
