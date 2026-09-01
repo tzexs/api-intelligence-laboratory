@@ -738,7 +738,9 @@ def db_account(
     password: str = typer.Option(..., "--password", help="Stored as a PBKDF2 digest."),
     name: str = typer.Option(None, "--name"),
     key: str = typer.Option(None, "--key", help="The short name typed at sign-in."),
-    role: str = typer.Option("admin", "--role", help="admin | user"),
+    role: str = typer.Option(
+        "admin", "--role", help="viewer | member | operator | admin | owner"
+    ),
     root: str = RootOpt,
 ) -> None:
     """Create (or reset) an account directly, already confirmed.
@@ -762,6 +764,153 @@ def db_account(
     typer.echo(f"  role      {account.role}")
     typer.echo(f"  account   {account.key}")
     typer.echo("  password  stored as a PBKDF2 digest, never as itself")
+
+
+@db.command("owner")
+def db_owner(
+    email: str = typer.Argument(..., help="The address that signs in, via Google."),
+    name: str = typer.Option(None, "--name"),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Make this address the owner of every workspace in the installation.
+
+    The bootstrap: somebody has to be the owner before anybody can be invited,
+    and the first account cannot invite itself. Takes an address rather than a
+    password because the account signs in through Google — there is no password
+    to set, and nothing here asks for one.
+
+    Idempotent. Running it twice is running it once, which is what makes it safe
+    to put in a deploy script.
+    """
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from lab.db.engine import session_scope
+    from lab.db.models import OWNER, AccountIdentity, AppUser, Workspace, WorkspaceMember
+
+    base = _root(root)
+    engine = _database(base, url)
+    address = email.strip().lower()
+    now = datetime.now(UTC)
+
+    with session_scope(engine) as session:
+        user = session.execute(
+            select(AppUser).filter_by(email=address)
+        ).scalar_one_or_none()
+        if user is None:
+            user = AppUser(
+                user_key=address.split("@")[0][:80],
+                name=name or address.split("@")[0].title(),
+                email=address,
+                # No password and no `password_ref`: this account has neither,
+                # and saying so beats a hash of empty string.
+                auth_provider="google",
+                # Google verified the address; asking the owner to confirm an
+                # address Google already confirmed is ceremony.
+                email_confirmed_at=now,
+            )
+            session.add(user)
+            session.flush()
+            created = True
+        else:
+            created = False
+        user.role = OWNER
+        user.updated_at = now
+
+        # The door the account is actually opened with, which is separate from
+        # how it was created. Without this row, "sign in with Google" has
+        # nothing to match on.
+        identity = session.execute(
+            select(AccountIdentity).filter_by(provider="google", email=address)
+        ).scalar_one_or_none()
+        if identity is None:
+            session.add(AccountIdentity(
+                user_id=user.id, provider="google", email=address
+            ))
+
+        workspaces = list(session.execute(select(Workspace)).scalars())
+        for workspace in workspaces:
+            membership = session.execute(
+                select(WorkspaceMember)
+                .filter_by(workspace_id=workspace.id, user_id=user.id)
+            ).scalar_one_or_none()
+            if membership is None:
+                session.add(WorkspaceMember(
+                    workspace_id=workspace.id, user_id=user.id, role=OWNER
+                ))
+            else:
+                membership.role = OWNER
+
+        typer.secho(
+            f"{address} is {'now' if created else 'still'} the owner", bold=True
+        )
+        typer.echo(f"  signs in  through Google, with no password to store")
+        typer.echo(f"  owner of  {len(workspaces)} workspace(s)")
+        if not workspaces:
+            typer.secho(
+                "  ! no workspaces yet — run `bench db sync` and then this again",
+                fg=typer.colors.YELLOW,
+            )
+
+
+@db.command("staff-grant")
+def db_staff_grant(
+    email: str = typer.Argument(..., help="The platform employee."),
+    workspace: str = typer.Option(..., "--workspace", help="Workspace slug."),
+    reason: str = typer.Option(..., "--reason", help="Why. Recorded, and required."),
+    days: int = typer.Option(7, "--days", help="How long. There is no forever."),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Let one platform employee read one customer workspace, until a date.
+
+    The single exception to the rule everything else enforces, so it is a row
+    rather than a role: who, which workspace, until when, why, and who allowed
+    it. **It grants no database privilege and does not weaken row-level
+    security** — it decides which workspace a session may be scoped to, and the
+    policy still runs on every row.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import select
+
+    from lab.db.engine import session_scope
+    from lab.db.models import AppUser, StaffGrant, Workspace
+
+    base = _root(root)
+    engine = _database(base, url)
+    address = email.strip().lower()
+
+    with session_scope(engine) as session:
+        user = session.execute(
+            select(AppUser).filter_by(email=address)
+        ).scalar_one_or_none()
+        if user is None:
+            typer.secho(f"no account for {address}", fg=typer.colors.RED)
+            raise typer.Exit(1)
+        target = session.execute(
+            select(Workspace).filter_by(slug=workspace)
+        ).scalar_one_or_none()
+        if target is None:
+            typer.secho(f"no workspace {workspace!r}", fg=typer.colors.RED)
+            raise typer.Exit(1)
+
+        # Being staff is what makes somebody *eligible* for a grant. On its own
+        # it grants nothing, which is why it is set here rather than being the
+        # thing that opens the door.
+        user.is_staff = True
+        expires = datetime.now(UTC) + timedelta(days=days)
+        session.add(StaffGrant(
+            user_id=user.id, workspace_id=target.id, level="read",
+            reason=reason, expires_at=expires,
+        ))
+
+    typer.secho(f"{address} may read {workspace}", bold=True)
+    typer.echo(f"  until   {expires.isoformat(timespec='seconds')}")
+    typer.echo(f"  reason  {reason}")
+    typer.echo("  level   read. Not executing, not editing, not secrets.")
 
 
 @db.command("stats")
