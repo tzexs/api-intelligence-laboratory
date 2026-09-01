@@ -2127,7 +2127,6 @@ async function showSecrets() {
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('Secrets', 'references · never values'),
     el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Checking…')));
 
   let data;
@@ -2143,28 +2142,58 @@ async function showSecrets() {
   S.secretsData = data;
   const declaredById = new Map(data.declared.map((d) => [d.ref, d]));
 
-  ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('Secrets', 'references · never values',
-      createAction('+ Add secret', () => showDeclareSecret())),
-    el('p', { class: 'muted' },
-      'Every credential this workspace names, and whether this machine can '
-      + 'reach it. Nothing here holds a value and nothing here accepts one — a '
-      + 'reference is committed, shown and logged; the value is fetched at '
-      + 'request time, behind the redactor, and never enters this process’s '
-      + 'memory except to be sent.'),
-    el('div', { class: 'banner info' },
-      el('b', {}, 'absent and unresolved are different answers'),
-      '“The store answered and there is nothing there” sends you to add a '
-      + 'secret. “We could not ask” sends you to fix a credential, a network or '
-      + 'a missing SDK. Reporting the second as the first is how somebody ends '
-      + 'up populating a vault entry that already existed.'),
+  // The counts somebody came for, before the prose that explains them.
+  const tally = { available: 0, absent: 0, unresolved: 0 };
+  for (const item of data.secrets) {
+    if (item.status === 'available') tally.available += 1;
+    else if (item.status === 'absent') tally.absent += 1;
+    else tally.unresolved += 1;
+  }
 
-    el('h3', {}, 'Stores'),
-    el('p', { class: 'muted' },
-      'A reference is ‘provider:path’. With no prefix it is an environment '
-      + 'variable, which is what most of the corpus uses. Browse asks a store '
-      + 'what it holds — names and timestamps, through each product’s own list '
-      + 'API — so a reference can be picked rather than typed from memory.'),
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'page-head' },
+      el('div', { class: 'page-head-text' },
+        el('h1', {}, 'Secrets'),
+        el('p', { class: 'page-sub' },
+          'Every credential this workspace names, and whether this machine can '
+          + 'reach it. Nothing here holds a value and nothing here accepts one.')),
+      el('div', { class: 'page-actions' },
+        el('button', { class: 'btn primary', onclick: () => showDeclareSecret() },
+          'Add secret'))),
+
+    el('div', { class: 'inventory credentials' },
+      el('span', {
+        class: `status ${tally.available ? 'ok' : 'none'}`,
+      }, `${tally.available} available`),
+      el('span', {
+        class: `status ${tally.absent ? 'warn' : 'none'}`,
+      }, `${tally.absent} absent`),
+      el('span', {
+        class: `status ${tally.unresolved ? 'unknown' : 'none'}`,
+      }, `${tally.unresolved} unresolved`)),
+
+    /* The distinction is the most important sentence on this screen and it is
+       also the one somebody needs exactly once. Disclosed rather than banner-ed
+       above every visit. */
+    el('details', { class: 'more' },
+      el('summary', {}, 'Why absent and unresolved are different answers'),
+      el('p', { class: 'field-note dim' },
+        '“The store answered and there is nothing there” sends you to add a '
+        + 'secret. “We could not ask” sends you to fix a credential, a network '
+        + 'or a missing SDK. Reporting the second as the first is how somebody '
+        + 'ends up populating a vault entry that already existed.'),
+      el('p', { class: 'field-note dim' },
+        'A reference is committed, shown and logged; the value is fetched at '
+        + 'request time, behind the redactor, and never enters this process’s '
+        + 'memory except to be sent.')),
+
+    el('details', { class: 'more' },
+      el('summary', {}, `Stores this build can reach (${data.providers.length})`),
+      el('p', { class: 'field-note dim' },
+        'A reference is ‘provider:path’. With no prefix it is an environment '
+        + 'variable, which is what most of the corpus uses. Browse asks a store '
+        + 'what it holds — names and timestamps, through each product’s own '
+        + 'list API — so a reference can be picked rather than typed from memory.'),
     el('table', { class: 'rows' },
       el('thead', {}, el('tr', {},
         el('th', {}, 'store'), el('th', {}, 'a reference looks like'),
@@ -2187,7 +2216,7 @@ async function showSecrets() {
             onclick: () => browseStore(p),
           }, 'browse')
           : null))))),
-    el('div', { id: 'secret-browse' }),
+      el('div', { id: 'secret-browse' })),
 
     // Declared before "in use", because this is the half a person owns. The
     // other table is a consequence of what the corpus and the profiles name.
@@ -4123,6 +4152,13 @@ async function showConnection(connectionId) {
           : null)));
 }
 
+/* Which fields a person must answer before anything can be attempted, and which
+ * are defaults for the session. The split is the form: everything in the second
+ * group is a thing a query may name for itself, so asking for it up front makes
+ * six optional questions look like six required ones. */
+const CONNECTION_ESSENTIAL = ['account', 'user', 'warehouse'];
+const CONNECTION_SESSION = ['database', 'schema', 'role'];
+
 async function showConnectionForm(existing = null, direction = 'source') {
   $('#welcome').hidden = true;
   const ws = $('#workspace');
@@ -4137,84 +4173,147 @@ async function showConnectionForm(existing = null, direction = 'source') {
       [f, ((existing && existing.config) || {})[f] || ''])),
   };
 
+  /** What is still missing, in the order somebody would fill it in.
+   *
+   *  Said continuously rather than on submit: a form that waits until you press
+   *  the button to tell you what it wanted has made you guess. */
+  const missing = () => {
+    const d = S.connDraft;
+    const gaps = [];
+    if (!d.name.trim()) gaps.push('a name');
+    if (!d.account.trim()) gaps.push('an account');
+    if (!d.user.trim()) gaps.push('a user');
+    if (!(d.secret_ref || '').trim()) gaps.push('a password reference');
+    return gaps;
+  };
+
+  const field = (id, label, opts = {}) => [
+    el('label', { for: id }, label),
+    el('div', {},
+      el('input', {
+        type: 'text', id, value: S.connDraft[opts.key || id.slice(3)] || '',
+        placeholder: opts.placeholder || '',
+        oninput: (e) => {
+          S.connDraft[opts.key || id.slice(3)] = e.target.value;
+          if (opts.gates) refreshGate();
+        },
+      }),
+      opts.note ? el('div', { class: 'field-note' }, opts.note) : null),
+  ];
+
+  const refreshGate = () => {
+    const slot = $('#cf-gate');
+    if (!slot) return;
+    const gaps = missing();
+    slot.replaceChildren(gaps.length
+      ? el('span', { class: 'status none' },
+        `Needs ${gaps.join(', ')} before it can be tested`)
+      : el('span', { class: 'status ok' }, 'Ready to test'));
+    const test = $('#cf-test');
+    if (test) test.disabled = gaps.length > 0;
+  };
+
   const render = () => {
     const d = S.connDraft;
 
     const grid = el('div', { class: 'grid' },
-      el('label', { for: 'cf-name' }, 'Name'),
-      el('div', {},
-        el('input', {
-          type: 'text', id: 'cf-name', value: d.name, placeholder: 'Analytics Warehouse',
-          oninput: (e) => { d.name = e.target.value; },
-        }),
-        el('div', { class: 'field-note' },
-          'Yours to recognise. A filesystem-safe id is derived from it.')),
+      ...field('cf-name', 'Name', {
+        key: 'name', placeholder: 'Analytics Warehouse', gates: true,
+        note: 'Yours to recognise. A filesystem-safe id is derived from it.',
+      }),
+
       el('label', {}, 'Direction'),
       el('div', {},
-        el('select', {
-          id: 'cf-direction', onchange: (e) => { d.direction = e.target.value; },
-        }, ['source', 'destination'].map((v) => el('option', {
-          value: v, selected: v === d.direction ? '' : null,
-        }, v))),
+        // Two mutually exclusive options, so a segmented control rather than a
+        // dropdown: both choices are visible, and the difference between them
+        // is the thing being explained below.
+        el('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Direction' },
+          ...['source', 'destination'].map((v) => el('button', {
+            class: 'seg-item' + (d.direction === v ? ' on' : ''),
+            role: 'radio', 'aria-checked': String(d.direction === v),
+            onclick: () => { d.direction = v; render(); },
+          }, v))),
         el('div', { class: 'field-note' },
-          'Which way data moves. A dataset reads from a source; an ingestion '
-          + 'plan writes to a destination. The credential and the session are '
-          + 'identical either way — this says what you are allowed to do with it.')),
-      el('label', {}, 'Type'),
-      el('div', {},
-        el('select', {
-          id: 'cf-type', onchange: (e) => { d.type = e.target.value; render(); },
-        }, ['snowflake'].map((t) => el('option', {
-          value: t, selected: t === d.type ? '' : null,
-        }, t))),
-        el('div', { class: 'field-note' },
-          'Snowflake is the first system this build can read from. Others are '
-          + 'added when an integration needs one, so this list stays an honest '
-          + 'answer to what is supported.')),
+          d.direction === 'source'
+            ? 'Datasets read from a source. The same credential and session work '
+              + 'either way — this decides what you may do with it.'
+            : 'Ingestion plans write to a destination. The same credential and '
+              + 'session work either way — this decides what you may do with it.')),
+
+      ...field('cf-account', 'Account', {
+        placeholder: 'ab12345.eu-west-1', gates: true,
+        note: 'The Snowflake account identifier, not a URL.',
+      }),
+      ...field('cf-user', 'User', { gates: true,
+        note: 'The login name. Its password comes from the reference below.' }),
+      ...field('cf-warehouse', 'Warehouse', {
+        note: 'The compute a query runs on. Not needed to test the connection; '
+          + 'a dataset cannot preview without one.',
+      }),
+      ...field('cf-secret', 'Password reference', {
+        key: 'secret_ref', placeholder: 'env:SNOWFLAKE_PASSWORD', gates: true,
+        note: 'Where the password lives — not the password. `env:NAME` reads it '
+          + 'from the environment the server was started with. There is no '
+          + 'password box on this form, and that is deliberate: these files are '
+          + 'versioned, so a value here would be a secret in the repository.',
+      }),
     );
 
-    if (d.type === 'snowflake') {
-      for (const f of CONNECTION_FIELDS) {
-        grid.append(el('label', { for: `cf-${f}` }, f));
-        grid.append(el('div', {},
-          el('input', {
-            type: 'text', id: `cf-${f}`, value: d[f] || '',
-            oninput: (e) => { d[f] = e.target.value; },
-          }),
-          el('div', { class: 'field-note' }, CONNECTION_HELP[f])));
-      }
+    const sessionGrid = el('div', { class: 'grid' });
+    for (const f of CONNECTION_SESSION) {
+      sessionGrid.append(el('label', { for: `cf-${f}` },
+        f[0].toUpperCase() + f.slice(1)));
+      sessionGrid.append(el('div', {},
+        el('input', {
+          type: 'text', id: `cf-${f}`, value: d[f] || '',
+          oninput: (e) => { d[f] = e.target.value; },
+        }),
+        el('div', { class: 'field-note' }, CONNECTION_HELP[f])));
     }
 
-    grid.append(el('label', { for: 'cf-secret' }, 'Password reference'));
-    grid.append(el('div', {},
-      el('input', {
-        type: 'text', id: 'cf-secret', value: d.secret_ref || '',
-        placeholder: 'env:SNOWFLAKE_PASSWORD',
-        oninput: (e) => { d.secret_ref = e.target.value; },
-      }),
-      el('div', { class: 'field-note' },
-        'Where the password lives — not the password. `env:NAME` reads it from '
-        + 'the environment the server was started with; the Secrets area lists '
-        + 'what this machine can reach. There is no password field on this form, '
-        + 'and that is deliberate: these files are versioned, so a value here '
-        + 'would be a secret in the repository.')));
-
     ws.replaceChildren(el('div', { class: 'workspace' },
-      wsHead(existing ? `Edit ${existing.name}` : 'Create Connection',
-        'workspace level'),
-      el('p', { class: 'muted' },
-        'Connection metadata here, credentials behind a profile reference. '
-        + 'Creating a connection contacts nothing — Test connection is its own '
-        + 'act, and it works before you save so you can confirm the details are '
-        + 'right first.'),
+      el('button', {
+        class: 'crumb-back',
+        onclick: () => (existing ? showConnection(existing.id)
+          : showWorkspaceConnections(S.connFilter)),
+      }, existing ? `← ${existing.name}` : '← Connections'),
+
+      el('div', { class: 'page-head' },
+        el('div', { class: 'page-head-text' },
+          el('h1', {}, existing ? 'Edit connection' : 'New connection'),
+          el('p', { class: 'page-sub' },
+            'Creating a connection contacts nothing. Testing is its own act, and '
+            + 'it works before you save — so you can confirm the details are '
+            + 'right while you still have them in front of you.'))),
+
+      // The type had one option. A dropdown with one answer is a question that
+      // should not have been asked; it comes back as a control when there is a
+      // second system to choose.
+      el('div', { class: 'form-fact' },
+        el('span', { class: 'detail-label' }, 'System'),
+        el('span', { class: 'detail-value' }, 'Snowflake'),
+        el('span', { class: 'field-note' },
+          'The only system this build can reach. Others are added when an '
+          + 'integration needs one.')),
+
       grid,
+
+      el('details', { class: 'more' },
+        el('summary', {}, 'Session context — database, schema, role'),
+        sessionGrid,
+        el('p', { class: 'field-note' },
+          'Defaults for the session this connection opens. A query may name '
+          + 'anything the role can reach; these only decide what it can leave out.')),
+
+      el('div', { class: 'form-gate', id: 'cf-gate' }),
+
       el('div', { class: 'actions' },
+        el('button', { class: 'btn primary', onclick: () => saveConnection(existing) },
+          existing ? 'Save' : 'Create connection'),
         el('button', {
           class: 'btn', id: 'cf-test',
           onclick: () => testConnectionInto('#connection-form-test', { draft: true }),
         }, 'Test connection'),
-        el('button', { class: 'btn primary', onclick: () => saveConnection(existing) },
-          existing ? 'Save connection' : 'Create Connection'),
         el('button', {
           class: 'btn ghost',
           onclick: () => (existing ? showConnection(existing.id)
@@ -4222,6 +4321,8 @@ async function showConnectionForm(existing = null, direction = 'source') {
         }, 'Cancel')),
       el('div', { id: 'connection-form-test' }),
       el('div', { id: 'connection-error' })));
+
+    refreshGate();
   };
   render();
 }

@@ -1251,3 +1251,14 @@ table.rows th { padding: 0 10px 7px; }
 .inventory.credentials { gap: var(--s4); margin-top: var(--s4); }
 .inv-caption { font-family: var(--sans); font-size: var(--t-label);
                color: var(--fg-faint); }
+
+/* A fact the form states rather than asks. Used where a field would have had
+   exactly one option — a dropdown with one answer is a question that should not
+   have been put. */
+.form-fact { display: flex; align-items: baseline; gap: var(--s3);
+             flex-wrap: wrap; margin-bottom: var(--s5); }
+.form-fact .field-note { margin: 0; flex-basis: 100%; }
+
+/* What the form still needs, said continuously. Sits with the actions, because
+   it is the answer to "why is that button disabled". */
+.form-gate { margin: var(--s5) 0 0; }
