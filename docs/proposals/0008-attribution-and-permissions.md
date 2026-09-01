@@ -103,13 +103,22 @@ Closed and versioned, the same discipline the predicate vocabulary follows:
 adding a role requires a case that cannot be expressed without it, and the
 addition is recorded.
 
-| role | read | edit configuration | **run against a real API** | **secrets · destinations** | members | Store |
-|---|:--:|:--:|:--:|:--:|:--:|:--:|
-| `viewer` | ✅ | | | | | |
-| `member` | ✅ | ✅ | dry-run only | | | |
-| `operator` | ✅ | ✅ | ✅ | | | |
-| `admin` | ✅ | ✅ | ✅ | ✅ | ✅ | |
-| `owner` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| role | read | edit configuration | **run against a real API** | **secrets · destinations** | members | Store | the organisation |
+|---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
+| `viewer` | ✅ | | | | | | |
+| `member` | ✅ | ✅ | dry-run only | | | | |
+| `operator` | ✅ | ✅ | ✅ | | | | |
+| `admin` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | |
+| `owner` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+*Corrected after implementation.* The first draft of this table gave the Store
+only to `owner`, and `tests/test_access.py` failed: `admin` could already
+credential an API into the Store — Proposal 0005 made that the one thing
+separating `admin` from `user`. Moving it would have taken a capability away on
+the day the vocabulary landed, which §3 of this document says must not happen.
+`owner` earns its rung with `manage_organisation` instead: inviting into the
+organisation, granting a platform employee access, deleting a workspace. Things
+about the account rather than about the work.
 
 **The `member` / `operator` split is the one that earns its place**, and it is
 specific to this product rather than borrowed from a template: `bench plan`
