@@ -8,14 +8,15 @@ Three conventions run through all of it:
 
 ``workspace_id``
     On the seven tables a query starts from — api, project, secret_ref,
-    auth_profile, destination, run, input_event — and deliberately nowhere else.
+    auth_profile, connection, run, input_event — and deliberately nowhere else.
     A child row reaches its workspace through its parent and therefore cannot
     end up in a different one. The trade is a join; the thing it buys is that
     the disagreement cannot be represented.
 
 **Nothing here holds a credential.** ``secret_ref.reference`` is a reference,
-``app_user.password_ref`` is a reference, ``destination.config`` is connection
-metadata. There is no column a secret value could occupy, which is the same
+``app_user.password_ref`` is a reference, ``connection.config`` is connection
+metadata, and ``connection.secret_ref`` names where a password lives rather
+than holding one. There is no column a secret value could occupy, which is the same
 property the files this mirrors have, kept on purpose rather than by luck.
 """
 
@@ -459,25 +460,78 @@ class Profile(Row):
     )
 
 
-class Destination(Row):
-    """Where data lands. ``config`` is connection metadata, never a credential."""
 
-    __tablename__ = "destination"
+class Connection(Row):
+    """How a system data is read *out* of is reached. Never a credential.
+
+    One table for both directions, because they were the same shape: an
+    account, a user, some session context, and a credential named by reference.
+    ``direction`` says which way data moves through it, and that is the only
+    thing that ever differed.
+
+    There was briefly a separate ``destination`` table. It went when the file
+    model merged, for the reason the merge happened at all — keeping them apart
+    made an ``AuthProfile``, an entity built to describe API authentication, the
+    only way a warehouse could name its password.
+    """
+
+    __tablename__ = "connection"
 
     workspace_id: Mapped[int] = mapped_column(
         BigId, ForeignKey("workspace.id", ondelete="CASCADE")
     )
-    destination_key: Mapped[str] = mapped_column(String(80))
+    connection_key: Mapped[str] = mapped_column(String(80))
     name: Mapped[str] = mapped_column(Text)
-    type: Mapped[str] = mapped_column(String(32), default="http")
+    #: source | destination. One entity, two directions.
+    direction: Mapped[str] = mapped_column(String(16), default="source")
+    type: Mapped[str] = mapped_column(String(32), default="snowflake")
     config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    auth_profile_id: Mapped[int | None] = mapped_column(
-        BigId, ForeignKey("auth_profile.id", ondelete="SET NULL"), nullable=True
-    )
+    #: A reference, never a value — the same property the file has. There is no
+    #: FK to auth_profile any more: a connection names its own credential.
+    secret_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
+    datasets: Mapped[list[SourceDataset]] = relationship(
+        back_populates="connection", cascade="all, delete-orphan"
+    )
+
     __table_args__ = (
-        UniqueConstraint("workspace_id", "destination_key", name="uq_destination_key"),
+        UniqueConstraint("workspace_id", "connection_key", name="uq_connection_key"),
+    )
+
+
+class SourceDataset(Row):
+    """One saved query, and the connection it runs on.
+
+    Named ``SourceDataset`` in Python and ``dataset`` in SQL. The class name
+    carries the disambiguation because ``dataset`` already appears in this
+    schema in an older, unrelated sense — ``plan.dataset_path``, the JSON path
+    inside an API response where records live. The table name stays plain
+    because that is what somebody writing SQL will reach for.
+
+    ``connection_id`` is NOT nullable, and it is the one place this mirror
+    departs from the "a reference may dangle" rule the rest of the schema
+    follows. A dataset without a connection cannot run, cannot resolve its
+    columns, and would still be offered as a pipeline source — so the service
+    refuses to delete a connection that has datasets, and the cascade here is
+    the mirror agreeing with that rather than a second policy.
+    """
+
+    __tablename__ = "dataset"
+
+    connection_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("connection.id", ondelete="CASCADE")
+    )
+    dataset_key: Mapped[str] = mapped_column(String(80))
+    name: Mapped[str] = mapped_column(Text)
+    sql: Mapped[str] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    connection: Mapped[Connection] = relationship(back_populates="datasets")
+
+    __table_args__ = (
+        UniqueConstraint("connection_id", "dataset_key", name="uq_dataset_key"),
     )
 
 
@@ -535,13 +589,20 @@ class ProjectApi(Row):
 
 
 class ProjectDestination(Row):
+    """A project referencing a connection it writes to.
+
+    ``destination_id`` points at ``connection``: a destination is a connection
+    with ``direction="destination"``, and the column keeps its name because that
+    is what the project files and the plan screens call it.
+    """
+
     __tablename__ = "project_destination"
 
     project_id: Mapped[int] = mapped_column(
         BigId, ForeignKey("project.id", ondelete="CASCADE")
     )
     destination_id: Mapped[int | None] = mapped_column(
-        BigId, ForeignKey("destination.id", ondelete="SET NULL"), nullable=True
+        BigId, ForeignKey("connection.id", ondelete="SET NULL"), nullable=True
     )
     destination_key: Mapped[str] = mapped_column(String(80))
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -592,7 +653,7 @@ class Plan(Row):
         BigId, ForeignKey("saved_request.id", ondelete="SET NULL"), nullable=True
     )
     destination_id: Mapped[int | None] = mapped_column(
-        BigId, ForeignKey("destination.id", ondelete="SET NULL"), nullable=True
+        BigId, ForeignKey("connection.id", ondelete="SET NULL"), nullable=True
     )
     dataset_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     destination_table: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -692,7 +753,7 @@ class Load(Row):
 
     run_id: Mapped[int] = mapped_column(BigId, ForeignKey("run.id", ondelete="CASCADE"))
     destination_id: Mapped[int | None] = mapped_column(
-        BigId, ForeignKey("destination.id", ondelete="SET NULL"), nullable=True
+        BigId, ForeignKey("connection.id", ondelete="SET NULL"), nullable=True
     )
     table_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     row_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -769,6 +830,8 @@ class InputField(Row):
 #: The tables a query starts from, and therefore the ones row-level security is
 #: applied to. Everything else reaches its workspace through a parent.
 WORKSPACE_SCOPED: tuple[str, ...] = (
-    "api", "project", "secret_ref", "auth_profile", "destination", "run",
+    "api", "project", "secret_ref", "auth_profile", "connection", "run",
     "input_event",
 )
+# `dataset` is deliberately absent: it reaches its workspace through the
+# connection it belongs to, which is why `connection_id` is not nullable there.

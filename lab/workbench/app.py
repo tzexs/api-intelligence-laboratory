@@ -227,20 +227,63 @@ class ProfilePayload(BaseModel):
 
 
 class DestinationPayload(BaseModel):
-    """A destination as the browser posts it.
+    """A destination as the browser posts it: a connection that writes.
 
-    ``config`` carries connection *metadata* only — account, warehouse, database,
-    schema, role. There is no field a credential could occupy here, exactly as
-    there is none on the stored model: the password is reached through
-    ``auth_profile_id`` and lives behind a secret reference.
+    The same shape as :class:`ConnectionPayload` without ``direction``, which
+    this endpoint pins. Kept as its own model because the project and plan
+    screens post here, and because a payload that silently accepted
+    ``direction: source`` on ``/api/destinations`` would be a way to create a
+    connection nothing can write to from the screen for writing.
+
+    ``secret_ref`` is a reference. There is no field a credential *value* could
+    occupy, exactly as there is none on the stored model.
     """
 
     name: str
-    type: str = "http"
+    type: str = "snowflake"
     description: str | None = None
     config: dict[str, str] = Field(default_factory=dict)
-    auth_profile_id: str | None = None
+    secret_ref: str | None = None
     notes: str | None = None
+
+
+class ConnectionPayload(BaseModel):
+    """A connection as the browser posts it, either direction.
+
+    ``config`` carries connection *metadata* only — account, user, warehouse,
+    database, schema, role. ``secret_ref`` is a reference, and there is no field
+    a credential *value* could occupy: the password is named here and resolved
+    once, at the transport, behind the redactor.
+    """
+
+    name: str
+    direction: str = "source"
+    type: str = "snowflake"
+    description: str | None = None
+    config: dict[str, str] = Field(default_factory=dict)
+    secret_ref: str | None = None
+    notes: str | None = None
+
+
+class DatasetPayload(BaseModel):
+    """A dataset as the browser posts it: a query and a reference."""
+
+    name: str
+    connection_id: str
+    sql: str = ""
+    description: str | None = None
+    notes: str | None = None
+
+
+class PreviewPayload(BaseModel):
+    """A preview of SQL that has not been saved yet.
+
+    The flow is write → preview → save, so previewing cannot require a dataset
+    to exist. It still names a connection rather than carrying one.
+    """
+
+    connection_id: str
+    sql: str
 
 
 class LoginPayload(BaseModel):
@@ -1393,6 +1436,97 @@ def create_app(root: Path | None = None) -> FastAPI:
         the source side follows, where a saved request never sends itself.
         """
         return workbench.test_destination(destination_id)
+
+    # -- connections and datasets ------------------------------------------
+    #
+    # The source side. Both are workspace-level, both are referenced rather than
+    # copied, and both carry a draft route -- `/test` and `/preview` without an
+    # id -- because the flows they serve reach those steps *before* saving.
+
+    @app.get("/api/connections")
+    def list_connections(direction: str | None = None) -> dict[str, Any]:
+        """Every connection, or one direction's worth.
+
+        ``?direction=source`` is what a dataset's picker asks for: a query reads,
+        so a destination is not a candidate to run it on.
+        """
+        return workbench.connections(direction)
+
+    @app.post("/api/connections")
+    def create_connection(payload: ConnectionPayload) -> dict[str, Any]:
+        return workbench.create_connection(payload.model_dump())
+
+    @app.post("/api/connections/test")
+    def test_connection_draft(payload: ConnectionPayload) -> dict[str, Any]:
+        """Contact a connection that has not been saved yet.
+
+        Declared before the ``{connection_id}`` routes so that ``test`` is not
+        captured as an id. The payload has no field a credential could occupy:
+        the password still comes from the referenced profile's secret_ref, and
+        nothing about where secrets live changes because the entity is a draft.
+        """
+        return workbench.test_connection_draft(payload.model_dump())
+
+    @app.get("/api/connections/{connection_id}")
+    def get_connection(connection_id: str) -> dict[str, Any]:
+        return workbench.connection_detail(connection_id)
+
+    @app.put("/api/connections/{connection_id}")
+    def update_connection(
+        connection_id: str, payload: ConnectionPayload
+    ) -> dict[str, Any]:
+        return workbench.update_connection(connection_id, payload.model_dump())
+
+    @app.delete("/api/connections/{connection_id}")
+    def delete_connection(connection_id: str) -> dict[str, Any]:
+        """Remove a connection. Datasets on it keep their query and report the gap.
+
+        The same rule a destination follows. The response carries ``orphaned``,
+        the datasets that just lost their connection, so the interface can say so
+        rather than letting somebody find out later -- see
+        ``Workbench.delete_connection`` for why this is neither blocked nor
+        cascaded.
+        """
+        return workbench.delete_connection(connection_id)
+
+    @app.post("/api/connections/{connection_id}/test")
+    def test_connection(connection_id: str) -> dict[str, Any]:
+        """Contact the connection once, explicitly. Never a side effect of a save."""
+        return workbench.test_connection(connection_id)
+
+    @app.get("/api/datasets")
+    def list_datasets(connection_id: str | None = None) -> dict[str, Any]:
+        return workbench.datasets(connection_id)
+
+    @app.post("/api/datasets")
+    def create_dataset(payload: DatasetPayload) -> dict[str, Any]:
+        return workbench.create_dataset(payload.model_dump())
+
+    @app.post("/api/datasets/preview")
+    def preview_draft(payload: PreviewPayload) -> dict[str, Any]:
+        """Run unsaved SQL against a connection, capped at 100 rows.
+
+        Before ``{dataset_id}`` for the same reason the connection draft test is:
+        ``preview`` must not be read as an id.
+        """
+        return workbench.preview_draft(payload.connection_id, payload.sql)
+
+    @app.get("/api/datasets/{dataset_id}")
+    def get_dataset(dataset_id: str) -> dict[str, Any]:
+        return workbench.dataset_detail(dataset_id)
+
+    @app.put("/api/datasets/{dataset_id}")
+    def update_dataset(dataset_id: str, payload: DatasetPayload) -> dict[str, Any]:
+        return workbench.update_dataset(dataset_id, payload.model_dump())
+
+    @app.delete("/api/datasets/{dataset_id}")
+    def delete_dataset(dataset_id: str) -> dict[str, Any]:
+        return workbench.delete_dataset(dataset_id)
+
+    @app.post("/api/datasets/{dataset_id}/preview")
+    def preview_dataset(dataset_id: str) -> dict[str, Any]:
+        """Run a saved dataset's query, capped at 100 rows."""
+        return workbench.preview_dataset(dataset_id)
 
     @app.get("/api/projects")
     def list_projects() -> dict[str, Any]:

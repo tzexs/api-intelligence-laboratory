@@ -1,36 +1,16 @@
-"""Reaching a Snowflake destination, once, to find out whether it is there.
+"""Writing to a destination connection, once.
 
-The first destination Forge API can actually contact. Its whole job is the
-``Test Connection`` step of the create → configure → **test** → ready lifecycle:
-open a session, run ``SELECT 1``, close it, and report which of four things
-happened. It does not create tables, write rows, or hold a pool open.
+Moved here from ``lab.destinations.snowflake`` when ``Destination`` became a
+:class:`~lab.connections.model.Connection` with ``direction="destination"``.
+Nothing about the SQL changed; what changed is that the credential arrives on
+the connection itself rather than through an
+:class:`~lab.profiles.model.AuthProfile`, which was only ever an API-shaped
+entity being asked to hold one string.
 
-**Why this is not routed through ``lab.runtime``.** Every HTTP request in
-Forge API goes through ``LabClient`` because that is where the host allowlist,
-the request budget, the rate limiter, the recorder and the redactor live.
-Snowflake does not speak HTTP to us -- it speaks its own driver protocol -- so
-that path cannot carry it. What the driver does *not* get to skip is the part
-that matters:
-
-- the password is never configuration. It is resolved from the referenced
-  profile's ``secret_ref``, once, here, at the moment of connecting;
-- it is registered with a :class:`~lab.core.redaction.Redactor` **before** the
-  driver is imported, so any exception text the driver produces is scrubbed
-  before it reaches a caller, a log or an API response;
-- nothing derived from the value is returned. The result carries the account,
-  the user and the session context, which are configuration, and never the
-  credential.
-
-**Four outcomes, not two.** ``ok`` and ``failed`` are the obvious pair.
-``blocked`` means Forge API declined to try -- no profile, no secret,
-missing configuration -- which is a statement about us, not about Snowflake.
-``unsupported`` means the driver is not installed, which is a statement about
-this build. Collapsing either into ``failed`` would report "your warehouse is
-unreachable" about a warehouse nobody contacted.
-
-The driver is an optional extra (``pip install -e '.[snowflake]'``). It is
-imported inside the function so that every other part of Forge API --
-including the whole test suite -- runs without it.
+Deliberately not a pipeline. There is no schedule, no watermark, no state
+between runs, no retry and no deduplication -- the evidence needed to do those
+*correctly* is not yet available, and an incremental load built on a guessed
+record identity silently loses or duplicates rows.
 """
 
 from __future__ import annotations
@@ -43,31 +23,36 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from lab.core.redaction import Redactor
-from lab.destinations.model import SNOWFLAKE, Destination
-from lab.profiles.model import DESTINATION, AuthProfile
+from lab.connections.model import Connection
+from lab.connections.snowflake import test_connection
+from lab.warehouse.snowflake import (
+    BLOCKED,
+    FAILED,
+    OK,
+    UNSUPPORTED,
+    CredentialUnavailable,
+    credential_for,
+    open_session,
+)
 
-#: What the test is allowed to run. A literal, not a parameter: this function
-#: exists to prove a session can be opened, and anything else would make it a
-#: query interface nobody asked for.
-PROBE = "SELECT 1"
-
-OK = "ok"
-FAILED = "failed"
-BLOCKED = "blocked"
-UNSUPPORTED = "unsupported"
-
-#: Profile types this destination can actually present. Snowflake authenticates
-#: a session with a user and a password: the user is connection metadata and
-#: lives in ``config``, the password is the profile's ``secret_ref``. So only a
-#: ``basic`` profile fits.
-#:
-#: This is a fact about Snowflake's connection mechanism, not a preference. An
-#: ``api_key_query`` profile describes a key sent as a URL parameter -- there is
-#: no URL here, and offering one as a warehouse credential invites somebody to
-#: select a credential that cannot work and to read the refusal as their
-#: password being wrong.
-USABLE_PROFILE_TYPES: frozenset[str] = frozenset({"basic"})
+__all__ = [
+    "APPEND",
+    "BLOCKED",
+    "FAILED",
+    "INSERT_CHUNK",
+    "OK",
+    "PROVENANCE_COLUMNS",
+    "RECORD_COLUMN",
+    "REPLACE",
+    "UNSUPPORTED",
+    "WRITE_MODES",
+    "LoadResult",
+    "create_schema_sql",
+    "create_table_sql",
+    "insert_sql",
+    "load",
+    "qualified_parts",
+]
 
 #: How a load treats what is already in the table.
 APPEND = "append"
@@ -100,190 +85,6 @@ PROVENANCE_COLUMNS: tuple[tuple[str, str], ...] = (
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*){0,2}$")
 
 
-@dataclass(frozen=True)
-class SnowflakeTestResult:
-    """What happened when we tried. Never carries a credential.
-
-    ``context`` echoes the connection configuration back so an operator can see
-    *which* warehouse answered -- account, user, and whichever session keys were
-    set. It is built from ``destination.config``, which structurally cannot hold
-    a secret, plus the profile id, which is a reference.
-    """
-
-    status: str
-    detail: str
-    destination_id: str
-    context: dict[str, str] = field(default_factory=dict)
-    auth_profile_id: str | None = None
-
-    @property
-    def reached(self) -> bool:
-        """Whether Snowflake itself answered. Only ``ok`` means it did."""
-        return self.status == OK
-
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "status": self.status,
-            "reached": self.reached,
-            "detail": self.detail,
-            "destination_id": self.destination_id,
-            "auth_profile_id": self.auth_profile_id,
-            "context": dict(sorted(self.context.items())),
-            "probe": PROBE,
-        }
-
-
-def _blocked(destination: Destination, detail: str, profile_id: str | None = None):
-    return SnowflakeTestResult(
-        status=BLOCKED, detail=detail, destination_id=destination.id,
-        context={k: v for k, v in sorted(destination.config.items())},
-        auth_profile_id=profile_id,
-    )
-
-
-def _default_connect(**parameters: Any) -> Any:  # pragma: no cover - needs the driver
-    import snowflake.connector  # noqa: PLC0415  (optional extra, imported on use)
-
-    return snowflake.connector.connect(**parameters)
-
-
-def test_connection(
-    destination: Destination,
-    profile: AuthProfile | None,
-    *,
-    resolve_secret: Callable[[str], str | None] | None = None,
-    connect: Callable[..., Any] | None = None,
-) -> SnowflakeTestResult:
-    """Open a Snowflake session, run :data:`PROBE`, and report what happened.
-
-    ``connect`` and ``resolve_secret`` are injectable so the whole decision tree
-    is testable without a warehouse or a driver. The default ``connect`` imports
-    the optional driver; the default ``resolve_secret`` uses Forge API's
-    own resolver, which is the same one an API request goes through.
-    """
-    if destination.type != SNOWFLAKE:
-        return _blocked(
-            destination,
-            f"{destination.id!r} is a {destination.type!r} destination; "
-            f"this tests {SNOWFLAKE!r} only",
-        )
-
-    if missing := destination.missing_config:
-        return _blocked(
-            destination,
-            f"not configured yet: {', '.join(missing)} still needed before a "
-            f"connection can be attempted",
-        )
-
-    if profile is None:
-        return _blocked(
-            destination,
-            "no authentication profile is selected, so there is no credential to "
-            "present. This is a configuration gap, not a failure to connect",
-        )
-
-    if not profile.usable_for(DESTINATION):
-        return _blocked(
-            destination,
-            f"profile {profile.id!r} is declared for the {profile.category!r} side "
-            f"and cannot authenticate a destination",
-            profile.id,
-        )
-
-    if profile.type not in USABLE_PROFILE_TYPES:
-        return _blocked(
-            destination,
-            f"profile {profile.id!r} is a {profile.type!r} configuration, and "
-            f"Snowflake authenticates with a user and a password. Types that fit: "
-            f"{sorted(USABLE_PROFILE_TYPES)}",
-            profile.id,
-        )
-
-    if not profile.secret_ref:
-        return _blocked(
-            destination,
-            f"profile {profile.id!r} names no secret_ref, so no password can be "
-            f"resolved for it",
-            profile.id,
-        )
-
-    resolver = resolve_secret
-    if resolver is None:  # pragma: no cover - exercised via injection in tests
-        from lab.runtime.secrets import default_resolver
-
-        resolver = default_resolver().resolve
-
-    redactor = Redactor()
-    try:
-        password = resolver(profile.secret_ref)
-    except Exception as exc:
-        return _blocked(
-            destination,
-            f"the credential behind {profile.secret_ref!r} could not be resolved: "
-            f"{redactor.text(f'{type(exc).__name__}: {exc}')}. Nothing was sent",
-            profile.id,
-        )
-
-    if not password:
-        return _blocked(
-            destination,
-            f"no value is available at {profile.secret_ref!r}. Nothing was sent",
-            profile.id,
-        )
-
-    # Registered before the driver exists, so a driver exception that quotes the
-    # password cannot carry it out of this function.
-    redactor.register(password)
-
-    context = {k: v for k, v in sorted(destination.config.items())}
-    parameters = {**destination.config, "password": password}
-    opener = connect or _default_connect
-
-    try:
-        connection = opener(**parameters)
-    except ImportError as exc:
-        return SnowflakeTestResult(
-            status=UNSUPPORTED,
-            detail=(
-                "the Snowflake driver is not installed in this build, so the "
-                "connection could not be attempted. Install the optional extra: "
-                f"pip install -e '.[snowflake]' ({redactor.text(str(exc))})"
-            ),
-            destination_id=destination.id, context=context, auth_profile_id=profile.id,
-        )
-    except Exception as exc:
-        return SnowflakeTestResult(
-            status=FAILED,
-            detail=redactor.text(f"{type(exc).__name__}: {exc}"),
-            destination_id=destination.id, context=context, auth_profile_id=profile.id,
-        )
-
-    try:
-        cursor = connection.cursor()
-        try:
-            cursor.execute(PROBE)
-            cursor.fetchone()
-        finally:
-            cursor.close()
-    except Exception as exc:
-        return SnowflakeTestResult(
-            status=FAILED,
-            detail=redactor.text(
-                f"connected, but {PROBE} failed: {type(exc).__name__}: {exc}"),
-            destination_id=destination.id, context=context, auth_profile_id=profile.id,
-        )
-    finally:
-        # A session left open is a real cost on a trial account, and closing is
-        # not allowed to change what we report about the connection itself.
-        with contextlib.suppress(Exception):
-            connection.close()
-
-    return SnowflakeTestResult(
-        status=OK,
-        detail=f"connected and {PROBE} returned",
-        destination_id=destination.id, context=context, auth_profile_id=profile.id,
-    )
-
 
 # ---------------------------------------------------------------------------
 # Loading
@@ -300,13 +101,13 @@ class LoadResult:
 
     status: str
     detail: str
-    destination_id: str
+    connection_id: str
     table: str | None = None
     rows_loaded: int = 0
     rows_offered: int = 0
     mode: str = APPEND
     context: dict[str, str] = field(default_factory=dict)
-    auth_profile_id: str | None = None
+    secret_ref: str | None = None
     statements: tuple[str, ...] = ()
 
     @property
@@ -318,8 +119,8 @@ class LoadResult:
             "status": self.status,
             "loaded": self.loaded,
             "detail": self.detail,
-            "destination_id": self.destination_id,
-            "auth_profile_id": self.auth_profile_id,
+            "connection_id": self.connection_id,
+            "secret_ref": self.secret_ref,
             "table": self.table,
             "rows_loaded": self.rows_loaded,
             "rows_offered": self.rows_offered,
@@ -408,8 +209,7 @@ def insert_sql(table: str, rows: int = 1) -> str:
 
 
 def load(
-    destination: Destination,
-    profile: AuthProfile | None,
+    connection: Connection,
     records: list[Any],
     *,
     table: str,
@@ -434,12 +234,12 @@ def load(
     sense this function can honestly offer: the table ends up holding exactly
     what this load put there.
     """
-    context = {k: v for k, v in sorted(destination.config.items())}
+    context = {k: v for k, v in sorted(connection.config.items())}
 
-    def blocked(detail: str, profile_id: str | None = None) -> LoadResult:
-        return LoadResult(status=BLOCKED, detail=detail, destination_id=destination.id,
+    def blocked(detail: str) -> LoadResult:
+        return LoadResult(status=BLOCKED, detail=detail, connection_id=connection.id,
                           table=table, mode=mode, rows_offered=len(records),
-                          context=context, auth_profile_id=profile_id)
+                          context=context, secret_ref=connection.secret_ref)
 
     if mode not in WRITE_MODES:
         return blocked(f"unknown write mode {mode!r}; known: {sorted(WRITE_MODES)}")
@@ -450,41 +250,35 @@ def load(
         )
 
     # The same guard chain the connection test uses, and for the same reasons.
-    probe = test_connection(destination, profile,
+    probe = test_connection(connection,
                             resolve_secret=resolve_secret, connect=connect)
     if probe.status != OK:
         return LoadResult(
             status=probe.status,
             detail=(f"the destination did not answer, so nothing was written: "
                     f"{probe.detail}"),
-            destination_id=destination.id, table=table, mode=mode,
+            connection_id=connection.id, table=table, mode=mode,
             rows_offered=len(records), context=context,
-            auth_profile_id=probe.auth_profile_id,
+            secret_ref=connection.secret_ref,
         )
 
     if not records:
         return LoadResult(
             status=OK,
             detail="no records to load. The table was left exactly as it was",
-            destination_id=destination.id, table=table, mode=mode,
-            context=context, auth_profile_id=probe.auth_profile_id,
+            connection_id=connection.id, table=table, mode=mode,
+            context=context, secret_ref=connection.secret_ref,
         )
 
     # Resolved a second time rather than carried out of the probe: a credential
     # that has been in a local variable across a network round trip is a
     # credential with a longer life than it needs.
-    resolver = resolve_secret
-    if resolver is None:  # pragma: no cover - exercised via injection in tests
-        from lab.runtime.secrets import default_resolver
-
-        resolver = default_resolver().resolve
-
-    redactor = Redactor()
-    password = resolver(profile.secret_ref) if profile and profile.secret_ref else None
-    if not password:
+    try:
+        credential = credential_for(connection.secret_ref, resolve_secret=resolve_secret)
+    except CredentialUnavailable:
         return blocked("the credential could not be resolved a second time; nothing "
-                       "was written", profile.id if profile else None)
-    redactor.register(password)
+                       "was written")
+    redactor = credential.redactor
 
     loaded_at = datetime.now(UTC).replace(tzinfo=None)
     rows = [
@@ -507,12 +301,11 @@ def load(
     if mode == REPLACE:
         statements.append(f"TRUNCATE TABLE {table}")
 
-    opener = connect or _default_connect
-    connection = opener(**{**destination.config, "password": password})
+    session = open_session(connection.config, credential, connect=connect)
     written = 0
     schema_note: str | None = None
     try:
-        cursor = connection.cursor()
+        cursor = session.cursor()
         try:
             if schema_ddl is not None:
                 try:
@@ -542,23 +335,23 @@ def load(
         return LoadResult(
             status=FAILED,
             detail=detail,
-            destination_id=destination.id, table=table, mode=mode,
+            connection_id=connection.id, table=table, mode=mode,
             rows_loaded=written, rows_offered=len(records), context=context,
-            auth_profile_id=probe.auth_profile_id,
+            secret_ref=connection.secret_ref,
             statements=tuple(([schema_ddl] if schema_ddl else [])
                              + statements + [insert_sql(table)]),
         )
     finally:
         with contextlib.suppress(Exception):
-            connection.close()
+            session.close()
 
     return LoadResult(
         status=OK,
         detail=(f"{written} row(s) written to {table} in {mode} mode"
                 + (f" — {schema_note}" if schema_note else "")),
-        destination_id=destination.id, table=table, mode=mode,
+        connection_id=connection.id, table=table, mode=mode,
         rows_loaded=written, rows_offered=len(records), context=context,
-        auth_profile_id=probe.auth_profile_id,
+        secret_ref=connection.secret_ref,
         statements=tuple(([schema_ddl] if schema_ddl else [])
                          + statements + [insert_sql(table)]),
     )

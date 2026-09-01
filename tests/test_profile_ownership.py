@@ -17,7 +17,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from lab.destinations import Destination, create_destination, load_destinations
+from lab.connections import Connection, create_connection, load_connections
 from lab.profiles import AuthProfile, ProfileError
 from lab.profiles import registry as profiles
 from lab.workbench.app import create_app
@@ -217,7 +217,7 @@ def test_there_is_exactly_one_authentication_profile_model():
     from lab.workbench import service
 
     assert service.AuthProfile is Canonical
-    assert Destination.model_fields["auth_profile_id"].annotation == (str | None)
+    assert "auth_profile_id" not in Connection.model_fields
 
 
 # ---------------------------------------------------------------------------
@@ -322,25 +322,34 @@ def yaml_profiles(corpus: Path):
 # ---------------------------------------------------------------------------
 
 
-def test_a_destination_references_the_same_profile_a_request_does(root: Path):
-    """The claim this phase stakes: one profile, either side of the pipeline."""
-    profile = profiles.create_profile(
-        root, AuthProfile(id="pending", name="Company Key", type="api_key_header",
-                          parameter="X-API-Key", secret_ref="env:COMPANY_KEY"))
-    destination = create_destination(
-        root, Destination(id="pending", name="Warehouse", type="http",
-                          config={"url": "https://sink.invalid"},
-                          auth_profile_id=profile.id))
+def test_a_destination_names_its_own_credential_and_not_a_profile(root: Path):
+    """The claim this phase *retired*.
 
-    assert destination.auth_profile_id == profile.id
-    # And it resolves through the same registry, with no project involved.
-    assert profiles.load_profile(root, destination.auth_profile_id).name == "Company Key"
+    A destination used to reference the same AuthProfile a request does — one
+    profile, either side of the pipeline. That was right while both sides were
+    APIs and wrong once one side was a warehouse: a profile describes an
+    authentication *scheme*, and a warehouse has none. It wants a user, which is
+    connection metadata, and a password, which is a reference. So the reference
+    lives on the connection and the profile is left to the APIs it was built for.
+    """
+    destination = create_connection(
+        root, Connection(id="pending", name="Warehouse", direction="destination",
+                         type="snowflake",
+                         config={"account": "ab12345", "user": "LOADER"},
+                         secret_ref="env:COMPANY_KEY"))
+
+    assert destination.secret_ref == "env:COMPANY_KEY"
+    assert destination.direction == "destination"
+    assert "auth_profile_id" not in Connection.model_fields
 
 
-def test_a_destination_has_nowhere_to_put_a_credential():
-    for field in ("secret", "token", "password", "secret_ref"):
+def test_a_destination_has_nowhere_to_put_a_credential_value():
+    """``secret_ref`` is absent from this list: it is a reference, and it is now
+    the connection's own field. What stays refused is every field a *value*
+    could sit in."""
+    for field in ("secret", "token", "password", "auth_profile_id"):
         with pytest.raises(ValueError, match=field):
-            Destination(**{"id": "x", "name": "x", field: "hunter2"})
+            Connection(**{"id": "x", "name": "x", field: "hunter2"})
 
 
 def test_an_unknown_destination_type_is_refused():
@@ -352,27 +361,30 @@ def test_an_unknown_destination_type_is_refused():
     integration needs it rather than in advance.
     """
     for absent in ("databricks", "bigquery", "postgres", "s3"):
-        with pytest.raises(ValueError, match="unknown destination type"):
-            Destination(id="x", name="x", type=absent)
+        with pytest.raises(ValueError, match="unknown connection type"):
+            Connection(id="x", name="x", type=absent)
 
 
 def test_snowflake_is_supported_and_its_config_keys_are_known():
     """The extension point, exercised. A typo is caught; a credential has nowhere to go."""
-    warehouse = Destination(id="wh", name="Warehouse", type="snowflake",
+    warehouse = Connection(id="wh", name="Warehouse", type="snowflake",
                             config={"account": "ab12345", "user": "LOADER"})
     assert warehouse.missing_config == ()
 
     with pytest.raises(ValueError, match="unknown snowflake config key"):
-        Destination(id="wh", name="W", type="snowflake",
+        Connection(id="wh", name="W", type="snowflake",
                     config={"account": "a", "user": "u", "passwrod": "oops"})
     # Not even under a plausible name: config is metadata, credentials are not.
     with pytest.raises(ValueError, match="unknown snowflake config key"):
-        Destination(id="wh", name="W", type="snowflake",
+        Connection(id="wh", name="W", type="snowflake",
                     config={"account": "a", "user": "u", "password": "hunter2"})
 
 
-def test_destinations_are_stored_beside_profiles_not_inside_a_project(root: Path):
-    create_destination(root, Destination(id="pending", name="Warehouse"))
-    assert (root / "destinations" / "warehouse.yaml").exists()
+def test_connections_are_stored_beside_profiles_not_inside_a_project(root: Path):
+    """One directory for both directions, since there is one entity now."""
+    create_connection(root, Connection(id="pending", name="Warehouse",
+                                       direction="destination"))
+    assert (root / "connections" / "warehouse.yaml").exists()
+    assert not (root / "destinations").exists()
     assert not (root / "projects").exists()
-    assert [d.id for d in load_destinations(root).destinations] == ["warehouse"]
+    assert [d.id for d in load_connections(root).connections] == ["warehouse"]

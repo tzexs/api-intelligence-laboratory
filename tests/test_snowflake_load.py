@@ -23,9 +23,8 @@ from typing import Any
 
 import pytest
 
-from lab.core.paths import records_at, resolve
-from lab.destinations import Destination
-from lab.destinations.snowflake import (
+from lab.connections import Connection
+from lab.connections.load import (
     APPEND,
     BLOCKED,
     FAILED,
@@ -39,6 +38,7 @@ from lab.destinations.snowflake import (
     load,
     qualified_parts,
 )
+from lab.core.paths import records_at, resolve
 from lab.profiles import AuthProfile
 
 CONFIG = {"account": "ab12345.eu-west-1", "user": "LOADER", "warehouse": "WH"}
@@ -48,9 +48,11 @@ TABLE = "RAW.PUBLIC.CHARGE_POINTS"
 RECORDS = [{"ID": 1, "Title": "Alpha"}, {"ID": 2, "Title": "Beta"}]
 
 
-def destination(**overrides: Any) -> Destination:
-    return Destination(id="wh", name="Warehouse", type="snowflake",
-                       config=dict(CONFIG), auth_profile_id="wh-login", **overrides)
+def destination(**overrides: Any) -> Connection:
+    fields = {"id": "wh", "name": "Warehouse", "direction": "destination",
+              "type": "snowflake", "config": dict(CONFIG),
+              "secret_ref": "env:SNOWFLAKE_PASSWORD"}
+    return Connection(**{**fields, **overrides})
 
 
 def profile(**overrides: Any) -> AuthProfile:
@@ -180,7 +182,7 @@ def test_many_records_travel_in_one_bound_statement():
     assert sql.count("PARSE_JSON") == 1  # one projection, many rows
 
     connection = FakeConnection()
-    load(destination(), profile(), RECORDS, table=TABLE,
+    load(destination(), RECORDS, table=TABLE,
          resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
     inserts = [s for s in connection.executed if s.startswith("INSERT")]
     assert len(inserts) == 1
@@ -194,7 +196,7 @@ def test_many_records_travel_in_one_bound_statement():
 
 def test_a_successful_load_writes_one_row_per_record():
     connection = FakeConnection()
-    result = load(destination(), profile(), RECORDS, table=TABLE,
+    result = load(destination(), RECORDS, table=TABLE,
                   source_api="ocm", source_endpoint="get__poi",
                   run_id="run-1", interaction_id="int-1", dataset_path="$.data",
                   resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
@@ -217,7 +219,7 @@ def test_a_successful_load_writes_one_row_per_record():
 
 def test_replace_truncates_first_so_rerunning_is_idempotent():
     connection = FakeConnection()
-    result = load(destination(), profile(), RECORDS, table=TABLE, mode=REPLACE,
+    result = load(destination(), RECORDS, table=TABLE, mode=REPLACE,
                   resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
 
     assert result.status == OK and result.mode == REPLACE
@@ -249,7 +251,7 @@ def test_a_load_creates_the_schema_before_the_table():
     is not there, and making somebody go and create it by hand is exactly the
     work the load exists to do."""
     connection = FakeConnection()
-    load(destination(), profile(), RECORDS, table="DB.SCH.T",
+    load(destination(), RECORDS, table="DB.SCH.T",
          resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
 
     ddl = [s for s in connection.executed if s.startswith("CREATE")]
@@ -265,7 +267,7 @@ def test_the_database_is_never_created():
     else administers.
     """
     connection = FakeConnection()
-    load(destination(), profile(), RECORDS, table="DB.SCH.T",
+    load(destination(), RECORDS, table="DB.SCH.T",
          resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
     assert not any("CREATE DATABASE" in s for s in connection.executed)
 
@@ -275,7 +277,7 @@ def test_the_record_crosses_unchanged_and_no_schema_is_inferred():
     awkward = [{"id": 1, "nested": {"a": [1, 2]}, "null_field": None, "ratio": 0.5},
                {"id": 2, "extra_field_only_here": True}]
     connection = FakeConnection()
-    load(destination(), profile(), awkward, table=TABLE,
+    load(destination(), awkward, table=TABLE,
          resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
 
     sent = [json.loads(row[0]) for row in connection.rows]
@@ -288,7 +290,7 @@ def test_the_record_crosses_unchanged_and_no_schema_is_inferred():
 
 def test_an_empty_dataset_writes_nothing_and_is_not_an_error():
     connection = FakeConnection()
-    result = load(destination(), profile(), [], table=TABLE,
+    result = load(destination(), [], table=TABLE,
                   resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
 
     assert result.status == OK and result.rows_loaded == 0
@@ -297,7 +299,7 @@ def test_an_empty_dataset_writes_nothing_and_is_not_an_error():
     # And in replace mode too: a load with nothing to write must not empty a
     # table on the strength of a request that returned no rows.
     connection = FakeConnection()
-    load(destination(), profile(), [], table=TABLE, mode=REPLACE,
+    load(destination(), [], table=TABLE, mode=REPLACE,
          resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
     assert not any("TRUNCATE" in s for s in connection.executed)
 
@@ -312,7 +314,7 @@ def test_nothing_is_written_when_the_destination_did_not_answer():
     def refuse(**_: Any):
         raise RuntimeError("250001: could not connect")
 
-    result = load(destination(), profile(), RECORDS, table=TABLE,
+    result = load(destination(), RECORDS, table=TABLE,
                   resolve_secret=lambda ref: PASSWORD, connect=refuse)
     assert result.status == FAILED and result.loaded is False
     assert result.rows_loaded == 0
@@ -323,7 +325,7 @@ def test_a_missing_driver_blocks_the_load_as_unsupported():
     def absent(**_: Any):
         raise ImportError("No module named 'snowflake'")
 
-    result = load(destination(), profile(), RECORDS, table=TABLE,
+    result = load(destination(), RECORDS, table=TABLE,
                   resolve_secret=lambda ref: PASSWORD, connect=absent)
     assert result.status == UNSUPPORTED and result.rows_loaded == 0
 
@@ -335,7 +337,7 @@ def test_a_missing_driver_blocks_the_load_as_unsupported():
 def test_a_table_name_that_is_not_a_plain_identifier_is_refused(bad: str):
     """The table is interpolated into DDL; there is no bind parameter for one."""
     connection = FakeConnection()
-    result = load(destination(), profile(), RECORDS, table=bad,
+    result = load(destination(), RECORDS, table=bad,
                   resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
     assert result.status == BLOCKED
     assert "plain Snowflake identifier" in result.detail
@@ -344,25 +346,40 @@ def test_a_table_name_that_is_not_a_plain_identifier_is_refused(bad: str):
 
 def test_an_unknown_write_mode_is_refused_before_connecting():
     connection = FakeConnection()
-    result = load(destination(), profile(), RECORDS, table=TABLE, mode="upsert",
+    result = load(destination(), RECORDS, table=TABLE, mode="upsert",
                   resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
     assert result.status == BLOCKED
     assert "unknown write mode" in result.detail
     assert connection.executed == []
 
 
-def test_a_source_side_profile_cannot_authenticate_a_load():
-    connection = FakeConnection()
-    result = load(destination(), profile(category="source"), RECORDS, table=TABLE,
-                  resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
+def test_a_load_without_a_credential_reference_writes_nothing():
+    """The side check this replaced.
+
+    A source-side profile offered as a warehouse credential used to be the
+    refusal here. A connection names its own reference now, so the mis-selection
+    has no form to take; what remains is the honest gap — no reference, nothing
+    sent.
+    """
+    calls: list[Any] = []
+
+    def connect(**parameters: Any):
+        calls.append(parameters)
+        raise AssertionError("should not have been reached")
+
+    result = load(destination(secret_ref=None), RECORDS, table=TABLE,
+                  resolve_secret=lambda ref: "s3cret-value-long", connect=connect)
+
     assert result.status == BLOCKED
-    assert connection.executed == []
+    assert result.rows_loaded == 0
+    assert calls == []
+
 
 
 def test_a_password_never_reaches_a_load_result():
     """The property that matters most, on the write path as well as the test path."""
     connection = FakeConnection(fail_on="INSERT")
-    result = load(destination(), profile(), RECORDS, table=TABLE,
+    result = load(destination(), RECORDS, table=TABLE,
                   resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
 
     assert result.status == FAILED
@@ -376,7 +393,7 @@ def test_a_password_never_reaches_a_load_result():
 def test_the_result_reports_what_the_driver_said_not_what_we_sent():
     """A partial write must not be reported as a whole one."""
     connection = FakeConnection()
-    result = load(destination(), profile(), RECORDS, table=TABLE,
+    result = load(destination(), RECORDS, table=TABLE,
                   resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
     assert result.rows_loaded == 2
 
@@ -418,7 +435,7 @@ def test_a_schema_that_cannot_be_created_does_not_fail_the_load():
     would break precisely the case that needed no help.
     """
     connection = SchemaRefusingConnection()
-    result = load(destination(), profile(), RECORDS, table="DB.TEST.T",
+    result = load(destination(), RECORDS, table="DB.TEST.T",
                   resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
 
     assert result.status == OK and result.rows_loaded == 2
@@ -435,7 +452,7 @@ def test_a_genuinely_absent_schema_still_fails_on_the_table():
     message that describes it, and that is the accurate one to show.
     """
     connection = SchemaRefusingConnection(fail_on="CREATE TABLE")
-    result = load(destination(), profile(), RECORDS, table="DB.TEST.T",
+    result = load(destination(), RECORDS, table="DB.TEST.T",
                   resolve_secret=lambda ref: PASSWORD, connect=connector(connection))
 
     assert result.status == FAILED and result.rows_loaded == 0

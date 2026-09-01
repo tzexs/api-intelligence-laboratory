@@ -1,0 +1,22 @@
+# A connection: how Forge API reaches a system data is read out of.
+#
+# `auth_profile_id` is a reference to a workspace profile. No credential lives
+# here, and there is no field one could occupy — the password is resolved from
+# the profile's secret_ref at the moment of connecting.
+
+id: snow1
+name: snow1
+description: null
+direction: source
+type: snowflake
+config:
+  account: RWTNKJU-CT01850
+  user: tzexs
+  warehouse: APP_TEST_WH
+  database: DATA_INTEGRATION_PLATFORM
+  schema: TEST
+  role: APP_TEST_ROLE
+secret_ref: env:SNOWFLAKE_PASSWORD
+notes: null
+created_at: '2026-09-01T00:18:30.293951+00:00'
+updated_at: '2026-09-01T00:18:30.293975+00:00'

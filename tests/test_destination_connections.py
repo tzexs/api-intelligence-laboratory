@@ -34,17 +34,17 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from lab.destinations import Destination
-from lab.destinations import registry as destinations_mod
-from lab.destinations.snowflake import BLOCKED, FAILED, OK, PROBE, UNSUPPORTED
+from lab.connections import Connection
+from lab.connections import registry as connections_mod
 
 # Aliased: pytest collects any module-level name beginning with `test_`, and the
 # function under test is called `test_connection` because that is what the
 # product calls the action.
-from lab.destinations.snowflake import test_connection as run_connection_test
+from lab.connections.snowflake import test_connection as run_connection_test
 from lab.profiles import AuthProfile
 from lab.profiles import registry as profiles_mod
 from lab.projects import registry as projects_mod
+from lab.warehouse.snowflake import BLOCKED, FAILED, OK, PROBE, UNSUPPORTED
 from lab.workbench.app import create_app
 
 BASE = "https://api.demo.invalid"
@@ -93,15 +93,10 @@ def make_saved_request(client: TestClient, project_id: str, name: str = "Things"
     }).json()["id"]
 
 
-def make_destination_profile(client: TestClient, **fields: Any) -> dict[str, Any]:
-    payload = {"name": "Warehouse Login", "type": "basic", "category": "destination",
-               "secret_ref": "env:SNOWFLAKE_PASSWORD", **fields}
-    return client.post("/api/profiles", json=payload).json()
-
-
 def make_destination(client: TestClient, project_id: str, **fields: Any) -> dict[str, Any]:
     payload = {"name": "Analytics Warehouse", "type": "snowflake",
-               "config": dict(SNOWFLAKE_CONFIG), **fields}
+               "config": dict(SNOWFLAKE_CONFIG),
+               "secret_ref": "env:SNOWFLAKE_PASSWORD", **fields}
     created = client.post("/api/destinations", json=payload).json()
     client.post(f"/api/projects/{project_id}/destinations",
                 json={"destination_id": created["id"]})
@@ -117,8 +112,6 @@ def test_several_projects_each_hold_their_own_connections(client: TestClient, co
     """Acceptance 1. Two projects, two sets of references, one workspace."""
     alpha, beta = make_project(client, "Alpha"), make_project(client, "Beta")
     assert alpha != beta
-
-    profile = make_destination_profile(client)
     warehouse = make_destination(client, alpha)
 
     alpha_view = client.get(f"/api/projects/{alpha}").json()
@@ -128,10 +121,10 @@ def test_several_projects_each_hold_their_own_connections(client: TestClient, co
     assert [d["destination_id"] for d in alpha_view["destinations"]] == [warehouse["id"]]
     assert beta_view["destinations"] == []
 
-    # One definition on disk, referenced from one project so far.
-    assert len(list((corpus / "destinations").glob("*.yaml"))) == 1
-    assert len(list((corpus / "profiles").glob("*.yaml"))) == 1
-    assert profile["category"] == "destination"
+    # One definition on disk, referenced from one project so far — and no
+    # profile was created, because a destination names its own credential.
+    assert len(list((corpus / "connections").glob("*.yaml"))) == 1
+    assert not (corpus / "profiles").exists()
 
 
 def test_one_destination_serves_several_projects_without_being_copied(
@@ -143,7 +136,7 @@ def test_one_destination_serves_several_projects_without_being_copied(
     client.post(f"/api/projects/{beta}/destinations",
                 json={"destination_id": warehouse["id"]})
 
-    assert len(list((corpus / "destinations").glob("*.yaml"))) == 1
+    assert len(list((corpus / "connections").glob("*.yaml"))) == 1
     for project_id in (alpha, beta):
         view = client.get(f"/api/projects/{project_id}").json()
         assert [d["destination_id"] for d in view["destinations"]] == [warehouse["id"]]
@@ -184,53 +177,31 @@ def test_a_snowflake_destination_persists_its_configuration(
 ):
     """Acceptance 6 and 7. Metadata on disk, credential nowhere near it."""
     project_id = make_project(client)
-    profile = make_destination_profile(client)
-    created = make_destination(client, project_id, auth_profile_id=profile["id"])
+    created = make_destination(client, project_id)
 
     assert created["type"] == "snowflake"
     assert created["config"]["account"] == "ab12345.eu-west-1"
     assert created["missing_config"] == []
 
-    raw = yaml.safe_load((corpus / "destinations" / f"{created['id']}.yaml").read_text("utf-8"))
+    raw = yaml.safe_load((corpus / "connections" / f"{created['id']}.yaml").read_text("utf-8"))
     assert raw["config"] == SNOWFLAKE_CONFIG
-    assert raw["auth_profile_id"] == profile["id"]
-    for leaked in ("password", "secret", "secret_ref", "token", "private_key"):
+    assert raw["secret_ref"] == "env:SNOWFLAKE_PASSWORD"
+    # The reference is here and is meant to be; no value is, anywhere.
+    for leaked in ("password", "secret", "token", "private_key", "auth_profile_id"):
         assert leaked not in raw
         assert leaked not in raw["config"]
 
 
-def test_a_destination_references_a_destination_profile(client: TestClient):
-    """Acceptance 5, and the side check that makes the category mean something."""
+def test_a_destination_names_its_own_credential(client: TestClient):
+    """No profile in the path at all now."""
     project_id = make_project(client)
-    profile = make_destination_profile(client)
-    created = make_destination(client, project_id, auth_profile_id=profile["id"])
+    created = make_destination(client, project_id)
 
-    assert created["auth_profile_id"] == profile["id"]
+    assert created["secret_ref"] == "env:SNOWFLAKE_PASSWORD"
+    assert created["direction"] == "destination"
     assert created["auth"]["state"] == "ok"
     assert created["ready_to_test"] is True
 
-
-def test_a_source_profile_cannot_authenticate_a_destination(client: TestClient):
-    """The distinction §5 asks for, enforced where the profile is referenced.
-
-    One model, as Phase 3.0 requires. The side is not lost: a source-only profile
-    selected here is reported as the wrong side rather than accepted, and the
-    destination is not ready to test.
-    """
-    project_id = make_project(client)
-    client.post("/api/profiles", json={
-        "name": "Source Only", "type": "bearer", "category": "source",
-        "secret_ref": "env:SRC"})
-    created = make_destination(client, project_id, auth_profile_id="source-only")
-
-    assert created["auth"]["state"] == "wrong_side"
-    assert "cannot authenticate a destination" in created["auth"]["detail"]
-    assert created["ready_to_test"] is False
-
-    # And the test refuses to send anything.
-    result = client.post(f"/api/destinations/{created['id']}/test").json()
-    assert result["status"] == BLOCKED
-    assert result["reached"] is False
 
 
 def test_an_existing_profile_without_a_category_still_works_everywhere(root: Path):
@@ -255,16 +226,11 @@ def test_an_existing_profile_without_a_category_still_works_everywhere(root: Pat
 # ---------------------------------------------------------------------------
 
 
-def snowflake_destination(**overrides: Any) -> Destination:
-    return Destination(id="wh", name="Warehouse", type="snowflake",
-                       config=dict(SNOWFLAKE_CONFIG),
-                       auth_profile_id="warehouse-login", **overrides)
-
-
-def destination_profile(**overrides: Any) -> AuthProfile:
-    fields = {"id": "warehouse-login", "name": "Warehouse Login", "type": "basic",
-              "category": "destination", "secret_ref": "env:SNOWFLAKE_PASSWORD"}
-    return AuthProfile(**{**fields, **overrides})
+def snowflake_destination(**overrides: Any) -> Connection:
+    fields = {"id": "wh", "name": "Warehouse", "direction": "destination",
+              "type": "snowflake", "config": dict(SNOWFLAKE_CONFIG),
+              "secret_ref": "env:SNOWFLAKE_PASSWORD"}
+    return Connection(**{**fields, **overrides})
 
 
 class FakeCursor:
@@ -306,7 +272,7 @@ def test_a_successful_connection_test_runs_exactly_one_probe():
         return connection
 
     result = run_connection_test(
-        snowflake_destination(), destination_profile(),
+        snowflake_destination(),
         resolve_secret=lambda ref: "s3cret-value-long-enough",
         connect=connect,
     )
@@ -335,7 +301,7 @@ def test_a_snowflake_password_never_reaches_an_api_response():
         raise RuntimeError(f"250001: could not connect: password {password} rejected")
 
     result = run_connection_test(
-        snowflake_destination(), destination_profile(),
+        snowflake_destination(),
         resolve_secret=lambda ref: password, connect=connect,
     )
 
@@ -355,7 +321,7 @@ def test_a_snowflake_password_never_reaches_an_api_response():
 def test_a_probe_failure_is_distinguished_from_a_connect_failure():
     """Connected-but-broken is not the same finding as could-not-connect."""
     result = run_connection_test(
-        snowflake_destination(), destination_profile(),
+        snowflake_destination(),
         resolve_secret=lambda ref: "s3cret-value-long-enough",
         connect=lambda **_: FakeConnection(fail=True),
     )
@@ -369,7 +335,7 @@ def test_a_missing_driver_is_unsupported_not_failed():
         raise ImportError("No module named 'snowflake'")
 
     result = run_connection_test(
-        snowflake_destination(), destination_profile(),
+        snowflake_destination(),
         resolve_secret=lambda ref: "s3cret-value-long-enough", connect=connect,
     )
     assert result.status == UNSUPPORTED and result.reached is False
@@ -377,19 +343,18 @@ def test_a_missing_driver_is_unsupported_not_failed():
 
 
 @pytest.mark.parametrize(
-    ("destination", "profile", "secret", "expected"),
+    ("destination", "secret", "expected"),
     [
-        (snowflake_destination(), None, "x" * 12, "no authentication profile"),
-        (snowflake_destination(), destination_profile(secret_ref=None), "x" * 12,
-         "names no secret_ref"),
-        (snowflake_destination(), destination_profile(), None, "no value is available"),
-        (Destination(id="wh", name="W", type="snowflake", config={"user": "U"},
-                     auth_profile_id="warehouse-login"),
-         destination_profile(), "x" * 12, "not configured yet: account"),
+        (snowflake_destination(config={"user": "U"}), "x" * 12,
+         "not configured yet: account"),
+        (snowflake_destination(secret_ref=None), "x" * 12,
+         "no credential reference is set"),
+        (snowflake_destination(), None, "no value is available"),
+
     ],
 )
 def test_every_reason_to_decline_blocks_without_sending_anything(
-    destination: Destination, profile: AuthProfile | None, secret: str | None, expected: str
+    destination: Connection, secret: str | None, expected: str
 ):
     """``blocked`` is a statement about us. Nothing left the machine in any of these."""
     calls: list[Any] = []
@@ -399,7 +364,7 @@ def test_every_reason_to_decline_blocks_without_sending_anything(
         raise AssertionError("should not have been reached")
 
     result = run_connection_test(
-        destination, profile, resolve_secret=lambda ref: secret, connect=connect)
+        destination, resolve_secret=lambda ref: secret, connect=connect)
 
     assert result.status == BLOCKED and result.reached is False
     assert expected in result.detail
@@ -414,13 +379,16 @@ def test_creating_or_editing_a_destination_contacts_nothing(client: TestClient):
     """
     project_id = make_project(client)
     created = client.post("/api/destinations", json={
-        "name": "Sink", "type": "http", "config": {}}).json()
+        "name": "Sink", "type": "snowflake",
+        "config": dict(SNOWFLAKE_CONFIG)}).json()
     client.post(f"/api/projects/{project_id}/destinations",
                 json={"destination_id": created["id"]})
 
-    response = client.post(f"/api/destinations/{created['id']}/test")
-    assert response.status_code == 400
-    assert "implemented for 'snowflake'" in response.json()["error"]
+    # Nothing was contacted by creating it, and the explicit test refuses
+    # before sending because no credential was named.
+    result = client.post(f"/api/destinations/{created['id']}/test").json()
+    assert result["status"] == BLOCKED
+    assert result["reached"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -431,8 +399,7 @@ def test_creating_or_editing_a_destination_contacts_nothing(client: TestClient):
 def test_no_destination_response_can_carry_a_credential(client: TestClient):
     """Acceptance 9, from the API rather than the model."""
     project_id = make_project(client)
-    profile = make_destination_profile(client)
-    created = make_destination(client, project_id, auth_profile_id=profile["id"])
+    created = make_destination(client, project_id)
 
     for body in (
         client.get("/api/destinations").json(),
@@ -465,8 +432,7 @@ def test_a_plan_persists_two_references_and_duplicates_neither(
 ):
     """Acceptance 13, 14 and 15 together."""
     project_id = make_project(client)
-    make_destination_profile(client)
-    warehouse = make_destination(client, project_id, auth_profile_id="warehouse-login")
+    warehouse = make_destination(client, project_id)
     request_id = make_saved_request(client, project_id)
 
     plan = client.post(f"/api/projects/{project_id}/plans", json={
@@ -504,9 +470,7 @@ def test_a_plan_may_be_created_before_a_destination_is_chosen(client: TestClient
 
     assert plan["destination_id"] is None
     assert plan["destination"]["state"] == "unset"
-
-    make_destination_profile(client)
-    warehouse = make_destination(client, project_id, auth_profile_id="warehouse-login")
+    warehouse = make_destination(client, project_id)
     updated = client.put(f"/api/projects/{project_id}/plans/{plan['id']}", json={
         "name": "Later", "saved_request_id": request_id,
         "destination_id": warehouse["id"]}).json()
@@ -539,8 +503,7 @@ def test_a_plan_needs_a_source_that_exists(client: TestClient):
 def test_removing_a_destination_leaves_the_plan_and_reports_the_gap(client: TestClient):
     """A reference outlives what it points at, and says so."""
     project_id = make_project(client)
-    make_destination_profile(client)
-    warehouse = make_destination(client, project_id, auth_profile_id="warehouse-login")
+    warehouse = make_destination(client, project_id)
     request_id = make_saved_request(client, project_id)
     client.post(f"/api/projects/{project_id}/plans", json={
         "name": "Nightly", "saved_request_id": request_id,
@@ -564,7 +527,7 @@ def test_deleting_the_destination_itself_is_reported_not_repaired(
 
     view = client.get(f"/api/projects/{project_id}").json()
     assert view["destinations"][0]["state"] == "missing"
-    assert not (corpus / "destinations" / f"{warehouse['id']}.yaml").exists()
+    assert not (corpus / "connections" / f"{warehouse['id']}.yaml").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -596,9 +559,10 @@ def test_the_registry_round_trips_a_plan_and_a_destination_reference(root: Path)
     profiles_mod.create_profile(root, AuthProfile(
         id="pending", name="WH", type="basic", category="destination",
         secret_ref="env:PW"))
-    destinations_mod.create_destination(root, Destination(
+    connections_mod.create_connection(root, Connection(
         id="pending", name="Warehouse", type="snowflake",
-        config={"account": "a1", "user": "u1"}, auth_profile_id="wh"))
+        direction="destination", config={"account": "a1", "user": "u1"},
+        secret_ref="env:PW"))
     projects_mod.add_destination(root, project.id, "warehouse")
 
     from lab.projects.model import IngestionPlan
@@ -649,9 +613,7 @@ def test_a_plan_reports_what_it_still_needs_before_it_can_run(client: TestClient
     assert plan["ready_to_run"] is False
     assert plan["missing"] == ["a destination", "a confirmed dataset path",
                                "a destination table"]
-
-    make_destination_profile(client)
-    warehouse = make_destination(client, project_id, auth_profile_id="warehouse-login")
+    warehouse = make_destination(client, project_id)
 
     def update(**fields):
         return client.put(f"/api/projects/{project_id}/plans/{plan['id']}", json={
@@ -678,8 +640,7 @@ def test_a_missing_destination_is_reported_as_a_gap_not_a_crash(client: TestClie
     """A reference that stopped resolving makes the plan unready, and says so."""
     project_id = make_project(client)
     request_id = make_saved_request(client, project_id)
-    make_destination_profile(client)
-    warehouse = make_destination(client, project_id, auth_profile_id="warehouse-login")
+    warehouse = make_destination(client, project_id)
     client.post(f"/api/projects/{project_id}/plans", json={
         "name": "Nightly", "saved_request_id": request_id,
         "destination_id": warehouse["id"], "dataset_path": "$.data",
@@ -704,36 +665,30 @@ def test_running_a_plan_that_is_not_ready_is_refused_with_the_reason(client: Tes
     assert "no destination selected" in response.json()["error"]
 
 
-def test_a_profile_type_snowflake_cannot_present_is_refused(client: TestClient):
-    """The OCM case: a source API key offered as a warehouse credential.
+def test_an_api_key_profile_can_no_longer_be_offered_a_warehouse(client: TestClient):
+    """The OCM case, retired rather than fixed.
 
-    Snowflake authenticates a session with a user and a password. The user is
-    connection metadata; the password is the profile's secret_ref. An
-    ``api_key_query`` profile describes a key sent as a URL parameter, and there
-    is no URL here -- so it cannot serve, whatever its category says.
-
-    This matters most for a profile written before categories existed: it loads
-    as ``both``, which makes it eligible on the destination side by category
-    alone. Type is what actually excludes it.
+    A source API key selected as a warehouse credential was the whole reason
+    ``AuthProfile.category`` existed. A destination does not reference a profile
+    any more — it names a secret reference — so the mis-selection has no form to
+    take, and the check that used to catch it has nothing left to check.
     """
-    project_id = make_project(client)
     client.post("/api/profiles", json={
         "name": "OCM Production", "type": "api_key_query", "parameter": "key",
         "secret_ref": "ocm/api-key"})
-    legacy = client.get("/api/profiles/ocm-production").json()
-    assert legacy["category"] == "both"  # eligible by side
 
-    created = make_destination(client, project_id, auth_profile_id="ocm-production")
-    assert created["auth"]["state"] == "wrong_side"
-    assert "cannot authenticate a snowflake destination" in created["auth"]["detail"]
-    assert created["ready_to_test"] is False
+    project_id = make_project(client)
+    created = make_destination(client, project_id)
+    assert created["secret_ref"] == "env:SNOWFLAKE_PASSWORD"
 
-    result = client.post(f"/api/destinations/{created['id']}/test").json()
-    assert result["status"] == BLOCKED
-    assert "authenticates with a user and a password" in result["detail"]
+    # A destination payload has no field a profile id could go in.
+    response = client.post("/api/destinations", json={
+        "name": "Sneaky", "type": "snowflake", "config": dict(SNOWFLAKE_CONFIG),
+        "auth_profile_id": "ocm-production"})
+    assert "auth_profile_id" not in response.json()
 
-
-def test_the_interface_is_told_which_profile_types_fit(client: TestClient):
-    """So the picker can offer only credentials that could work."""
+def test_the_interface_is_told_what_a_destination_requires(client: TestClient):
+    """No profile vocabulary is offered, because no profile is consulted."""
     listing = client.get("/api/destinations").json()
-    assert listing["usable_profile_types"] == {"snowflake": ["basic"]}
+    assert listing["snowflake_required"] == ["account", "user"]
+    assert "usable_profile_types" not in listing

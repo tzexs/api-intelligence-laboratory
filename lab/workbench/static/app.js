@@ -556,10 +556,30 @@ const SOURCE_BASIS = {
   date_window: 'heuristic', generated: 'heuristic', unresolved: 'absent',
 };
 
+/** What each basis actually claims, in one sentence.
+ *
+ *  This used to be a permanent legend in the top bar — six chips naming a
+ *  vocabulary most screens never use. It reads better here: attached to the
+ *  badge, so the explanation arrives with the thing it explains and costs
+ *  nothing on a screen where no value carries a basis. */
+const BASIS_MEANING = {
+  spec: 'From the specification document. The provider wrote this down.',
+  documented: 'From prose documentation, not from a machine-readable schema.',
+  heuristic: 'Forge API inferred this. It is a guess, and it is labelled as one.',
+  operator: 'A person chose this. It reflects intent, not evidence.',
+  observed: 'Seen in a real response. This is the only basis backed by a request.',
+  absent: 'Not known. Deliberately not rendered as none, empty or false.',
+};
+
 /** The basis badge. The only place colour carries meaning. */
 function basis(b, title) {
-  return el('span', { class: `basis ${b || 'absent'}`, title: title || '' },
-    b === 'absent' ? 'unknown' : b);
+  const key = b || 'absent';
+  return el('span', {
+    class: `basis ${key}`,
+    // The caller's own explanation wins when there is one; otherwise the
+    // vocabulary explains itself.
+    title: title || BASIS_MEANING[key] || '',
+  }, key === 'absent' ? 'unknown' : key);
 }
 
 /** An `Interpreted` from the service: value + basis + why. */
@@ -627,6 +647,7 @@ const MEMBER_STATE = {
 // added it to a project.
 const WORKSPACE_VIEWS = new Set(
   ['home', 'projects', 'library', 'workspace-profiles', 'workspace-destinations',
+    'workspace-connections', 'workspace-datasets',
     'workspace-secrets', 'workspace-access', 'account'],
 );
 
@@ -746,32 +767,40 @@ function navHead() {
     // `replaceChildren(null)` inserts the literal string "null" — the same trap
     // `append` exists to avoid. Filtered here because one of these entries is
     // conditional on the role.
+    // Eight flat entries became three groups, because eight things at one level
+    // is a list to read rather than a structure to learn. The groups are the
+    // mental model: one place that summarises, the things the work is made of,
+    // and the things that let you reach them.
+    //
+    // Destinations is gone from here on purpose. Since a destination became a
+    // connection with a direction, a separate entry offered a second door to
+    // rows the first door already shows -- so it is a filter on Connections
+    // now, and `#/destinations` still opens exactly that.
+    const item = (view, label, go, hint = null) => el('button', {
+      class: 'nav-item' + (S.view === view ? ' on' : ''),
+      onclick: go,
+      title: hint,
+      'aria-current': S.view === view ? 'page' : null,
+    }, label);
+
     head.replaceChildren(...[
-      el('h2', {}, 'Workspace'),
-      el('button', {
-        class: 'btn ghost wide' + (S.view === 'home' ? ' on' : ''),
-        onclick: () => showHome(),
-      }, 'Home'),
-      el('button', {
-        class: 'btn ghost wide' + (S.view === 'projects' ? ' on' : ''),
-        onclick: () => backToProjects(),
-      }, 'Projects'),
-      el('button', {
-        class: 'btn ghost wide' + (S.view === 'library' ? ' on' : ''),
-        onclick: () => showApis(),
-      }, 'API Library'),
-      el('button', {
-        class: 'btn ghost wide' + (S.view === 'workspace-profiles' ? ' on' : ''),
-        onclick: () => showWorkspaceProfiles(),
-      }, 'Authentication Profiles'),
-      el('button', {
-        class: 'btn ghost wide' + (S.view === 'workspace-destinations' ? ' on' : ''),
-        onclick: () => showWorkspaceDestinations(),
-      }, 'Destinations'),
-      el('button', {
-        class: 'btn ghost wide' + (S.view === 'workspace-secrets' ? ' on' : ''),
-        onclick: () => showSecrets(),
-      }, 'Secrets'),
+      item('home', 'Overview', () => showHome()),
+
+      el('div', { class: 'nav-group' }, 'Workspace'),
+      item('projects', 'Projects', () => backToProjects(),
+        'Investigations. A project references APIs and owns saved requests.'),
+      item('library', 'APIs', () => showApis(),
+        'The corpus: every API Forge API knows how to describe.'),
+      item('workspace-connections', 'Connections', () => showWorkspaceConnections(),
+        'Systems you read from and write to, and the credentials that reach them.'),
+      item('workspace-datasets', 'Datasets', () => showWorkspaceDatasets(),
+        'Saved queries. Each one runs on a connection.'),
+
+      el('div', { class: 'nav-group' }, 'Access'),
+      item('workspace-profiles', 'Authentication', () => showWorkspaceProfiles(),
+        'How you authenticate against an API.'),
+      item('workspace-secrets', 'Secrets', () => showSecrets(),
+        'Where credential values live, and whether this machine can reach them.'),
       // Accounts are deliberately not an area. This column is the workspace —
       // the things the work is made of — and who may sign in is not one of
       // them. It lives behind the profile menu, with everything else about
@@ -824,7 +853,7 @@ async function showHome() {
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('Home', 'the workspace, and what it needs from you'),
+    wsHead('Overview', 'the workspace, and what it needs from you'),
     el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Reading…')));
 
   let data;
@@ -841,85 +870,129 @@ async function showHome() {
   }
 
   const c = data.counts;
-  const tile = (n, label, sub, go) => el('button', {
-    class: 'stat' + (go ? '' : ' flat'), onclick: go || null,
-  },
-    el('span', { class: 'stat-n' }, String(n)),
-    el('span', { class: 'stat-l' }, label),
-    sub ? el('span', { class: 'stat-s' }, sub) : null);
 
   // Where an attention item sends you. The area that owns the fact, opened at
-  // it where opening at it is possible — a destination is a row on a list, a
+  // it where opening at it is possible — a connection is a row on a list, a
   // project is a screen of its own.
   const GO = {
     projects: (it) => (it.project_id ? openProject(it.project_id) : backToProjects()),
     apis: (it) => (it.api_id ? selectApi(it.api_id) : showApis()),
-    destinations: () => showWorkspaceDestinations(),
+    connections: (it) => (it.connection_id ? showConnection(it.connection_id)
+      : showWorkspaceConnections()),
+    destinations: () => showWorkspaceConnections('destination'),
     profiles: () => showWorkspaceProfiles(),
     secrets: () => showSecrets(),
   };
 
-  const blocked = data.attention.filter((a) => a.severity === 'blocked').length;
+  const blocked = data.attention.filter((a) => a.severity === 'blocked');
+  const rest = data.attention.filter((a) => a.severity !== 'blocked');
+
+  // One inventory line, not six cards. A count is orientation, not the reason
+  // anybody opened this screen — six boxes competing for the eye put the least
+  // actionable thing on the page in the most prominent position.
+  const inv = (n, label, go) => el('button', {
+    class: 'inv-item', onclick: go || null, disabled: go ? null : '',
+  },
+    el('span', { class: 'inv-n' }, String(n)),
+    el('span', { class: 'inv-l' }, label));
+
+  const attnRow = (it) => el('button', {
+    class: 'attn-row',
+    onclick: () => (GO[it.view] || (() => {}))(it),
+  },
+    el('span', {
+      class: `status ${it.severity === 'blocked' ? 'bad' : 'warn'}`,
+      'aria-label': it.severity === 'blocked' ? 'will stop a run' : 'configuration',
+    }, ''),
+    el('span', { class: 'attn-text' },
+      el('span', { class: 'attn-title' }, it.title),
+      el('span', { class: 'attn-detail' }, it.detail)),
+    el('span', { class: 'attn-where' }, it.view));
 
   ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('Home', 'the workspace, and what it needs from you',
-      createAction('+ New project', () => showCreateProject())),
+    el('div', { class: 'page-head' },
+      el('div', { class: 'page-head-text' },
+        el('h1', {}, 'Overview'),
+        el('p', { class: 'page-sub' },
+          'What this workspace holds, and what it needs from you before a run '
+          + 'can succeed.')),
+      el('div', { class: 'page-actions' },
+        el('button', { class: 'btn primary', onclick: () => showCreateProject() },
+          'New project'))),
 
-    el('div', { class: 'stats' },
-      tile(c.projects, 'projects', null, () => backToProjects()),
-      tile(c.apis, 'APIs', `${c.endpoints} endpoints`, () => showApis()),
-      tile(c.runs, 'runs', `${c.saved_requests} saved requests`, null),
-      tile(c.destinations, 'destinations', null, () => showWorkspaceDestinations()),
-      tile(c.profiles, 'auth profiles', null, () => showWorkspaceProfiles()),
-      tile(c.secrets, 'credentials', `${c.declared_secrets} declared`,
-        () => showSecrets())),
-
-    // The credential line is a summary of a tri-state, so it is rendered as
-    // three numbers and never as one. "9 of 11 available" would hide the only
-    // distinction that changes what somebody does about the other two.
-    el('div', { class: 'cred-line' },
-      el('span', { class: 'dim' }, 'credentials  '),
-      el('span', { class: 'will-send' }, `✓ ${data.credentials.present} available`),
-      el('span', { class: 'cred-missing' }, `○ ${data.credentials.absent} absent`),
-      el('span', { class: 'unknown-val' },
-        `? ${data.credentials.unresolved} unresolved`),
-      el('span', { class: 'field-note' },
-        'absent means the store answered and there is nothing there; unresolved '
-        + 'means we could not ask.')),
-
-    el('h3', {}, `Needs attention (${data.attention.length})`),
-    // Above the list rather than below it: it says how to read the list, and a
-    // legend under 17 rows is a legend nobody reaches.
-    blocked
-      ? el('div', { class: 'banner blocked' },
-        el('b', {}, `${blocked} of these will stop a run`),
-        'They are listed first. The rest are configuration you can finish later.')
-      : null,
+    /* ── what needs attention ──────────────────────────────────────
+       First, because it is the only reason to open this screen twice.
+       Everything below it is orientation; this is work. A screen that
+       leads with counts makes somebody scroll past the numbers they
+       already knew to reach the one fact they did not. */
     data.attention.length
-      ? el('div', { class: 'index' },
-        ...data.attention.map((it) => el('button', {
-          class: 'index-row attn ' + it.severity,
-          onclick: () => (GO[it.view] || (() => {}))(it),
-        },
-          el('div', { class: 'index-main' },
-            el('span', { class: 'index-name' },
-              el('span', { class: `dot ${it.severity}` }, ''), it.title),
-            el('span', { class: 'index-desc plain' }, it.detail)),
-          el('div', { class: 'index-meta' }, el('span', { class: 'dim' }, it.view)))))
-      : el('p', { class: 'muted' },
-        'Nothing. Every credential this workspace names resolves, every '
-        + 'destination is configured, and every reference points at something '
-        + 'that exists.'),
+      ? el('section', {},
+        el('div', { class: 'attn-head' },
+          el('h3', { style: 'margin-top:0' }, 'Needs attention'),
+          blocked.length
+            ? el('span', { class: 'status bad' },
+              `${blocked.length} will stop a run`)
+            : el('span', { class: 'status warn' },
+              `${rest.length} to finish`)),
+        blocked.length
+          ? el('div', { class: 'attn-list' }, ...blocked.map(attnRow))
+          : null,
+        rest.length
+          ? el('div', { class: 'attn-list' + (blocked.length ? ' secondary' : '') },
+            ...rest.map(attnRow))
+          : null)
+      : el('section', {},
+        el('h3', { style: 'margin-top:0' }, 'Needs attention'),
+        el('div', { class: 'empty' },
+          el('div', { class: 'empty-title' },
+            el('span', { class: 'status ok' }, 'Nothing outstanding')),
+          el('p', {},
+            'Every credential this workspace names resolves, every connection '
+            + 'is configured, and every reference points at something that '
+            + 'exists.'))),
 
+    /* ── inventory ─────────────────────────────────────────────────
+       A quiet strip. Each number is a door, and the credential
+       tri-state stays three numbers because "9 of 11 available"
+       would hide the distinction that decides what you do about the
+       other two. */
+    el('h3', {}, 'Inventory'),
+    el('div', { class: 'inventory' },
+      inv(c.projects, 'projects', () => backToProjects()),
+      inv(c.apis, 'APIs', () => showApis()),
+      inv(c.endpoints, 'endpoints', null),
+      inv(c.connections, 'connections', () => showWorkspaceConnections()),
+      inv(c.profiles, 'auth profiles', () => showWorkspaceProfiles()),
+      inv(c.runs, 'runs', null)),
+
+    el('div', { class: 'inventory credentials' },
+      el('span', { class: 'inv-caption' }, 'Credentials'),
+      el('span', {
+        class: `status ${data.credentials.present ? 'ok' : 'none'}`,
+      }, `${data.credentials.present} available`),
+      el('span', {
+        class: `status ${data.credentials.absent ? 'warn' : 'none'}`,
+      }, `${data.credentials.absent} absent`),
+      el('span', {
+        class: `status ${data.credentials.unresolved ? 'unknown' : 'none'}`,
+      }, `${data.credentials.unresolved} unresolved`)),
+    el('p', { class: 'field-note' },
+      'Absent means the store answered and there is nothing there. Unresolved '
+      + 'means this machine could not ask.'),
+
+    /* ── activity ──────────────────────────────────────────────── */
     el('h3', {}, 'Recent runs'),
     data.recent_runs.length
       ? el('table', { class: 'rows' },
         el('thead', {}, el('tr', {},
-          el('th', {}, 'started'), el('th', {}, 'api'), el('th', {}, 'asked by'),
-          el('th', {}, 'requests'), el('th', {}, 'run'))),
+          el('th', {}, 'Started'), el('th', {}, 'API'), el('th', {}, 'Asked by'),
+          el('th', {}, 'Requests'), el('th', {}, 'Run'))),
         el('tbody', {}, data.recent_runs.map((r) => el('tr', {
-          class: 'clickable',
+          class: 'row-link', tabindex: '0',
           onclick: () => selectApi(r.api_id),
+          onkeydown: (ev) => {
+            if (ev.key === 'Enter') { ev.preventDefault(); selectApi(r.api_id); }
+          },
         },
           el('td', { class: 'mono' }, (r.started_at || '').replace('T', ' ').slice(0, 19)
             || el('span', { class: 'unknown-val' }, 'unknown')),
@@ -934,21 +1007,26 @@ async function showHome() {
           el('td', { class: 'mono' }, String(r.request_count),
             r.dry_run ? el('span', { class: 'dim' }, ' dry') : null),
           el('td', { class: 'mono dim' }, r.run_id.replace('run-', ''))))))
-      : el('p', { class: 'muted' },
-        'No runs yet. Open a project, pick an endpoint, and execute one.'),
+      : el('div', { class: 'empty' },
+        el('p', {}, 'No runs yet. Open a project, pick an endpoint, and execute one.')),
 
-    el('h3', {}, 'What this instrument guarantees'),
-    el('ul', { class: 'welcome-rules' },
-      el('li', {}, el('strong', {}, 'Unknown is shown as unknown.'),
-        ' A gap in a specification is never rendered as none or false.'),
-      el('li', {}, el('strong', {}, 'Interpretation is labelled.'),
-        ' A value guessed from a parameter name and a value the provider stated '
-        + 'never look alike.'),
-      el('li', {}, el('strong', {}, 'Blocked is a result.'),
-        ' A missing credential does not make an endpoint disappear.'),
-      el('li', {}, el('strong', {}, 'Secrets stay where they live.'),
-        ' Forge API holds references and never values — not in a file, not '
-        + 'in a form, not in this page.'))));
+    /* The guarantees are genuinely load-bearing — they are what makes a value
+       on any other screen trustworthy — but they are first-visit reading, and
+       on the fiftieth visit they are a wall of prose between you and the work.
+       Disclosed, not deleted. */
+    el('details', { class: 'more' },
+      el('summary', {}, 'What this instrument guarantees'),
+      el('ul', { class: 'welcome-rules' },
+        el('li', {}, el('strong', {}, 'Unknown is shown as unknown.'),
+          ' A gap in a specification is never rendered as none or false.'),
+        el('li', {}, el('strong', {}, 'Interpretation is labelled.'),
+          ' A value guessed from a parameter name and a value the provider stated '
+          + 'never look alike.'),
+        el('li', {}, el('strong', {}, 'Blocked is a result.'),
+          ' A missing credential does not make an endpoint disappear.'),
+        el('li', {}, el('strong', {}, 'Secrets stay where they live.'),
+          ' Forge API holds references and never values — not in a file, not '
+          + 'in a form, not in this page.')))));
 }
 
 /* ── who is using this ─────────────────────────────────────────
@@ -2049,7 +2127,6 @@ async function showSecrets() {
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('Secrets', 'references · never values'),
     el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Checking…')));
 
   let data;
@@ -2065,28 +2142,58 @@ async function showSecrets() {
   S.secretsData = data;
   const declaredById = new Map(data.declared.map((d) => [d.ref, d]));
 
-  ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('Secrets', 'references · never values',
-      createAction('+ Add secret', () => showDeclareSecret())),
-    el('p', { class: 'muted' },
-      'Every credential this workspace names, and whether this machine can '
-      + 'reach it. Nothing here holds a value and nothing here accepts one — a '
-      + 'reference is committed, shown and logged; the value is fetched at '
-      + 'request time, behind the redactor, and never enters this process’s '
-      + 'memory except to be sent.'),
-    el('div', { class: 'banner info' },
-      el('b', {}, 'absent and unresolved are different answers'),
-      '“The store answered and there is nothing there” sends you to add a '
-      + 'secret. “We could not ask” sends you to fix a credential, a network or '
-      + 'a missing SDK. Reporting the second as the first is how somebody ends '
-      + 'up populating a vault entry that already existed.'),
+  // The counts somebody came for, before the prose that explains them.
+  const tally = { available: 0, absent: 0, unresolved: 0 };
+  for (const item of data.secrets) {
+    if (item.status === 'available') tally.available += 1;
+    else if (item.status === 'absent') tally.absent += 1;
+    else tally.unresolved += 1;
+  }
 
-    el('h3', {}, 'Stores'),
-    el('p', { class: 'muted' },
-      'A reference is ‘provider:path’. With no prefix it is an environment '
-      + 'variable, which is what most of the corpus uses. Browse asks a store '
-      + 'what it holds — names and timestamps, through each product’s own list '
-      + 'API — so a reference can be picked rather than typed from memory.'),
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'page-head' },
+      el('div', { class: 'page-head-text' },
+        el('h1', {}, 'Secrets'),
+        el('p', { class: 'page-sub' },
+          'Every credential this workspace names, and whether this machine can '
+          + 'reach it. Nothing here holds a value and nothing here accepts one.')),
+      el('div', { class: 'page-actions' },
+        el('button', { class: 'btn primary', onclick: () => showDeclareSecret() },
+          'Add secret'))),
+
+    el('div', { class: 'inventory credentials' },
+      el('span', {
+        class: `status ${tally.available ? 'ok' : 'none'}`,
+      }, `${tally.available} available`),
+      el('span', {
+        class: `status ${tally.absent ? 'warn' : 'none'}`,
+      }, `${tally.absent} absent`),
+      el('span', {
+        class: `status ${tally.unresolved ? 'unknown' : 'none'}`,
+      }, `${tally.unresolved} unresolved`)),
+
+    /* The distinction is the most important sentence on this screen and it is
+       also the one somebody needs exactly once. Disclosed rather than banner-ed
+       above every visit. */
+    el('details', { class: 'more' },
+      el('summary', {}, 'Why absent and unresolved are different answers'),
+      el('p', { class: 'field-note dim' },
+        '“The store answered and there is nothing there” sends you to add a '
+        + 'secret. “We could not ask” sends you to fix a credential, a network '
+        + 'or a missing SDK. Reporting the second as the first is how somebody '
+        + 'ends up populating a vault entry that already existed.'),
+      el('p', { class: 'field-note dim' },
+        'A reference is committed, shown and logged; the value is fetched at '
+        + 'request time, behind the redactor, and never enters this process’s '
+        + 'memory except to be sent.')),
+
+    el('details', { class: 'more' },
+      el('summary', {}, `Stores this build can reach (${data.providers.length})`),
+      el('p', { class: 'field-note dim' },
+        'A reference is ‘provider:path’. With no prefix it is an environment '
+        + 'variable, which is what most of the corpus uses. Browse asks a store '
+        + 'what it holds — names and timestamps, through each product’s own '
+        + 'list API — so a reference can be picked rather than typed from memory.'),
     el('table', { class: 'rows' },
       el('thead', {}, el('tr', {},
         el('th', {}, 'store'), el('th', {}, 'a reference looks like'),
@@ -2109,7 +2216,7 @@ async function showSecrets() {
             onclick: () => browseStore(p),
           }, 'browse')
           : null))))),
-    el('div', { id: 'secret-browse' }),
+      el('div', { id: 'secret-browse' })),
 
     // Declared before "in use", because this is the half a person owns. The
     // other table is a consequence of what the corpus and the profiles name.
@@ -2460,7 +2567,17 @@ async function showWorkspaceProfiles() {
  * destination to a project stays inside that project, which is where the
  * decision belongs.
  */
+/** Kept as an entry point, not as an area.
+ *
+ *  A destination is a connection with a direction, so a second screen listing
+ *  them would be a second door onto rows the first door already shows — and two
+ *  lists of one thing drift. Project screens and old links land here and get
+ *  Connections, filtered. */
 async function showWorkspaceDestinations() {
+  return showWorkspaceConnections('destination');
+}
+
+async function _retiredWorkspaceDestinations() {
   leaveForArea('workspace-destinations', '#/destinations');
 
   const data = await api('/api/destinations');
@@ -2510,7 +2627,7 @@ async function showWorkspaceDestinations() {
             d.auth && d.auth.state === 'ok'
               ? credentialPill(d.auth.credential)
               : el('span', { class: 'unknown-val' },
-                (d.auth && d.auth.detail) || 'no profile')),
+                (d.auth && d.auth.detail) || 'no credential named')),
           el('td', { class: 'w-menu' }, rowMenu([
             { label: 'Edit', onclick: () => showDestinationForm(d) },
             d.type === 'snowflake'
@@ -3038,7 +3155,7 @@ function showProjectOverview() {
           d.auth && d.auth.state === 'ok'
             ? credentialPill(d.auth.credential)
             : el('span', { class: 'unknown-val' },
-              (d.auth && d.auth.detail) || 'no profile')),
+              (d.auth && d.auth.detail) || 'no credential named')),
         el('td', {},
           d.state !== 'missing' && d.type === 'snowflake'
             ? el('button', {
@@ -3467,37 +3584,19 @@ async function showDestinationForm(existing = null) {
   // Read from the workspace rather than the open project's payload: this form
   // is reachable with no project at all, and /api/profiles is the one source
   // either way.
-  let allProfiles = [];
-  let usableTypes = {};
-  try {
-    allProfiles = (await api('/api/profiles')).profiles;
-    usableTypes = (await api('/api/destinations')).usable_profile_types || {};
-  } catch (e) {
-    toast(e.message);
-  }
   S.destDraft = existing
     ? {
       name: existing.name || '', type: existing.type || 'snowflake',
-      auth_profile_id: existing.auth_profile_id || '',
+      secret_ref: existing.secret_ref || '',
       ...Object.fromEntries(SNOWFLAKE_FIELDS.map((f) => [f, (existing.config || {})[f] || ''])),
     }
     : {
-      name: '', type: 'snowflake', auth_profile_id: '',
+      name: '', type: 'snowflake', secret_ref: '',
       ...Object.fromEntries(SNOWFLAKE_FIELDS.map((f) => [f, ''])),
     };
 
   const render = () => {
     const d = S.destDraft;
-    // Two filters, and the second is the one that matters. A profile has to be
-    // for this side, AND its type has to be something the destination can
-    // actually present: Snowflake authenticates with a user and a password, so
-    // an api_key_query profile cannot serve it however it is categorised.
-    // Offering one invites somebody to pick a credential that cannot work and
-    // read the refusal as their password being wrong.
-    const fits = usableTypes[d.type] || null;
-    const usable = allProfiles
-      .filter((pr) => pr.category === 'destination' || pr.category === 'both')
-      .filter((pr) => !fits || fits.includes(pr.type));
 
     const grid = el('div', { class: 'grid' },
       el('label', { for: 'df-name' }, 'Name'),
@@ -3512,7 +3611,7 @@ async function showDestinationForm(existing = null) {
       el('div', {},
         el('select', {
           id: 'df-type', onchange: (e) => { d.type = e.target.value; render(); },
-        }, ['snowflake', 'http'].map((t) => el('option', {
+        }, ['snowflake'].map((t) => el('option', {
           value: t, selected: t === d.type ? '' : null,
         }, t))),
         el('div', { class: 'field-note' },
@@ -3532,24 +3631,18 @@ async function showDestinationForm(existing = null) {
       }
     }
 
-    grid.append(el('label', {}, 'Authentication profile'));
+    grid.append(el('label', { for: 'df-secret' }, 'Password reference'));
     grid.append(el('div', {},
-      el('select', {
-        id: 'df-profile',
-        onchange: (e) => { d.auth_profile_id = e.target.value; },
-      },
-      el('option', { value: '', selected: d.auth_profile_id ? null : '' }, '— none —'),
-      usable.map((pr) => el('option', {
-        value: pr.id, selected: pr.id === d.auth_profile_id ? '' : null,
-      }, `${pr.name} (${pr.type} · ${pr.category})`))),
+      el('input', {
+        type: 'text', id: 'df-secret', value: d.secret_ref || '',
+        placeholder: 'env:SNOWFLAKE_PASSWORD',
+        oninput: (e) => { d.secret_ref = e.target.value; },
+      }),
       el('div', { class: 'field-note' },
-        usable.length
-          ? `Destination-side profiles of type ${(fits || ['any']).join(' or ')}. `
-            + 'The password itself lives behind the profile\'s secret reference '
-            + 'and never in this destination.'
-          : `No profile fits yet. ${d.type} authenticates with `
-            + `${(fits || ['a credential']).join(' or ')}, so create one of that `
-            + 'type with category "destination" and it will appear here.')));
+        'Where the password lives — not the password. Same field a source '
+        + 'connection has, because a destination *is* a connection: one entity, '
+        + 'two directions. `env:NAME` reads it from the environment the server '
+        + 'was started with.')));
 
     ws.replaceChildren(el('div', { class: 'workspace' },
       el('div', { class: 'ws-head' },
@@ -3596,7 +3689,7 @@ async function saveDestination(existing, { thenTest = false } = {}) {
   }
   const body = {
     name: d.name, type: d.type, config,
-    auth_profile_id: d.auth_profile_id || null,
+    secret_ref: (d.secret_ref || '').trim() || null,
   };
   try {
     let saved;
@@ -3694,6 +3787,996 @@ async function testDestinationInto(selector, d) {
         el('b', {}, 'Test failed to run'), e.message));
     }
   }
+}
+
+/* ---------------------------------------------------------------------------
+ * Connections and Datasets — the source side
+ *
+ * Two areas, because they are two things:
+ *
+ *   Connection   how to reach a system. Credentials, by reference.
+ *   Dataset      one saved query on a connection. No credential, no config.
+ *
+ * Both flows reach their outbound step BEFORE saving — "test the credentials
+ * are right", "see what the query returns" — so both talk to a draft route that
+ * takes a body rather than an id. Nothing is written to get an answer.
+ * ------------------------------------------------------------------------- */
+
+const CONNECTION_FIELDS = ['account', 'user', 'warehouse', 'database', 'schema', 'role'];
+
+const CONNECTION_HELP = {
+  account: 'Account identifier, e.g. ab12345.eu-west-1. Not a URL.',
+  user: 'The Snowflake login name. Its password comes from the profile below.',
+  warehouse: 'The compute a query runs on. Not needed to test the connection, '
+    + 'but a dataset cannot preview without one.',
+  database: 'Optional. The default database for the session.',
+  schema: 'Optional. The default schema for the session.',
+  role: 'Optional. Grant it SELECT only if you want read-only enforced by '
+    + 'Snowflake rather than by us.',
+};
+
+/** Four outcomes, four tones. `blocked` and `unsupported` are statements about
+ *  Forge API, not about the warehouse, and colouring them like a failure sends
+ *  somebody to check a warehouse nobody contacted. */
+const WAREHOUSE_TONE = {
+  ok: 'ok', failed: 'warn', blocked: 'blocked', unsupported: 'info',
+};
+
+/* ── Connections ───────────────────────────────────────────── */
+
+/** One connection's state, in the product's own vocabulary.
+ *
+ *  Derived in one place so the list, the detail view and the dataset picker
+ *  cannot disagree about whether a connection is usable. `blocked` is kept
+ *  distinct from `failed` for the reason the transport keeps them apart: one is
+ *  a statement about us, the other about the warehouse.
+ */
+function connectionState(c) {
+  if (!c.secret_ref) {
+    return { tone: 'none', label: 'No credential',
+      detail: 'Names no password reference, so nothing can be presented.' };
+  }
+  const cred = (c.auth && c.auth.credential) || {};
+  if (cred.status === 'absent') {
+    return { tone: 'warn', label: 'Credential absent',
+      detail: `Nothing is available at ${c.secret_ref}.` };
+  }
+  if (cred.status === 'unresolved') {
+    return { tone: 'unknown', label: 'Unresolved',
+      detail: `This machine could not check ${c.secret_ref}.` };
+  }
+  if (c.missing_for_query && c.missing_for_query.length) {
+    return { tone: 'warn', label: 'Incomplete',
+      detail: `Still needs ${c.missing_for_query.join(', ')} before a query can run.` };
+  }
+  return { tone: 'ok', label: 'Ready',
+    detail: 'Configured, and the credential resolves. Not yet contacted.' };
+}
+
+const statusEl = (state, extra = '') =>
+  el('span', { class: `status ${state.tone} ${extra}`, title: state.detail }, state.label);
+
+/* ── Connections: the list ───────────────────────────────────────
+ *
+ * A connection is an object with relationships, so the table shows the
+ * relationships rather than the raw record. What somebody scans for, in order:
+ * can I use this, which system is it, which way does it point, and what depends
+ * on it. Account and warehouse sit under the name as identity rather than in
+ * six columns of their own — the detail view is one click away and that is
+ * where the full configuration belongs.
+ */
+async function showWorkspaceConnections(direction = null) {
+  leaveForArea('workspace-connections', direction === 'destination'
+    ? '#/destinations' : '#/connections');
+  S.connFilter = direction;
+  S.connSearch = S.connSearch || '';
+
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Reading…')));
+
+  let data;
+  try {
+    data = await api('/api/connections');
+  } catch (e) {
+    if (e.unauthorized) return;
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'banner warn' }, el('b', {}, 'Could not load'), e.message)));
+    return;
+  }
+
+  const render = () => {
+    const q = (S.connSearch || '').trim().toLowerCase();
+    const shown = data.connections
+      .filter((c) => !S.connFilter || c.direction === S.connFilter)
+      .filter((c) => !q || `${c.name} ${c.type} ${JSON.stringify(c.config)}`
+        .toLowerCase().includes(q));
+
+    const seg = (value, label) => el('button', {
+      class: 'seg-item' + (S.connFilter === value ? ' on' : ''),
+      onclick: () => { S.connFilter = value; render(); },
+    }, label);
+
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'page-head' },
+        el('div', { class: 'page-head-text' },
+          el('h1', {}, 'Connections'),
+          el('p', { class: 'page-sub' },
+            'A system Forge API can reach, and the credential that reaches it. '
+            + 'Datasets read from a source; ingestion plans write to a destination. '
+            + 'One definition, referenced everywhere — correcting it here corrects '
+            + 'everything built on it.')),
+        el('div', { class: 'page-actions' },
+          el('button', {
+            class: 'btn primary',
+            onclick: () => showConnectionForm(null, S.connFilter || 'source'),
+          }, 'New connection'))),
+
+      el('div', { class: 'toolbar' },
+        el('div', { class: 'seg', role: 'tablist' },
+          seg(null, 'All'), seg('source', 'Sources'), seg('destination', 'Destinations')),
+        el('input', {
+          type: 'search', class: 'search-input', value: S.connSearch,
+          placeholder: 'Filter by name, account, warehouse…',
+          'aria-label': 'Filter connections',
+          oninput: (e) => {
+            S.connSearch = e.target.value;
+            const t = $('#conn-table-slot');
+            if (t) t.replaceChildren(tableFor(currentRows()));
+          },
+        }),
+        el('div', { class: 'spacer' }),
+        el('div', { class: 'toolbar-count' },
+          `${shown.length} of ${data.connections.length}`)),
+
+      data.errors.length
+        ? el('div', { class: 'banner warn' },
+          el('b', {}, `${data.errors.length} file(s) could not be read`),
+          el('div', { class: 'mono', style: 'white-space:pre-wrap' },
+            data.errors.join('\n')))
+        : null,
+
+      el('div', { id: 'conn-table-slot' }, tableFor(shown)),
+      el('div', { id: 'connection-test' })));
+  };
+
+  const currentRows = () => {
+    const q = (S.connSearch || '').trim().toLowerCase();
+    return data.connections
+      .filter((c) => !S.connFilter || c.direction === S.connFilter)
+      .filter((c) => !q || `${c.name} ${c.type} ${JSON.stringify(c.config)}`
+        .toLowerCase().includes(q));
+  };
+
+  function tableFor(rows) {
+    if (!rows.length) {
+      return el('div', { class: 'empty' },
+        el('div', { class: 'empty-title' },
+          data.connections.length ? 'Nothing matches those filters.'
+            : 'No connections yet.'),
+        el('p', {}, data.connections.length
+          ? 'Clear the search or switch to All.'
+          : 'A connection is how Forge API reaches Snowflake — an account, a '
+            + 'user, and a reference to where the password lives. Creating one '
+            + 'contacts nothing; testing it is a separate, explicit act.'),
+        data.connections.length ? null : el('button', {
+          class: 'btn primary', onclick: () => showConnectionForm(null, 'source'),
+        }, 'New connection'));
+    }
+
+    return el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', { style: 'width:130px' }, 'Status'),
+        el('th', {}, 'Connection'),
+        el('th', { style: 'width:110px' }, 'Direction'),
+        el('th', { style: 'width:120px' }, 'Used by'),
+        el('th', { class: 'w-menu' }, ''))),
+      el('tbody', {}, rows.map((c) => {
+        const state = connectionState(c);
+        const open = () => showConnection(c.id);
+        return el('tr', {
+          class: 'row-link', tabindex: '0', role: 'link',
+          'aria-label': `${c.name}, ${state.label}`,
+          onclick: (ev) => { if (!ev.target.closest('button')) open(); },
+          onkeydown: (ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
+          },
+        },
+          el('td', {}, statusEl(state)),
+          el('td', {},
+            el('div', { class: 'cell-name' }, c.name),
+            el('div', { class: 'cell-sub' },
+              [c.type, c.config.account, c.config.warehouse].filter(Boolean).join(' · ')
+              || 'nothing configured')),
+          el('td', {}, el('span', { class: 'tag' }, c.direction)),
+          el('td', {},
+            c.dataset_count
+              ? el('button', {
+                class: 'link-button',
+                onclick: (ev) => { ev.stopPropagation(); showWorkspaceDatasets(); },
+              }, `${c.dataset_count} dataset${c.dataset_count === 1 ? '' : 's'}`)
+              : el('span', { class: 'unknown-val' }, '—')),
+          el('td', { class: 'w-menu' },
+            el('div', { class: 'row-actions' }, rowMenu([
+              { label: 'Open', onclick: open },
+              {
+                label: 'Test connection',
+                note: c.ready_to_test ? null : 'not configured',
+                disabled: !c.ready_to_test,
+                onclick: () => testConnectionInto('#connection-test', { id: c.id }),
+              },
+              { label: 'Edit', onclick: () => showConnectionForm(c) },
+              { label: 'Delete', danger: true, onclick: () => deleteConnection(c) },
+            ]))));
+      })));
+  }
+
+  render();
+}
+
+/** Remove a connection, naming what it leaves behind before the click. */
+async function deleteConnection(c) {
+  const n = c.dataset_count;
+  const warning = n
+    ? `\n\n${n} dataset${n === 1 ? '' : 's'} run${n === 1 ? 's' : ''} on it `
+      + `(${c.dataset_ids.join(', ')}). The quer${n === 1 ? 'y is' : 'ies are'} kept — `
+      + 'nothing you wrote is deleted — but they will report a missing connection '
+      + 'and cannot preview until you point them at another one.'
+    : '';
+  if (!confirm(`Delete connection "${c.name}"?${warning}`)) return;
+  try {
+    const after = await api(`/api/connections/${c.id}`, { method: 'DELETE' });
+    await showWorkspaceConnections(S.connFilter);
+    const left = (after.orphaned || []).length;
+    toast(left
+      ? `"${c.name}" deleted. ${left} dataset${left === 1 ? '' : 's'} now report a `
+        + 'missing connection.'
+      : `"${c.name}" deleted.`);
+  } catch (e) {
+    toast(e.message, { sticky: true });
+  }
+}
+
+/* ── Connections: one connection ─────────────────────────────────
+ *
+ * The object, not the record. Essentials are open; session context and the
+ * credential are behind a summary, because the visit where you need the role
+ * and the schema is the visit where something is already wrong. What is *not*
+ * hidden is the relationship: which datasets run on this, because that is what
+ * makes a connection matter and it is the thing a delete would strand.
+ */
+async function showConnection(connectionId) {
+  leaveForArea('workspace-connections', `#/connections/${connectionId}`);
+
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Reading…')));
+
+  let c;
+  let datasets = [];
+  try {
+    c = await api(`/api/connections/${connectionId}`);
+    datasets = (await api(`/api/datasets?connection_id=${connectionId}`)).datasets;
+  } catch (e) {
+    if (e.unauthorized) return;
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'banner warn' }, el('b', {}, 'Could not load'), e.message)));
+    return;
+  }
+
+  const state = connectionState(c);
+  const row = (label, value) => [
+    el('div', { class: 'detail-label' }, label),
+    el('div', { class: 'detail-value' }, value),
+  ];
+  const optional = (v) => v || el('span', { class: 'unknown-val' }, 'not set');
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('button', {
+      class: 'crumb-back', onclick: () => showWorkspaceConnections(S.connFilter),
+    }, '← Connections'),
+
+    el('div', { class: 'detail-head' },
+      el('div', {},
+        el('div', { class: 'detail-title' }, c.name),
+        el('div', { style: 'margin-top:6px' }, statusEl(state)),
+        el('p', { class: 'page-sub', style: 'margin-top:10px' }, state.detail)),
+      el('div', { class: 'page-actions' },
+        el('button', {
+          class: 'btn primary', disabled: !c.ready_to_test ? '' : null,
+          title: c.ready_to_test ? null : 'Not configured enough to attempt',
+          onclick: () => testConnectionInto('#connection-test', { id: c.id }),
+        }, 'Test connection'),
+        el('button', { class: 'btn', onclick: () => showConnectionForm(c) }, 'Edit'),
+        rowMenu([
+          { label: 'Delete', danger: true, onclick: () => deleteConnection(c) },
+        ]))),
+
+    el('div', { id: 'connection-test' }),
+
+    // Essentials: which system, which way, who connects.
+    el('div', { class: 'detail-grid' },
+      ...row('System', `${c.type}`),
+      ...row('Direction', c.direction),
+      ...row('Account', optional(c.config.account)),
+      ...row('User', optional(c.config.user)),
+      ...row('Warehouse', optional(c.config.warehouse))),
+
+    el('details', { class: 'more' },
+      el('summary', {}, 'Session context'),
+      el('div', { class: 'detail-grid' },
+        ...row('Database', optional(c.config.database)),
+        ...row('Schema', optional(c.config.schema)),
+        ...row('Role', optional(c.config.role))),
+      el('p', { class: 'field-note' },
+        'Defaults for the session this connection opens. A query may name '
+        + 'anything the role can reach; these only decide what it can leave out.')),
+
+    el('details', { class: 'more' },
+      el('summary', {}, 'Credential'),
+      el('div', { class: 'detail-grid' },
+        ...row('Reference', optional(c.secret_ref)),
+        ...row('Resolves', c.auth && c.auth.credential
+          ? credentialPill(c.auth.credential)
+          : el('span', { class: 'unknown-val' }, 'nothing to resolve'))),
+      el('p', { class: 'field-note' },
+        'The reference is stored; the password is not, and there is no field on '
+        + 'this connection a value could occupy. It is read once, at the moment '
+        + 'of connecting, behind the redactor.')),
+
+    // The relationship, deliberately not hidden.
+    el('h3', {}, `Used by ${datasets.length} dataset${datasets.length === 1 ? '' : 's'}`),
+    datasets.length
+      ? el('table', { class: 'rows' },
+        el('tbody', {}, datasets.map((d) => el('tr', { class: 'row-link',
+          onclick: () => showDatasetForm(d) },
+          el('td', {},
+            el('div', { class: 'cell-name' }, d.name),
+            el('div', { class: 'cell-sub' }, oneLine(d.sql, 72))),
+          el('td', { style: 'width:120px' },
+            d.can_preview
+              ? statusEl({ tone: 'ok', label: 'Runnable', detail: d.connection.detail })
+              : statusEl({ tone: 'warn', label: 'Blocked', detail: d.connection.detail }))))))
+      : el('div', { class: 'empty' },
+        el('p', {}, c.direction === 'source'
+          ? 'No dataset reads from this connection yet. A dataset is a saved '
+            + 'query — it is how this connection becomes something a pipeline '
+            + 'can use.'
+          : 'Nothing writes to this connection yet. Ingestion plans in a project '
+            + 'choose a destination.'),
+        c.direction === 'source'
+          ? el('button', { class: 'btn', onclick: () => showDatasetForm() },
+            'New dataset')
+          : null)));
+}
+
+/* Which fields a person must answer before anything can be attempted, and which
+ * are defaults for the session. The split is the form: everything in the second
+ * group is a thing a query may name for itself, so asking for it up front makes
+ * six optional questions look like six required ones. */
+const CONNECTION_ESSENTIAL = ['account', 'user', 'warehouse'];
+const CONNECTION_SESSION = ['database', 'schema', 'role'];
+
+async function showConnectionForm(existing = null, direction = 'source') {
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+
+  S.connDraft = {
+    name: (existing && existing.name) || '',
+    direction: (existing && existing.direction) || direction,
+    type: (existing && existing.type) || 'snowflake',
+    secret_ref: (existing && existing.secret_ref) || '',
+    ...Object.fromEntries(CONNECTION_FIELDS.map((f) =>
+      [f, ((existing && existing.config) || {})[f] || ''])),
+  };
+
+  /** What is still missing, in the order somebody would fill it in.
+   *
+   *  Said continuously rather than on submit: a form that waits until you press
+   *  the button to tell you what it wanted has made you guess. */
+  const missing = () => {
+    const d = S.connDraft;
+    const gaps = [];
+    if (!d.name.trim()) gaps.push('a name');
+    if (!d.account.trim()) gaps.push('an account');
+    if (!d.user.trim()) gaps.push('a user');
+    if (!(d.secret_ref || '').trim()) gaps.push('a password reference');
+    return gaps;
+  };
+
+  const field = (id, label, opts = {}) => [
+    el('label', { for: id }, label),
+    el('div', {},
+      el('input', {
+        type: 'text', id, value: S.connDraft[opts.key || id.slice(3)] || '',
+        placeholder: opts.placeholder || '',
+        oninput: (e) => {
+          S.connDraft[opts.key || id.slice(3)] = e.target.value;
+          if (opts.gates) refreshGate();
+        },
+      }),
+      opts.note ? el('div', { class: 'field-note' }, opts.note) : null),
+  ];
+
+  const refreshGate = () => {
+    const slot = $('#cf-gate');
+    if (!slot) return;
+    const gaps = missing();
+    slot.replaceChildren(gaps.length
+      ? el('span', { class: 'status none' },
+        `Needs ${gaps.join(', ')} before it can be tested`)
+      : el('span', { class: 'status ok' }, 'Ready to test'));
+    const test = $('#cf-test');
+    if (test) test.disabled = gaps.length > 0;
+  };
+
+  const render = () => {
+    const d = S.connDraft;
+
+    const grid = el('div', { class: 'grid' },
+      ...field('cf-name', 'Name', {
+        key: 'name', placeholder: 'Analytics Warehouse', gates: true,
+        note: 'Yours to recognise. A filesystem-safe id is derived from it.',
+      }),
+
+      el('label', {}, 'Direction'),
+      el('div', {},
+        // Two mutually exclusive options, so a segmented control rather than a
+        // dropdown: both choices are visible, and the difference between them
+        // is the thing being explained below.
+        el('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Direction' },
+          ...['source', 'destination'].map((v) => el('button', {
+            class: 'seg-item' + (d.direction === v ? ' on' : ''),
+            role: 'radio', 'aria-checked': String(d.direction === v),
+            onclick: () => { d.direction = v; render(); },
+          }, v))),
+        el('div', { class: 'field-note' },
+          d.direction === 'source'
+            ? 'Datasets read from a source. The same credential and session work '
+              + 'either way — this decides what you may do with it.'
+            : 'Ingestion plans write to a destination. The same credential and '
+              + 'session work either way — this decides what you may do with it.')),
+
+      ...field('cf-account', 'Account', {
+        placeholder: 'ab12345.eu-west-1', gates: true,
+        note: 'The Snowflake account identifier, not a URL.',
+      }),
+      ...field('cf-user', 'User', { gates: true,
+        note: 'The login name. Its password comes from the reference below.' }),
+      ...field('cf-warehouse', 'Warehouse', {
+        note: 'The compute a query runs on. Not needed to test the connection; '
+          + 'a dataset cannot preview without one.',
+      }),
+      ...field('cf-secret', 'Password reference', {
+        key: 'secret_ref', placeholder: 'env:SNOWFLAKE_PASSWORD', gates: true,
+        note: 'Where the password lives — not the password. `env:NAME` reads it '
+          + 'from the environment the server was started with. There is no '
+          + 'password box on this form, and that is deliberate: these files are '
+          + 'versioned, so a value here would be a secret in the repository.',
+      }),
+    );
+
+    const sessionGrid = el('div', { class: 'grid' });
+    for (const f of CONNECTION_SESSION) {
+      sessionGrid.append(el('label', { for: `cf-${f}` },
+        f[0].toUpperCase() + f.slice(1)));
+      sessionGrid.append(el('div', {},
+        el('input', {
+          type: 'text', id: `cf-${f}`, value: d[f] || '',
+          oninput: (e) => { d[f] = e.target.value; },
+        }),
+        el('div', { class: 'field-note' }, CONNECTION_HELP[f])));
+    }
+
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('button', {
+        class: 'crumb-back',
+        onclick: () => (existing ? showConnection(existing.id)
+          : showWorkspaceConnections(S.connFilter)),
+      }, existing ? `← ${existing.name}` : '← Connections'),
+
+      el('div', { class: 'page-head' },
+        el('div', { class: 'page-head-text' },
+          el('h1', {}, existing ? 'Edit connection' : 'New connection'),
+          el('p', { class: 'page-sub' },
+            'Creating a connection contacts nothing. Testing is its own act, and '
+            + 'it works before you save — so you can confirm the details are '
+            + 'right while you still have them in front of you.'))),
+
+      // The type had one option. A dropdown with one answer is a question that
+      // should not have been asked; it comes back as a control when there is a
+      // second system to choose.
+      el('div', { class: 'form-fact' },
+        el('span', { class: 'detail-label' }, 'System'),
+        el('span', { class: 'detail-value' }, 'Snowflake'),
+        el('span', { class: 'field-note' },
+          'The only system this build can reach. Others are added when an '
+          + 'integration needs one.')),
+
+      grid,
+
+      el('details', { class: 'more' },
+        el('summary', {}, 'Session context — database, schema, role'),
+        sessionGrid,
+        el('p', { class: 'field-note' },
+          'Defaults for the session this connection opens. A query may name '
+          + 'anything the role can reach; these only decide what it can leave out.')),
+
+      el('div', { class: 'form-gate', id: 'cf-gate' }),
+
+      el('div', { class: 'actions' },
+        el('button', { class: 'btn primary', onclick: () => saveConnection(existing) },
+          existing ? 'Save' : 'Create connection'),
+        el('button', {
+          class: 'btn', id: 'cf-test',
+          onclick: () => testConnectionInto('#connection-form-test', { draft: true }),
+        }, 'Test connection'),
+        el('button', {
+          class: 'btn ghost',
+          onclick: () => (existing ? showConnection(existing.id)
+            : showWorkspaceConnections(S.connFilter)),
+        }, 'Cancel')),
+      el('div', { id: 'connection-form-test' }),
+      el('div', { id: 'connection-error' })));
+
+    refreshGate();
+  };
+  render();
+}
+
+/** The draft as the API takes it. One place, so the test and the save cannot
+ *  disagree about what is being configured. */
+function connectionBody() {
+  const d = S.connDraft;
+  const config = {};
+  if (d.type === 'snowflake') {
+    for (const f of CONNECTION_FIELDS) if ((d[f] || '').trim()) config[f] = d[f].trim();
+  }
+  return { name: d.name || 'Untitled', direction: d.direction, type: d.type, config,
+    secret_ref: (d.secret_ref || '').trim() || null };
+}
+
+async function saveConnection(existing) {
+  try {
+    const saved = existing
+      ? await api(`/api/connections/${existing.id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(connectionBody()),
+      })
+      : await post('/api/connections', connectionBody());
+    // Land on the object, not back in the list: you almost always want to test
+    // the thing you just described.
+    await showConnection(saved.id);
+    toast(`Connection "${saved.name}" saved.`);
+  } catch (e) {
+    $('#connection-error').replaceChildren(
+      el('div', { class: 'banner warn' }, el('b', {}, 'Not saved'), e.message));
+  }
+}
+
+/** Contact the connection, once, on an explicit click.
+ *
+ *  `draft` posts the form as it stands, so the credentials can be confirmed
+ *  before anything is written. Without it the saved connection is tested by id. */
+async function testConnectionInto(selector, { id = null, draft = false } = {}) {
+  const box = $(selector);
+  const button = $('#cf-test');
+  if (button) button.disabled = true;
+  if (box) {
+    box.replaceChildren(el('p', { class: 'muted' },
+      el('span', { class: 'spinner' }), ' Opening a session…'));
+  }
+  try {
+    const result = draft
+      ? await post('/api/connections/test', connectionBody())
+      : await post(`/api/connections/${id}/test`, {});
+    if (box) {
+      box.replaceChildren(el('div', { class: `banner ${WAREHOUSE_TONE[result.status] || 'warn'}` },
+        el('b', {}, result.status === 'ok' ? 'Connected' : `Not connected — ${result.status}`),
+        result.detail,
+        el('div', { class: 'field-note mono' },
+          `probe ${result.probe} · `
+          + Object.entries(result.context || {}).map(([k, v]) => `${k}=${v}`).join(' '))));
+    }
+  } catch (e) {
+    if (box) {
+      box.replaceChildren(el('div', { class: 'banner warn' },
+        el('b', {}, 'The test could not run'), e.message));
+    }
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+/* ── Datasets ──────────────────────────────────────────────── */
+
+/** A dataset's state: can this run, and if not, why not.
+ *
+ *  Derived from the connection rather than stored, so a credential repaired on
+ *  the connection screen fixes every dataset on it without anything being told.
+ */
+function datasetState(d) {
+  if (d.can_preview) {
+    return { tone: 'ok', label: 'Runnable',
+      detail: `Runs on ${d.connection.name}.` };
+  }
+  if (d.connection.state === 'missing') {
+    return { tone: 'bad', label: 'No connection', detail: d.connection.detail };
+  }
+  return { tone: 'warn', label: 'Blocked', detail: d.connection.detail };
+}
+
+/* ── Datasets ────────────────────────────────────────────────────
+ *
+ * The same shape as Connections, because they are the same kind of thing: an
+ * object with a state and a relationship. What somebody scans for is whether a
+ * query can run and what it runs on — the SQL itself is identity, so it sits
+ * under the name rather than in a column competing with it.
+ */
+async function showWorkspaceDatasets() {
+  leaveForArea('workspace-datasets', '#/datasets');
+  S.dsSearch = S.dsSearch || '';
+
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Reading…')));
+
+  let data;
+  try {
+    data = await api('/api/datasets');
+  } catch (e) {
+    if (e.unauthorized) return;
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'banner warn' }, el('b', {}, 'Could not load'), e.message)));
+    return;
+  }
+
+  const blocked = data.datasets.filter((d) => !d.can_preview).length;
+
+  const render = () => {
+    const q = (S.dsSearch || '').trim().toLowerCase();
+    const shown = data.datasets.filter((d) => !q
+      || `${d.name} ${d.sql} ${d.connection.name || ''}`.toLowerCase().includes(q));
+
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'page-head' },
+        el('div', { class: 'page-head-text' },
+          el('h1', {}, 'Datasets'),
+          el('p', { class: 'page-sub' },
+            'A saved query, and the connection it runs on. The query is yours; '
+            + 'the system and the credential belong to the connection. A preview '
+            + `shows at most ${data.preview_limit} rows, whatever the query asks for.`)),
+        el('div', { class: 'page-actions' },
+          el('button', { class: 'btn primary', onclick: () => showDatasetForm() },
+            'New dataset'))),
+
+      data.datasets.length
+        ? el('div', { class: 'toolbar' },
+          el('input', {
+            type: 'search', class: 'search-input', value: S.dsSearch,
+            placeholder: 'Filter by name, query, connection…',
+            'aria-label': 'Filter datasets',
+            oninput: (e) => { S.dsSearch = e.target.value; render(); },
+          }),
+          blocked
+            ? el('span', { class: 'status warn' },
+              `${blocked} cannot run`)
+            : null,
+          el('div', { class: 'spacer' }),
+          el('div', { class: 'toolbar-count' },
+            `${shown.length} of ${data.datasets.length}`))
+        : null,
+
+      data.errors.length
+        ? el('div', { class: 'banner warn' },
+          el('b', {}, `${data.errors.length} file(s) could not be read`),
+          el('div', { class: 'mono', style: 'white-space:pre-wrap' },
+            data.errors.join('\n')))
+        : null,
+
+      shown.length
+        ? el('table', { class: 'rows' },
+          el('thead', {}, el('tr', {},
+            el('th', { style: 'width:130px' }, 'Status'),
+            el('th', {}, 'Dataset'),
+            el('th', { style: 'width:200px' }, 'Runs on'),
+            el('th', { class: 'w-menu' }, ''))),
+          el('tbody', {}, shown.map((d) => {
+            const state = datasetState(d);
+            const open = () => showDatasetForm(d);
+            return el('tr', {
+              class: 'row-link', tabindex: '0', role: 'link',
+              'aria-label': `${d.name}, ${state.label}`,
+              onclick: (ev) => { if (!ev.target.closest('button')) open(); },
+              onkeydown: (ev) => {
+                if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
+              },
+            },
+              el('td', {}, statusEl(state)),
+              el('td', {},
+                el('div', { class: 'cell-name' }, d.name),
+                el('div', { class: 'cell-sub' }, oneLine(d.sql, 78))),
+              el('td', {},
+                d.connection.state === 'missing'
+                  ? el('span', { class: 'unknown-val' }, d.connection_id)
+                  : el('button', {
+                    class: 'link-button',
+                    onclick: (ev) => {
+                      ev.stopPropagation(); showConnection(d.connection_id);
+                    },
+                  }, d.connection.name)),
+              el('td', { class: 'w-menu' },
+                el('div', { class: 'row-actions' }, rowMenu([
+                  { label: 'Open', onclick: open },
+                  {
+                    label: 'Preview',
+                    note: d.can_preview ? null : 'connection not ready',
+                    disabled: !d.can_preview,
+                    onclick: () => previewInto('#dataset-preview', { dataset_id: d.id }),
+                  },
+                  {
+                    label: 'Delete',
+                    danger: true,
+                    onclick: async () => {
+                      if (!confirm(`Delete dataset "${d.name}"?\n\n`
+                        + 'The query is deleted with it. The connection is '
+                        + 'untouched.')) return;
+                      await api(`/api/datasets/${d.id}`, { method: 'DELETE' });
+                      showWorkspaceDatasets();
+                    },
+                  },
+                ]))));
+          })))
+        : el('div', { class: 'empty' },
+          el('div', { class: 'empty-title' },
+            data.datasets.length ? 'Nothing matches that filter.'
+              : 'No datasets yet.'),
+          el('p', {}, data.datasets.length
+            ? 'Clear the search to see all of them.'
+            : 'A dataset is a query you save against a connection — it is how a '
+              + 'system becomes something a pipeline can read from. You can '
+              + 'preview one before saving it.'),
+          data.datasets.length ? null : el('button', {
+            class: 'btn primary', onclick: () => showDatasetForm(),
+          }, 'New dataset')),
+
+      el('div', { id: 'dataset-preview' })));
+  };
+
+  render();
+}
+
+/** A query on one line, for a table cell. The whole thing is one click away. */
+const oneLine = (sql, max = 60) => {
+  const flat = (sql || '').replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+};
+
+async function showDatasetForm(existing = null) {
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+
+  let connections = [];
+  try {
+    connections = (await api('/api/connections?direction=source')).connections;
+  } catch (e) {
+    // Same reason as the connection form: do not draw over the portal.
+    if (e.unauthorized) return;
+    toast(e.message);
+  }
+
+  S.dsDraft = {
+    name: (existing && existing.name) || '',
+    connection_id: (existing && existing.connection_id)
+      || ((connections.find((c) => c.ready_to_query) || connections[0] || {}).id) || '',
+    sql: (existing && existing.sql) || '',
+  };
+
+  const d = S.dsDraft;
+  const chosen = () => connections.find((c) => c.id === d.connection_id) || null;
+
+  const grid = el('div', { class: 'grid' },
+    el('label', { for: 'ds-name' }, 'Name'),
+    el('div', {},
+      el('input', {
+        type: 'text', id: 'ds-name', value: d.name, placeholder: 'Customers',
+        oninput: (e) => { d.name = e.target.value; },
+      }),
+      el('div', { class: 'field-note' },
+        'Yours to recognise. A filesystem-safe id is derived from it.')),
+    el('label', { for: 'ds-connection' }, 'Connection'),
+    el('div', {},
+      el('select', {
+        id: 'ds-connection',
+        onchange: (e) => {
+          d.connection_id = e.target.value;
+          $('#ds-connection-note').replaceChildren(...connectionNote(chosen()));
+        },
+      }, connections.length
+        ? connections.map((c) => el('option', {
+          value: c.id, selected: c.id === d.connection_id ? '' : null,
+        }, `${c.name} (${c.type})`))
+        : [el('option', { value: '' }, '— no connections yet —')]),
+      el('div', { class: 'field-note', id: 'ds-connection-note' },
+        ...connectionNote(chosen()))),
+  );
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    wsHead(existing ? `Edit ${existing.name}` : 'Create Dataset', 'workspace level'),
+    el('p', { class: 'muted' },
+      'A query and the connection it runs on. Nothing about the connection is '
+      + 'copied here — correcting it there corrects this dataset too.'),
+    grid,
+    el('div', { style: 'margin-top:16px' },
+      el('label', { for: 'ds-sql', class: 'field-label' }, 'Query'),
+      el('textarea', {
+        id: 'ds-sql', class: 'sql', spellcheck: 'false',
+        placeholder: 'SELECT C_CUSTKEY, C_NAME\nFROM SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.CUSTOMER',
+        oninput: (e) => { d.sql = e.target.value; },
+        // Tab indents rather than leaving the field. In a box whose only job is
+        // writing SQL, the browser default is the wrong one.
+        onkeydown: (e) => {
+          if (e.key !== 'Tab') return;
+          e.preventDefault();
+          const t = e.target;
+          const { selectionStart: from, selectionEnd: to } = t;
+          t.value = `${t.value.slice(0, from)}  ${t.value.slice(to)}`;
+          t.selectionStart = t.selectionEnd = from + 2;
+          d.sql = t.value;
+        },
+      }, d.sql),
+      el('div', { class: 'field-note' },
+        'One SELECT (or WITH). Several statements separated by semicolons are '
+        + 'refused, because a preview that runs two statements is a preview that '
+        + 'can write. That check catches mistakes — the real guarantee is the '
+        + 'Snowflake role this connection uses, so grant it SELECT only.')),
+    el('div', { class: 'actions' },
+      el('button', {
+        class: 'btn', id: 'ds-preview',
+        onclick: () => previewInto('#dataset-form-preview', {
+          connection_id: d.connection_id, sql: d.sql,
+        }),
+      }, 'Preview'),
+      el('button', { class: 'btn primary', onclick: () => saveDataset(existing) },
+        existing ? 'Save dataset' : 'Create Dataset'),
+      el('button', { class: 'btn ghost', onclick: () => showWorkspaceDatasets() },
+        'Cancel')),
+    el('div', { id: 'dataset-error' }),
+    el('div', { id: 'dataset-form-preview' })));
+}
+
+function connectionNote(connection) {
+  if (!connection) {
+    return [el('span', { class: 'cred-missing' },
+      'No connection exists yet. Create one first — a dataset is a query on a '
+      + 'system, and there is nothing to run it on.')];
+  }
+  if (!connection.ready_to_query) {
+    return [el('span', { class: 'cred-missing' },
+      `${connection.name} cannot run a query yet: `
+      + (connection.missing_for_query.length
+        ? connection.missing_for_query.join(', ')
+        : (connection.auth && connection.auth.detail) || 'no credential')
+      + '. You can still save the dataset; the preview will stay unavailable.')];
+  }
+  return [el('span', {}, `Runs on ${connection.name}. `),
+    el('span', { class: 'dim mono' },
+      Object.entries(connection.config || {}).map(([k, v]) => `${k}=${v}`).join(' '))];
+}
+
+async function saveDataset(existing) {
+  const d = S.dsDraft;
+  const body = { name: d.name, connection_id: d.connection_id, sql: d.sql };
+  try {
+    const saved = existing
+      ? await api(`/api/datasets/${existing.id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      : await post('/api/datasets', body);
+    await showWorkspaceDatasets();
+    toast(`Dataset "${saved.name}" saved.`);
+  } catch (e) {
+    $('#dataset-error').replaceChildren(
+      el('div', { class: 'banner warn' }, el('b', {}, 'Not saved'), e.message));
+  }
+}
+
+/** Run the query and render what came back.
+ *
+ *  `dataset_id` previews a saved dataset; a `connection_id` + `sql` pair
+ *  previews what is in the editor right now, which is the step the flow
+ *  actually reaches third — before there is anything to save. */
+async function previewInto(selector, { dataset_id = null, connection_id = null, sql = '' } = {}) {
+  const box = $(selector);
+  const button = $('#ds-preview');
+  if (button) button.disabled = true;
+  if (box) {
+    box.replaceChildren(el('p', { class: 'muted' },
+      el('span', { class: 'spinner' }), ' Running the query…'));
+  }
+  try {
+    const result = dataset_id
+      ? await post(`/api/datasets/${dataset_id}/preview`, {})
+      : await post('/api/datasets/preview', { connection_id, sql });
+    if (box) box.replaceChildren(previewResult(result));
+  } catch (e) {
+    // A refusal before anything ran — an unparseable statement, a connection
+    // that is gone. It belongs where the query is, not in a toast that vanishes
+    // while somebody is still reading it.
+    if (box) {
+      box.replaceChildren(el('div', { class: 'banner warn' },
+        el('b', {}, 'Not run'), e.message));
+    }
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function previewResult(result) {
+  if (result.status !== 'ok') {
+    return el('div', { class: `banner ${WAREHOUSE_TONE[result.status] || 'warn'}` },
+      el('b', {}, result.status === 'failed'
+        ? 'Snowflake refused the query'
+        : `Nothing ran — ${result.status}`),
+      // The driver's own message, in full. It is the entire value of the
+      // button: a SQL error you cannot read is a SQL error you cannot fix.
+      el('div', { class: 'mono', style: 'white-space:pre-wrap' }, result.detail));
+  }
+
+  const table = el('table', { class: 'preview' },
+    el('thead', {}, el('tr', {}, result.columns.map((c) => el('th', {},
+      el('div', { class: 'preview-col-name' }, c.name),
+      el('div', { class: 'preview-col-type' }, columnType(c)))))),
+    el('tbody', {}, result.rows.map((row) => el('tr', {}, row.map((value) =>
+      el('td', {}, value === null
+        // Absent and empty are different, and this product does not collapse
+        // them anywhere else either.
+        ? el('span', { class: 'null' }, 'null')
+        : String(value)))))));
+
+  return el('div', {},
+    el('div', { class: 'preview-wrap' }, table),
+    el('p', { class: 'preview-note' },
+      result.truncated
+        ? `${result.row_count} rows shown — the query returns more. `
+          + `Every preview stops at ${result.limit}, whatever the query asks for.`
+        : `${result.row_count} row${result.row_count === 1 ? '' : 's'} — `
+          + 'the whole result.'));
+}
+
+/** The type as somebody would write it in DDL.
+ *
+ *  `FIXED` alone cannot tell an identifier from a currency amount, so it carries
+ *  its precision and scale — that pair is the whole difference between
+ *  NUMBER(38,0) and NUMBER(12,2).
+ *
+ *  Every other type is where a blanket "show precision and scale" rule goes
+ *  wrong. Snowflake reports a timestamp as precision 0, scale 9 — the 9 being
+ *  fractional-second digits — and rendering that as `TIMESTAMP_NTZ(0,9)` reads
+ *  like a malformed type rather than the ordinary nanosecond timestamp it is.
+ *  So the temporal types show their scale alone, and everything else shows
+ *  nothing: a bare `TEXT` is the honest rendering of a type that has no
+ *  parameters worth printing. */
+const SCALED_ONLY = /^(TIME|TIMESTAMP)/;
+
+function columnType(c) {
+  const { type, precision, scale } = c;
+  if (type === 'FIXED' || type === 'REAL') {
+    if (precision === null || precision === undefined) return type;
+    return scale === null || scale === undefined
+      ? `${type}(${precision})`
+      : `${type}(${precision},${scale})`;
+  }
+  if (SCALED_ONLY.test(type || '') && scale !== null && scale !== undefined) {
+    return `${type}(${scale})`;
+  }
+  return type;
 }
 
 /* ---------------------------------------------------------------------------
@@ -6185,6 +7268,10 @@ async function loadHistory() {
  *   #/                                home
  *   #/home                            home
  *   #/projects                        projects
+ *   #/connections                     every connection
+ *   #/connections/<id>                one connection
+ *   #/destinations                    connections, filtered to the writing half
+ *   #/datasets                        saved queries
  *   #/p/<project>                     one project
  *   #/p/<project>/a/<api>[/<endpoint>]
  *   #/p/<project>/r/<saved request>
@@ -6221,48 +7308,70 @@ async function loadHistory() {
     document.body.classList.remove('portal-open');
 
     const parts = (location.hash || '').replace(/^#\/?/, '').split('/').filter(Boolean);
+    // The area is named, with an empty-string default, rather than read out of
+    // `parts` at each test. `#/` and a bare URL both filter down to nothing --
+    // and that is the front door, the most common way anybody opens Forge API.
+    // Reading `parts[0]` directly made the one route that calls a string method
+    // on it throw before a single screen rendered, which leaves the pane on
+    // "Reading the workspace…" with a toast, permanently. A default keeps every
+    // test below a comparison against a string that exists.
+    const area = parts[0] || '';
 
-    if (parts[0] === 'access') {
+    if (area === 'access') {
       await showAccess();
       return;
     }
 
-    if (parts[0].startsWith('account')) {
+    // `startsWith`, because an area reached with a hash query -- `#/account?...`
+    // -- carries it in the same segment.
+    if (area.startsWith('account')) {
       await showAccount();
       return;
     }
 
-    if (parts[0] === 'home') {
+    if (area === 'home') {
       await showHome();
       return;
     }
 
-    if (parts[0] === 'projects') {
+    if (area === 'projects') {
       await loadProjects();
       return;
     }
 
-    if (parts[0] === 'apis') {
+    if (area === 'apis') {
       await showApis();
       return;
     }
 
-    if (parts[0] === 'secrets') {
+    if (area === 'secrets') {
       await showSecrets();
       return;
     }
 
-    if (parts[0] === 'profiles') {
+    if (area === 'profiles') {
       await showWorkspaceProfiles();
       return;
     }
 
-    if (parts[0] === 'destinations') {
+    if (area === 'destinations') {
       await showWorkspaceDestinations();
       return;
     }
 
-    if (parts[0] === 'p' && parts[1]) {
+    if (area === 'connections') {
+      // `#/connections/<id>` is a linkable object, not a state of the list.
+      if (parts[1]) await showConnection(parts[1]);
+      else await showWorkspaceConnections();
+      return;
+    }
+
+    if (area === 'datasets') {
+      await showWorkspaceDatasets();
+      return;
+    }
+
+    if (area === 'p' && parts[1]) {
       await loadProjects();
       await openProject(parts[1]);
       if (parts[2] === 'a' && parts[3]) {
@@ -6274,12 +7383,12 @@ async function loadHistory() {
       return;
     }
 
-    if (parts[0]) {
+    if (area) {
       // A pre-project link. Browse the corpus directly, as before.
       S.view = 'library';
       await loadApis();
       navHead();
-      await selectApi(parts[0]);
+      await selectApi(area);
       if (parts[1]) await openEndpoint(parts[1]);
       return;
     }
