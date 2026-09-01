@@ -203,8 +203,19 @@ def test_connection(
             profile.id,
         )
 
+    # The destination side still reaches its credential through a profile, so it
+    # unwraps the reference here. `credential_for` takes the reference itself
+    # now, because a connection carries its own -- and this call is what will
+    # disappear when destinations become connections too.
+    if not profile.secret_ref:
+        return _blocked(
+            destination,
+            f"profile {profile.id!r} names no secret_ref, so no password can be "
+            f"resolved for it",
+            profile.id,
+        )
     try:
-        credential = credential_for(profile, resolve_secret=resolve_secret)
+        credential = credential_for(profile.secret_ref, resolve_secret=resolve_secret)
     except CredentialUnavailable as exc:
         return _blocked(destination, str(exc), profile.id)
 
@@ -449,7 +460,7 @@ def load(
         return blocked("the credential could not be resolved a second time; nothing "
                        "was written")
     try:
-        credential = credential_for(profile, resolve_secret=resolve_secret)
+        credential = credential_for(profile.secret_ref, resolve_secret=resolve_secret)
     except CredentialUnavailable:
         return blocked("the credential could not be resolved a second time; nothing "
                        "was written", profile.id)

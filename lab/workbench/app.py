@@ -244,19 +244,20 @@ class DestinationPayload(BaseModel):
 
 
 class ConnectionPayload(BaseModel):
-    """A source connection as the browser posts it.
+    """A connection as the browser posts it, either direction.
 
     ``config`` carries connection *metadata* only — account, user, warehouse,
-    database, schema, role. There is no field a credential could occupy here,
-    exactly as there is none on the stored model: the password is reached
-    through ``auth_profile_id`` and lives behind a secret reference.
+    database, schema, role. ``secret_ref`` is a reference, and there is no field
+    a credential *value* could occupy: the password is named here and resolved
+    once, at the transport, behind the redactor.
     """
 
     name: str
+    direction: str = "source"
     type: str = "snowflake"
     description: str | None = None
     config: dict[str, str] = Field(default_factory=dict)
-    auth_profile_id: str | None = None
+    secret_ref: str | None = None
     notes: str | None = None
 
 
@@ -1439,8 +1440,13 @@ def create_app(root: Path | None = None) -> FastAPI:
     # id -- because the flows they serve reach those steps *before* saving.
 
     @app.get("/api/connections")
-    def list_connections() -> dict[str, Any]:
-        return workbench.connections()
+    def list_connections(direction: str | None = None) -> dict[str, Any]:
+        """Every connection, or one direction's worth.
+
+        ``?direction=source`` is what a dataset's picker asks for: a query reads,
+        so a destination is not a candidate to run it on.
+        """
+        return workbench.connections(direction)
 
     @app.post("/api/connections")
     def create_connection(payload: ConnectionPayload) -> dict[str, Any]:

@@ -45,7 +45,6 @@ from decimal import Decimal
 from typing import Any
 
 from lab.connections.model import SNOWFLAKE, Connection
-from lab.profiles.model import AuthProfile
 from lab.warehouse.snowflake import (
     BLOCKED,
     FAILED,
@@ -54,7 +53,6 @@ from lab.warehouse.snowflake import (
     CredentialUnavailable,
     credential_for,
     open_session,
-    profile_refusal,
 )
 
 #: Rows shown. The product decision, stated once.
@@ -106,7 +104,7 @@ class PreviewResult:
     truncated: bool = False
     limit: int = PREVIEW_LIMIT
     context: dict[str, str] = field(default_factory=dict)
-    auth_profile_id: str | None = None
+    secret_ref: str | None = None
 
     @property
     def ran(self) -> bool:
@@ -122,7 +120,7 @@ class PreviewResult:
             "ran": self.ran,
             "detail": self.detail,
             "connection_id": self.connection_id,
-            "auth_profile_id": self.auth_profile_id,
+            "secret_ref": self.secret_ref,
             "columns": [dict(c) for c in self.columns],
             "rows": [list(r) for r in self.rows],
             "row_count": self.row_count,
@@ -132,13 +130,11 @@ class PreviewResult:
         }
 
 
-def _blocked(
-    connection: Connection, detail: str, profile_id: str | None = None
-) -> PreviewResult:
+def _blocked(connection: Connection, detail: str) -> PreviewResult:
     return PreviewResult(
         status=BLOCKED, detail=detail, connection_id=connection.id,
         context={k: v for k, v in sorted(connection.config.items())},
-        auth_profile_id=profile_id,
+        secret_ref=connection.secret_ref,
     )
 
 
@@ -226,7 +222,6 @@ def cell(value: Any) -> Any:
 
 def preview(
     connection: Connection,
-    profile: AuthProfile | None,
     sql: str,
     *,
     limit: int = PREVIEW_LIMIT,
@@ -252,13 +247,10 @@ def preview(
             f"fine can still have nothing to run on",
         )
 
-    if refusal := profile_refusal(profile):
-        return _blocked(connection, refusal, getattr(profile, "id", None))
-
     try:
-        credential = credential_for(profile, resolve_secret=resolve_secret)
+        credential = credential_for(connection.secret_ref, resolve_secret=resolve_secret)
     except CredentialUnavailable as exc:
-        return _blocked(connection, str(exc), profile.id)
+        return _blocked(connection, str(exc))
 
     redactor = credential.redactor
     context = {k: v for k, v in sorted(connection.config.items())}
@@ -266,7 +258,7 @@ def preview(
     def failed(detail: str) -> PreviewResult:
         return PreviewResult(
             status=FAILED, detail=redactor.text(detail), connection_id=connection.id,
-            limit=limit, context=context, auth_profile_id=profile.id,
+            limit=limit, context=context, secret_ref=connection.secret_ref,
         )
 
     try:
@@ -280,7 +272,7 @@ def preview(
                 f"pip install -e '.[snowflake]' ({redactor.text(str(exc))})"
             ),
             connection_id=connection.id, limit=limit, context=context,
-            auth_profile_id=profile.id,
+            secret_ref=connection.secret_ref,
         )
     except Exception as exc:
         return failed(f"{type(exc).__name__}: {exc}")
@@ -312,5 +304,5 @@ def preview(
         ),
         connection_id=connection.id, columns=columns, rows=rows,
         truncated=truncated, limit=limit, context=context,
-        auth_profile_id=profile.id,
+        secret_ref=connection.secret_ref,
     )

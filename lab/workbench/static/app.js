@@ -3766,8 +3766,8 @@ async function showWorkspaceConnections() {
     data.connections.length
       ? el('table', { class: 'rows' },
         el('thead', {}, el('tr', {},
-          el('th', { class: 'w-name' }, 'connection'), el('th', {}, 'type'),
-          el('th', {}, 'where'), el('th', {}, 'credential'),
+          el('th', { class: 'w-name' }, 'connection'), el('th', {}, 'direction'),
+          el('th', {}, 'type'), el('th', {}, 'where'), el('th', {}, 'credential'),
           el('th', {}, 'datasets'), el('th', { class: 'w-menu' }, ''))),
         el('tbody', {}, data.connections.map((c) => el('tr', {},
           el('td', { class: 'w-name' },
@@ -3778,13 +3778,14 @@ async function showWorkspaceConnections() {
               ? el('div', { class: 'field-note cred-missing' },
                 `cannot run a query yet: ${c.missing_for_query.join(', ')}`)
               : null),
+          el('td', { class: 'mono' }, c.direction),
           el('td', { class: 'mono' }, c.type),
           el('td', { class: 'mono' }, connectionSummary(c)),
           el('td', {},
             c.auth && c.auth.state === 'ok'
               ? credentialPill(c.auth.credential)
               : el('span', { class: 'unknown-val' },
-                (c.auth && c.auth.detail) || 'no profile')),
+                (c.auth && c.auth.detail) || 'no credential named')),
           el('td', { class: 'n' },
             c.dataset_count
               ? String(c.dataset_count)
@@ -3807,14 +3808,14 @@ async function showWorkspaceConnections() {
               // leaves behind, which is a query that can no longer run.
               onclick: async () => {
                 const n = c.dataset_count;
-                if (!confirm(`Delete connection "${c.name}"?`
-                  + (n
-                    ? `\n\n${n} dataset${n === 1 ? '' : 's'} run${n === 1 ? 's' : ''} on it `
-                      + `(${c.dataset_ids.join(', ')}). The quer${n === 1 ? 'y is' : 'ies are'} `
-                      + 'kept — nothing you wrote is deleted — but they will report a '
-                      + 'missing connection and cannot preview until you point them at '
-                      + 'another one.'
-                    : '')) return;
+                const warning = n
+                  ? `\n\n${n} dataset${n === 1 ? '' : 's'} run${n === 1 ? 's' : ''} on it `
+                    + `(${c.dataset_ids.join(', ')}). The quer${n === 1 ? 'y is' : 'ies are'} `
+                    + 'kept — nothing you wrote is deleted — but they will report a '
+                    + 'missing connection and cannot preview until you point them at '
+                    + 'another one.'
+                  : '';
+                if (!confirm(`Delete connection "${c.name}"?${warning}`)) return;
                 try {
                   const after = await api(`/api/connections/${c.id}`, { method: 'DELETE' });
                   await showWorkspaceConnections();
@@ -3840,42 +3841,17 @@ async function showConnectionForm(existing = null) {
   const ws = $('#workspace');
   ws.hidden = false;
 
-  let allProfiles = [];
-  let usableTypes = {};
-  try {
-    allProfiles = (await api('/api/profiles')).profiles;
-    usableTypes = (await api('/api/connections')).usable_profile_types || {};
-  } catch (e) {
-    // A session that expired has already had the portal rendered for it inside
-    // `api`. Carrying on would paint this form straight over it, and what
-    // somebody would then see is a profile picker that is empty for no visible
-    // reason — the sign-out being the one fact the screen failed to mention.
-    if (e.unauthorized) return;
-    toast(e.message);
-  }
-
   S.connDraft = {
     name: (existing && existing.name) || '',
+    direction: (existing && existing.direction) || 'source',
     type: (existing && existing.type) || 'snowflake',
-    auth_profile_id: (existing && existing.auth_profile_id) || '',
+    secret_ref: (existing && existing.secret_ref) || '',
     ...Object.fromEntries(CONNECTION_FIELDS.map((f) =>
       [f, ((existing && existing.config) || {})[f] || ''])),
   };
 
   const render = () => {
     const d = S.connDraft;
-    // Filtered by TYPE, and deliberately not by category. Snowflake
-    // authenticates with a user and a password, so an api_key_query profile
-    // cannot serve it — offering one invites somebody to pick a credential that
-    // cannot work and read the refusal as a wrong password.
-    //
-    // Category is not consulted, because for a warehouse it would hide the one
-    // case people actually have: a single Snowflake login used to read and to
-    // write. See `lab.warehouse.snowflake.profile_refusal`, which is the
-    // function the server uses to decide the same thing — so everything offered
-    // here is something the transport will accept.
-    const fits = usableTypes[d.type] || null;
-    const usable = allProfiles.filter((pr) => !fits || fits.includes(pr.type));
 
     const grid = el('div', { class: 'grid' },
       el('label', { for: 'cf-name' }, 'Name'),
@@ -3886,6 +3862,17 @@ async function showConnectionForm(existing = null) {
         }),
         el('div', { class: 'field-note' },
           'Yours to recognise. A filesystem-safe id is derived from it.')),
+      el('label', {}, 'Direction'),
+      el('div', {},
+        el('select', {
+          id: 'cf-direction', onchange: (e) => { d.direction = e.target.value; },
+        }, ['source', 'destination'].map((v) => el('option', {
+          value: v, selected: v === d.direction ? '' : null,
+        }, v))),
+        el('div', { class: 'field-note' },
+          'Which way data moves. A dataset reads from a source; an ingestion '
+          + 'plan writes to a destination. The credential and the session are '
+          + 'identical either way — this says what you are allowed to do with it.')),
       el('label', {}, 'Type'),
       el('div', {},
         el('select', {
@@ -3911,26 +3898,19 @@ async function showConnectionForm(existing = null) {
       }
     }
 
-    grid.append(el('label', {}, 'Authentication profile'));
+    grid.append(el('label', { for: 'cf-secret' }, 'Password reference'));
     grid.append(el('div', {},
-      el('select', {
-        id: 'cf-profile',
-        onchange: (e) => { d.auth_profile_id = e.target.value; },
-      },
-      el('option', { value: '', selected: d.auth_profile_id ? null : '' }, '— none —'),
-      usable.map((pr) => el('option', {
-        value: pr.id, selected: pr.id === d.auth_profile_id ? '' : null,
-      }, `${pr.name} (${pr.type} · ${pr.category})`))),
+      el('input', {
+        type: 'text', id: 'cf-secret', value: d.secret_ref || '',
+        placeholder: 'env:SNOWFLAKE_PASSWORD',
+        oninput: (e) => { d.secret_ref = e.target.value; },
+      }),
       el('div', { class: 'field-note' },
-        usable.length
-          ? `Every ${(fits || ['any']).join(' or ')} profile in the workspace, `
-            + 'whichever side it was declared for — one Snowflake login reads and '
-            + 'writes with the same credential. There is no password field on this '
-            + 'form, and that is deliberate: the value lives behind the profile\'s '
-            + 'secret reference and never reaches this page.'
-          : `No profile fits yet. ${d.type} authenticates with a user and a `
-            + `password, so it needs a ${(fits || ['basic']).join(' or ')} profile. `
-            + 'Create one under Authentication Profiles and it will appear here.')));
+        'Where the password lives — not the password. `env:NAME` reads it from '
+        + 'the environment the server was started with; the Secrets area lists '
+        + 'what this machine can reach. There is no password field on this form, '
+        + 'and that is deliberate: these files are versioned, so a value here '
+        + 'would be a secret in the repository.')));
 
     ws.replaceChildren(el('div', { class: 'workspace' },
       wsHead(existing ? `Edit ${existing.name}` : 'Create Connection',
@@ -3965,8 +3945,8 @@ function connectionBody() {
   if (d.type === 'snowflake') {
     for (const f of CONNECTION_FIELDS) if ((d[f] || '').trim()) config[f] = d[f].trim();
   }
-  return { name: d.name || 'Untitled', type: d.type, config,
-    auth_profile_id: d.auth_profile_id || null };
+  return { name: d.name || 'Untitled', direction: d.direction, type: d.type, config,
+    secret_ref: (d.secret_ref || '').trim() || null };
 }
 
 async function saveConnection(existing) {
@@ -4090,7 +4070,7 @@ async function showDatasetForm(existing = null) {
 
   let connections = [];
   try {
-    connections = (await api('/api/connections')).connections;
+    connections = (await api('/api/connections?direction=source')).connections;
   } catch (e) {
     // Same reason as the connection form: do not draw over the portal.
     if (e.unauthorized) return;

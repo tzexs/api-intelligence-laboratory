@@ -32,9 +32,22 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 SNOWFLAKE = "snowflake"
 
-#: What a connection can be. One member, honestly. See the module docstring for
-#: why this is a closed set rather than a plugin registry.
+#: What a connection can be. See the module docstring for why this is a closed
+#: set rather than a plugin registry.
 CONNECTION_TYPES: frozenset[str] = frozenset({SNOWFLAKE})
+
+#: Which way data moves through a connection.
+#:
+#: One entity, two directions, rather than a Connection type and a Destination
+#: type that were nearly the same model. The credential, the configuration and
+#: the session are identical whichever way the rows travel; what differs is what
+#: you are allowed to *do* with it — a dataset reads from a source, an ingestion
+#: plan writes to a destination — and that is a question about the reference,
+#: not about the thing being referenced.
+SOURCE = "source"
+DESTINATION = "destination"
+
+DIRECTIONS: frozenset[str] = frozenset({SOURCE, DESTINATION})
 
 #: The minimum before a session can be *opened*. ``account`` and ``user``
 #: identify who connects where; the password comes from the referenced profile.
@@ -73,16 +86,40 @@ class Connection(BaseModel):
     id: str
     name: str
     description: str | None = None
+    #: Which way data moves. Defaults to ``source`` because that is the side
+    #: this model was built for; a destination declares itself.
+    direction: str = SOURCE
     type: str = SNOWFLAKE
     #: Connection metadata. Never a credential — see the module docstring.
     config: dict[str, Any] = Field(default_factory=dict)
-    #: The workspace profile that authenticates here, by id. ``None`` means none
-    #: was chosen; nothing is inherited and nothing is defaulted.
-    auth_profile_id: str | None = None
+    #: Where the password lives, named rather than held.
+    #:
+    #: This used to be ``auth_profile_id``, pointing at an
+    #: :class:`~lab.profiles.model.AuthProfile`. That indirection came from the
+    #: source side meaning "an API", where a profile carries a whole
+    #: authentication *scheme* — a header name, a query parameter, an OAuth
+    #: grant. A warehouse has none of that: it wants a user, which is already in
+    #: ``config``, and a password. So the profile contributed one field and a
+    #: category check that hid the credential people actually had, and the
+    #: reference now sits here where it belongs.
+    #:
+    #: A reference is safe to commit, render and log; the value is resolved once,
+    #: at the transport, behind the redactor. There is deliberately no field a
+    #: value could occupy — these files are versioned.
+    secret_ref: str | None = None
     notes: str | None = None
 
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
+
+    @field_validator("direction")
+    @classmethod
+    def _known_direction(cls, v: str) -> str:
+        if v not in DIRECTIONS:
+            raise ValueError(
+                f"unknown direction {v!r}; known: {sorted(DIRECTIONS)}"
+            )
+        return v
 
     @field_validator("type")
     @classmethod
@@ -141,11 +178,19 @@ class Connection(BaseModel):
 
     @property
     def ready_to_test(self) -> bool:
-        return not self.missing_config and self.auth_profile_id is not None
+        return not self.missing_config and bool(self.secret_ref)
 
     @property
     def ready_to_query(self) -> bool:
-        return not self.missing_for_query and self.auth_profile_id is not None
+        return not self.missing_for_query and bool(self.secret_ref)
+
+    @property
+    def reads(self) -> bool:
+        return self.direction == SOURCE
+
+    @property
+    def writes(self) -> bool:
+        return self.direction == DESTINATION
 
     def touched(self, **updates: Any) -> Connection:
         return self.model_copy(update={**updates, "updated_at": now()})

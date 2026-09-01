@@ -63,7 +63,7 @@ from lab.bench.state import api_surface, endpoint_state, read_history
 from lab.connections import CONNECTION_TYPES, Connection, ConnectionError_
 from lab.connections import registry as connections_mod
 from lab.connections import snowflake as connection_snowflake
-from lab.connections.model import SNOWFLAKE_QUERY_REQUIRED
+from lab.connections.model import DIRECTIONS, SNOWFLAKE_QUERY_REQUIRED, SOURCE
 from lab.core.paths import records_at
 from lab.core.redaction import (
     CREDENTIAL_HEADER_NAMES,
@@ -124,7 +124,6 @@ from lab.secrets import catalog as secret_catalog_mod
 from lab.secrets import registry as declared_mod
 from lab.secrets.model import DeclaredSecret
 from lab.secrets.registry import SecretRegistryError
-from lab.warehouse import snowflake as warehouse_snowflake
 
 #: Header names Forge API refuses to accept from the browser.
 #:
@@ -2008,52 +2007,36 @@ class Workbench:
     # an account identifier corrects every query built on it.
 
     def _connection_auth(self, connection: Connection) -> dict[str, Any]:
-        """The credential state behind a connection, without resolving it.
+        """The credential state behind a connection, reported without a vault read.
 
-        Listing connections must not read a vault: the tri-state a profile
-        reports is enough to render the row, and reaching a secret provider once
-        per row on every list is how a listing screen becomes slow and, worse,
-        how a credential gets read for no reason.
+        The connection names its own reference now, so there is no profile to
+        resolve first and no profile *type* that could be the wrong one. What is
+        left is the same tri-state a secret reference reports anywhere else:
+        available, absent, or unresolved.
+
+        Deliberately does not read the value. Reaching a secret provider once per
+        row on every list is how a listing screen becomes slow and, worse, how a
+        credential gets read for no reason.
         """
-        auth: dict[str, Any] = {
-            "profile_id": connection.auth_profile_id,
-            "state": "none",
-            "detail": "no authentication profile is selected",
-            "credential": None,
-        }
-        if not connection.auth_profile_id:
-            return auth
-
-        try:
-            profile = profiles_mod.load_profile(self.root, connection.auth_profile_id)
-        except ProfileError:
-            return auth | {
-                "state": "profile_missing",
+        if not connection.secret_ref:
+            return {
+                "secret_ref": None,
+                "state": "none",
                 "detail": (
-                    f"profile {connection.auth_profile_id!r} is no longer in the "
-                    f"workspace. The selection is kept rather than cleared"
+                    "no credential reference is set, so there is nothing to "
+                    "present when connecting"
                 ),
+                "credential": None,
             }
 
-        # The same function the transport uses, so a profile this view calls
-        # usable is exactly a profile `test_connection` will accept. Two
-        # implementations of "does this credential fit" is how a picker ends up
-        # offering something that is then refused.
-        refusal = warehouse_snowflake.profile_refusal(profile)
-
-        credential = None
-        if profile.secret_ref:
-            state = AuthConfig(
-                secret_ref=profile.secret_ref, mode=AuthMode.BEARER
-            ).credential()
-            credential = {**state.to_json(), "ref": profile.secret_ref}
-
-        return auth | {
-            "state": "ok" if refusal is None else "wrong_type",
-            "detail": profile.name if refusal is None else refusal,
-            "profile_name": profile.name,
-            "profile_category": profile.category,
-            "credential": credential,
+        state = AuthConfig(
+            secret_ref=connection.secret_ref, mode=AuthMode.BEARER
+        ).credential()
+        return {
+            "secret_ref": connection.secret_ref,
+            "state": "ok",
+            "detail": connection.secret_ref,
+            "credential": {**state.to_json(), "ref": connection.secret_ref},
         }
 
     def _connection(self, connection: Connection) -> dict[str, Any]:
@@ -2064,9 +2047,10 @@ class Workbench:
             "id": connection.id,
             "name": connection.name,
             "description": connection.description,
+            "direction": connection.direction,
             "type": connection.type,
             "config": dict(sorted(connection.config.items())),
-            "auth_profile_id": connection.auth_profile_id,
+            "secret_ref": connection.secret_ref,
             "auth": auth,
             "notes": connection.notes,
             "missing_config": list(connection.missing_config),
@@ -2082,21 +2066,21 @@ class Workbench:
             "updated_at": connection.updated_at.isoformat(),
         }
 
-    def connections(self) -> dict[str, Any]:
-        """Every connection in the workspace."""
+    def connections(self, direction: str | None = None) -> dict[str, Any]:
+        """Every connection in the workspace, or one direction's worth."""
         loaded = connections_mod.load_connections(self.root)
+        found = [
+            c for c in loaded.connections
+            if direction is None or c.direction == direction
+        ]
         return {
-            "connections": [self._connection(c) for c in loaded.connections],
+            "connections": [self._connection(c) for c in found],
             "errors": list(loaded.errors),
             "types": sorted(CONNECTION_TYPES),
+            "directions": sorted(DIRECTIONS),
             "snowflake_keys": sorted(SNOWFLAKE_KEYS),
             "snowflake_required": list(SNOWFLAKE_REQUIRED),
             "snowflake_query_required": list(SNOWFLAKE_QUERY_REQUIRED),
-            # Which profile types each connection type can present, so the
-            # picker offers only credentials that could work.
-            "usable_profile_types": {
-                SNOWFLAKE: sorted(warehouse_snowflake.USABLE_PROFILE_TYPES),
-            },
         }
 
     def connection_detail(self, connection_id: str) -> dict[str, Any]:
@@ -2181,9 +2165,10 @@ class Workbench:
             "id": connection_id,
             "name": name,
             "description": config.get("description") or None,
+            "direction": str(config.get("direction") or SOURCE),
             "type": str(config.get("type") or SNOWFLAKE),
             "config": {k: str(v).strip() for k, v in raw.items() if str(v).strip()},
-            "auth_profile_id": config.get("auth_profile_id") or None,
+            "secret_ref": (str(config.get("secret_ref") or "").strip() or None),
             "notes": config.get("notes") or None,
         }
         if created_at is not None:
@@ -2200,9 +2185,8 @@ class Workbench:
 
     def test_connection(self, connection_id: str) -> dict[str, Any]:
         """Contact a saved connection, once, on an explicit request."""
-        connection = self._connection_model(connection_id)
         return connection_snowflake.test_connection(
-            connection, self._profile_for(connection.auth_profile_id)
+            self._connection_model(connection_id)
         ).to_json()
 
     def test_connection_draft(self, config: dict[str, Any]) -> dict[str, Any]:
@@ -2218,9 +2202,7 @@ class Workbench:
             connection = self._to_connection("draft", config)
         except (ValueError, WorkbenchError) as exc:
             raise WorkbenchError(str(exc)) from exc
-        return connection_snowflake.test_connection(
-            connection, self._profile_for(connection.auth_profile_id)
-        ).to_json()
+        return connection_snowflake.test_connection(connection).to_json()
 
     # -- datasets -----------------------------------------------------------
 
@@ -2357,10 +2339,8 @@ class Workbench:
     def preview_dataset(self, dataset_id: str) -> dict[str, Any]:
         """Run a saved dataset's query and return at most 100 rows."""
         dataset = self._dataset_model(dataset_id)
-        connection = self._connection_model(dataset.connection_id)
         return run_preview(
-            connection,
-            self._profile_for(connection.auth_profile_id),
+            self._connection_model(dataset.connection_id),
             dataset.sql,
             tag=dataset.id,
         ).to_json()
@@ -2378,11 +2358,7 @@ class Workbench:
             statement = normalised_sql(sql)
         except ValueError as exc:
             raise WorkbenchError(str(exc)) from exc
-        return run_preview(
-            connection,
-            self._profile_for(connection.auth_profile_id),
-            statement,
-        ).to_json()
+        return run_preview(connection, statement).to_json()
 
     # -- ingestion plans ----------------------------------------------------
 

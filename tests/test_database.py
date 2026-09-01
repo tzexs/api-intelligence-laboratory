@@ -101,9 +101,10 @@ def workspace(root: Path) -> Path:
 
     (root / "connections").mkdir()
     (root / "connections" / "analytics.yaml").write_text(yaml.safe_dump({
-        "id": "analytics", "name": "Analytics", "type": "snowflake",
+        "id": "analytics", "name": "Analytics", "direction": "source",
+        "type": "snowflake",
         "config": {"account": "AC-1", "user": "READER", "warehouse": "WH"},
-        "auth_profile_id": None,
+        "secret_ref": "env:SNOWFLAKE_PASSWORD",
         "created_at": "2026-01-01T00:00:00+00:00",
         "updated_at": "2026-01-01T00:00:00+00:00",
     }), encoding="utf-8")

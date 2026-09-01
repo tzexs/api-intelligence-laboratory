@@ -20,7 +20,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from lab.connections.model import SNOWFLAKE, Connection
-from lab.profiles.model import AuthProfile
 from lab.warehouse.snowflake import (
     BLOCKED,
     FAILED,
@@ -30,7 +29,6 @@ from lab.warehouse.snowflake import (
     CredentialUnavailable,
     credential_for,
     open_session,
-    profile_refusal,
 )
 
 
@@ -41,14 +39,14 @@ class ConnectionTestResult:
     ``context`` echoes the connection configuration back so an operator can see
     *which* warehouse answered — account, user, and whichever session keys were
     set. It is built from ``connection.config``, which structurally cannot hold
-    a secret, plus the profile id, which is a reference.
+    a secret, plus the secret *reference*, which is safe to show.
     """
 
     status: str
     detail: str
     connection_id: str
     context: dict[str, str] = field(default_factory=dict)
-    auth_profile_id: str | None = None
+    secret_ref: str | None = None
 
     @property
     def reached(self) -> bool:
@@ -61,25 +59,22 @@ class ConnectionTestResult:
             "reached": self.reached,
             "detail": self.detail,
             "connection_id": self.connection_id,
-            "auth_profile_id": self.auth_profile_id,
+            "secret_ref": self.secret_ref,
             "context": dict(sorted(self.context.items())),
             "probe": PROBE,
         }
 
 
-def _blocked(
-    connection: Connection, detail: str, profile_id: str | None = None
-) -> ConnectionTestResult:
+def _blocked(connection: Connection, detail: str) -> ConnectionTestResult:
     return ConnectionTestResult(
         status=BLOCKED, detail=detail, connection_id=connection.id,
         context={k: v for k, v in sorted(connection.config.items())},
-        auth_profile_id=profile_id,
+        secret_ref=connection.secret_ref,
     )
 
 
 def test_connection(
     connection: Connection,
-    profile: AuthProfile | None,
     *,
     resolve_secret: Callable[[str], str | None] | None = None,
     connect: Callable[..., Any] | None = None,
@@ -103,13 +98,10 @@ def test_connection(
             f"connection can be attempted",
         )
 
-    if refusal := profile_refusal(profile):
-        return _blocked(connection, refusal, getattr(profile, "id", None))
-
     try:
-        credential = credential_for(profile, resolve_secret=resolve_secret)
+        credential = credential_for(connection.secret_ref, resolve_secret=resolve_secret)
     except CredentialUnavailable as exc:
-        return _blocked(connection, str(exc), profile.id)
+        return _blocked(connection, str(exc))
 
     redactor = credential.redactor
     context = {k: v for k, v in sorted(connection.config.items())}
@@ -124,13 +116,13 @@ def test_connection(
                 "connection could not be attempted. Install the optional extra: "
                 f"pip install -e '.[snowflake]' ({redactor.text(str(exc))})"
             ),
-            connection_id=connection.id, context=context, auth_profile_id=profile.id,
+            connection_id=connection.id, context=context, secret_ref=connection.secret_ref,
         )
     except Exception as exc:
         return ConnectionTestResult(
             status=FAILED,
             detail=redactor.text(f"{type(exc).__name__}: {exc}"),
-            connection_id=connection.id, context=context, auth_profile_id=profile.id,
+            connection_id=connection.id, context=context, secret_ref=connection.secret_ref,
         )
 
     try:
@@ -145,7 +137,7 @@ def test_connection(
             status=FAILED,
             detail=redactor.text(
                 f"connected, but {PROBE} failed: {type(exc).__name__}: {exc}"),
-            connection_id=connection.id, context=context, auth_profile_id=profile.id,
+            connection_id=connection.id, context=context, secret_ref=connection.secret_ref,
         )
     finally:
         # A session left open is a real cost on a trial account, and closing is
@@ -156,5 +148,5 @@ def test_connection(
     return ConnectionTestResult(
         status=OK,
         detail=f"connected and {PROBE} returned",
-        connection_id=connection.id, context=context, auth_profile_id=profile.id,
+        connection_id=connection.id, context=context, secret_ref=connection.secret_ref,
     )

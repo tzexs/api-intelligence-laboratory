@@ -42,7 +42,6 @@ from lab.datasets.preview import (
     preview,
     session_setup_sql,
 )
-from lab.profiles import AuthProfile
 from lab.warehouse.snowflake import BLOCKED, FAILED, OK, PROBE, UNSUPPORTED
 from lab.workbench.app import create_app
 
@@ -126,14 +125,9 @@ class FakeConnection:
 
 def connection(**overrides: Any) -> Connection:
     fields = {"id": "warehouse", "name": "Warehouse", "type": "snowflake",
-              "config": dict(SNOWFLAKE_CONFIG), "auth_profile_id": "reader"}
+              "config": dict(SNOWFLAKE_CONFIG),
+              "secret_ref": "env:SNOWFLAKE_PASSWORD"}
     return Connection(**{**fields, **overrides})
-
-
-def source_profile(**overrides: Any) -> AuthProfile:
-    fields = {"id": "reader", "name": "Snowflake Reader", "type": "basic",
-              "category": "source", "secret_ref": "env:SNOWFLAKE_PASSWORD"}
-    return AuthProfile(**{**fields, **overrides})
 
 
 def rows(count: int) -> list[tuple]:
@@ -143,7 +137,6 @@ def rows(count: int) -> list[tuple]:
 def run_preview(rows_available: int = 5, **kwargs: Any):
     return preview(
         kwargs.pop("connection", None) or connection(),
-        kwargs.pop("profile", source_profile()),
         kwargs.pop("sql", QUERY),
         resolve_secret=kwargs.pop("resolve_secret", lambda ref: "s3cret-long-enough"),
         connect=kwargs.pop("connect", lambda **_: FakeConnection(rows(rows_available))),
@@ -156,9 +149,14 @@ def run_preview(rows_available: int = 5, **kwargs: Any):
 # ---------------------------------------------------------------------------
 
 
-def test_a_connection_has_nowhere_to_put_a_credential():
-    """Structural. A hand-written file carrying a password fails at load."""
-    for leaked in ("password", "secret", "secret_ref", "token", "private_key"):
+def test_a_connection_has_nowhere_to_put_a_credential_value():
+    """Structural. A hand-written file carrying a password fails at load.
+
+    ``secret_ref`` is absent from this list on purpose: it is a reference, safe
+    to commit and render, and it is now the connection's own field. What stays
+    refused is every field a *value* could sit in.
+    """
+    for leaked in ("password", "secret", "token", "private_key", "auth_profile_id"):
         with pytest.raises(ValueError, match=leaked):
             Connection(**{"id": "x", "name": "X", leaked: "hunter2"})
 
@@ -236,8 +234,8 @@ def test_a_successful_connection_test_runs_exactly_one_probe():
         return session
 
     result = run_connection_test(
-        connection(), source_profile(),
-        resolve_secret=lambda ref: "s3cret-long-enough", connect=connect)
+        connection(), resolve_secret=lambda ref: "s3cret-long-enough",
+        connect=connect)
 
     assert result.status == OK and result.reached is True
     assert session.cursors[0].executed == [PROBE]
@@ -246,41 +244,22 @@ def test_a_successful_connection_test_runs_exactly_one_probe():
     assert seen["password"] == "s3cret-long-enough"
 
 
-@pytest.mark.parametrize("category", ["source", "destination", "both"])
-def test_one_snowflake_login_serves_a_connection_whichever_side_it_was_declared_for(
-    category: str
-):
-    """Category is deliberately not consulted for a warehouse.
+def test_a_connection_carries_its_own_reference_and_needs_no_profile():
+    """The indirection that is gone.
 
-    What `AuthProfile.usable_for` exists to stop is "a source API key selected
-    as a warehouse credential", and for Snowflake the *type* check stops that
-    more precisely — see the test below. What a category check would block
-    instead is the case people actually have: one login, used to read and to
-    write. Same account, same user, same secret; the direction data flows
-    through it is not a property of the credential.
+    A connection used to name an AuthProfile, which named a secret_ref. The
+    profile contributed one usable field and a category check that hid the
+    credential people actually had — so the reference sits on the connection now,
+    and there is no profile whose type or side could be the wrong one.
     """
+    assert connection().secret_ref == "env:SNOWFLAKE_PASSWORD"
+    assert "auth_profile_id" not in Connection.model_fields
+
     result = run_connection_test(
-        connection(), source_profile(category=category),
-        resolve_secret=lambda ref: "s3cret-long-enough",
+        connection(), resolve_secret=lambda ref: "s3cret-long-enough",
         connect=lambda **_: FakeConnection())
-
-    assert result.status == OK, f"{category} should authenticate a connection"
-
-
-def test_an_api_key_is_still_refused_whatever_its_category_says():
-    """The refusal category was protecting, done by type instead.
-
-    This is the OCM case: a key sent as a URL parameter, offered as a warehouse
-    credential. It carries `category: both`, so category alone would let it
-    through — type is what actually excludes it.
-    """
-    result = run_connection_test(
-        connection(), source_profile(type="api_key_query", category="both"),
-        resolve_secret=lambda ref: "s3cret-long-enough",
-        connect=lambda **_: FakeConnection())
-
-    assert result.status == BLOCKED
-    assert "authenticates with a user and a password" in result.detail
+    assert result.status == OK
+    assert result.to_json()["secret_ref"] == "env:SNOWFLAKE_PASSWORD"
 
 
 def test_a_missing_driver_is_unsupported_not_failed():
@@ -288,22 +267,20 @@ def test_a_missing_driver_is_unsupported_not_failed():
         raise ImportError("No module named 'snowflake'")
 
     result = run_connection_test(
-        connection(), source_profile(),
-        resolve_secret=lambda ref: "s3cret-long-enough", connect=connect)
+        connection(), resolve_secret=lambda ref: "s3cret-long-enough",
+        connect=connect)
 
     assert result.status == UNSUPPORTED and result.reached is False
     assert ".[snowflake]" in result.detail
 
 
-@pytest.mark.parametrize(("conn", "profile", "secret", "expected"), [
-    (connection(), None, "x" * 12, "no authentication profile"),
-    (connection(), source_profile(secret_ref=None), "x" * 12, "names no secret_ref"),
-    (connection(), source_profile(), None, "no value is available"),
-    (connection(config={"user": "U"}), source_profile(), "x" * 12,
-     "not configured yet: account"),
+@pytest.mark.parametrize(("conn", "secret", "expected"), [
+    (connection(secret_ref=None), "x" * 12, "no credential reference is set"),
+    (connection(), None, "no value is available"),
+    (connection(config={"user": "U"}), "x" * 12, "not configured yet: account"),
 ])
 def test_every_reason_to_decline_blocks_without_sending_anything(
-    conn: Connection, profile: AuthProfile | None, secret: str | None, expected: str
+    conn: Connection, secret: str | None, expected: str
 ):
     calls: list[Any] = []
 
@@ -312,7 +289,7 @@ def test_every_reason_to_decline_blocks_without_sending_anything(
         raise AssertionError("should not have been reached")
 
     result = run_connection_test(
-        conn, profile, resolve_secret=lambda ref: secret, connect=connect)
+        conn, resolve_secret=lambda ref: secret, connect=connect)
 
     assert result.status == BLOCKED and result.reached is False
     assert expected in result.detail
@@ -458,15 +435,10 @@ def test_a_preview_on_a_connection_with_no_warehouse_is_blocked_before_connectin
 # ---------------------------------------------------------------------------
 
 
-def make_profile(client: TestClient, **fields: Any) -> dict[str, Any]:
-    payload = {"name": "Snowflake Reader", "type": "basic", "category": "source",
-               "secret_ref": "env:SNOWFLAKE_PASSWORD", **fields}
-    return client.post("/api/profiles", json=payload).json()
-
-
 def make_connection(client: TestClient, **fields: Any) -> dict[str, Any]:
     payload = {"name": "Analytics", "type": "snowflake",
-               "config": dict(SNOWFLAKE_CONFIG), **fields}
+               "config": dict(SNOWFLAKE_CONFIG),
+               "secret_ref": "env:SNOWFLAKE_PASSWORD", **fields}
     return client.post("/api/connections", json=payload).json()
 
 
@@ -479,8 +451,7 @@ def make_dataset(client: TestClient, connection_id: str, **fields: Any) -> dict[
 def test_a_connection_persists_its_configuration_and_no_credential(
     client: TestClient, root: Path
 ):
-    profile = make_profile(client)
-    created = make_connection(client, auth_profile_id=profile["id"])
+    created = make_connection(client)
 
     assert created["type"] == "snowflake"
     assert created["missing_config"] == []
@@ -488,8 +459,10 @@ def test_a_connection_persists_its_configuration_and_no_credential(
 
     raw = yaml.safe_load((root / "connections" / f"{created['id']}.yaml").read_text("utf-8"))
     assert raw["config"] == SNOWFLAKE_CONFIG
-    assert raw["auth_profile_id"] == profile["id"]
-    for leaked in ("password", "secret", "secret_ref", "token", "private_key"):
+    assert raw["secret_ref"] == "env:SNOWFLAKE_PASSWORD"
+    assert raw["direction"] == "source"
+    # The reference is here and is meant to be. No value is, anywhere.
+    for leaked in ("password", "secret", "token", "private_key"):
         assert leaked not in raw
         assert leaked not in raw["config"]
 
@@ -506,8 +479,7 @@ def test_a_connection_payload_has_no_field_a_secret_could_occupy(client: TestCli
 def test_a_dataset_persists_a_reference_and_duplicates_nothing(
     client: TestClient, root: Path
 ):
-    make_profile(client)
-    conn = make_connection(client, auth_profile_id="snowflake-reader")
+    conn = make_connection(client)
     dataset = make_dataset(client, conn["id"])
 
     assert dataset["connection_id"] == conn["id"]
@@ -541,8 +513,7 @@ def test_deleting_a_connection_keeps_every_query_and_names_what_it_orphaned(
     wrong username impossible to remove. Neither blocked nor cascaded, then —
     the same rule a destination follows.
     """
-    make_profile(client)
-    conn = make_connection(client, auth_profile_id="snowflake-reader")
+    conn = make_connection(client)
     make_dataset(client, conn["id"], name="Customers")
     make_dataset(client, conn["id"], name="Orders", sql="SELECT 1")
 
@@ -570,8 +541,7 @@ def test_a_connection_with_no_datasets_deletes_cleanly(client: TestClient, root:
 
 
 def test_a_delete_with_no_datasets_orphans_nothing(client: TestClient):
-    make_profile(client)
-    conn = make_connection(client, auth_profile_id="snowflake-reader")
+    conn = make_connection(client)
     assert client.delete(f"/api/connections/{conn['id']}").json()["orphaned"] == []
 
 
@@ -579,8 +549,7 @@ def test_a_dataset_reports_a_connection_that_stopped_resolving(
     client: TestClient, root: Path
 ):
     """Deleting the file behind its back is a state to render, not a crash."""
-    make_profile(client)
-    conn = make_connection(client, auth_profile_id="snowflake-reader")
+    conn = make_connection(client)
     dataset = make_dataset(client, conn["id"])
 
     (root / "connections" / f"{conn['id']}.yaml").unlink()
@@ -593,8 +562,8 @@ def test_a_dataset_reports_a_connection_that_stopped_resolving(
 
 def test_creating_or_editing_a_connection_contacts_nothing(client: TestClient):
     """No outbound call happens as a side effect of configuration."""
-    created = make_connection(client)
-    assert created["ready_to_test"] is False  # no profile chosen yet
+    created = make_connection(client, secret_ref=None)
+    assert created["ready_to_test"] is False  # no credential named yet
 
     # The only paths that can connect are the explicit ones, and with no
     # credential they refuse before sending.
@@ -604,8 +573,7 @@ def test_creating_or_editing_a_connection_contacts_nothing(client: TestClient):
 
 
 def test_no_connection_response_can_carry_a_credential(client: TestClient):
-    profile = make_profile(client)
-    created = make_connection(client, auth_profile_id=profile["id"])
+    created = make_connection(client)
 
     for body in (
         client.get("/api/connections").json(),
@@ -617,18 +585,31 @@ def test_no_connection_response_can_carry_a_credential(client: TestClient):
             assert leaked not in rendered
 
 
-def test_the_interface_is_told_which_profile_types_fit(client: TestClient):
+def test_the_interface_is_told_what_a_connection_needs(client: TestClient):
     listing = client.get("/api/connections").json()
-    assert listing["usable_profile_types"] == {"snowflake": ["basic"]}
     assert listing["snowflake_query_required"] == ["warehouse"]
+    assert listing["directions"] == ["destination", "source"]
+    # No profile vocabulary is offered any more, because none is consulted.
+    assert "usable_profile_types" not in listing
+
+
+def test_a_dataset_picker_asks_only_for_sources(client: TestClient):
+    """A query reads, so a destination is not a candidate to run it on."""
+    make_connection(client, name="Reader", direction="source")
+    make_connection(client, name="Writer", direction="destination")
+
+    both = client.get("/api/connections").json()["connections"]
+    sources = client.get("/api/connections?direction=source").json()["connections"]
+
+    assert {c["name"] for c in both} == {"Reader", "Writer"}
+    assert [c["name"] for c in sources] == ["Reader"]
 
 
 def test_a_draft_preview_refuses_a_write_before_reaching_a_warehouse(
     client: TestClient
 ):
     """Step three happens before saving, and the same rule applies to it."""
-    make_profile(client)
-    conn = make_connection(client, auth_profile_id="snowflake-reader")
+    conn = make_connection(client)
 
     response = client.post("/api/datasets/preview", json={
         "connection_id": conn["id"], "sql": "DELETE FROM CUSTOMER"})
@@ -642,8 +623,7 @@ def test_draft_routes_are_not_read_as_ids(client: TestClient):
         "name": "Draft", "type": "snowflake",
         "config": dict(SNOWFLAKE_CONFIG)}).status_code == 200
 
-    make_profile(client)
-    conn = make_connection(client, auth_profile_id="snowflake-reader")
+    conn = make_connection(client)
     assert client.post("/api/datasets/preview", json={
         "connection_id": conn["id"], "sql": QUERY}).status_code == 200
 
@@ -652,7 +632,7 @@ def test_the_registry_round_trips_a_connection_and_a_dataset(root: Path):
     """Directly, without the service, so persistence is pinned on its own."""
     connections_mod.create_connection(root, Connection(
         id="pending", name="Analytics", config=dict(SNOWFLAKE_CONFIG),
-        auth_profile_id="reader"))
+        secret_ref="env:SNOWFLAKE_PASSWORD"))
     datasets_mod.create_dataset(root, Dataset(
         id="pending", name="Customers", connection_id="analytics", sql=QUERY))
 
@@ -681,33 +661,23 @@ def test_an_id_that_is_not_a_slug_cannot_reach_the_filesystem(root: Path, bad: s
         datasets_mod.load_dataset(root, bad)
 
 
-def test_a_destination_tagged_snowflake_login_is_offered_to_a_connection(
+def test_a_connection_names_its_own_credential_whichever_way_it_points(
     client: TestClient
 ):
-    """The case that sent somebody to ask why the picker was empty.
+    """What the AuthProfile detour used to cost.
 
-    A workspace whose only Snowflake credential was declared for the
-    destination side — because that is the side that existed first — had no
-    profile to offer a source connection at all. The credential was right there
-    and hidden.
+    A workspace whose only Snowflake credential was declared for the destination
+    side had no profile to offer a source connection at all — the credential was
+    there and hidden by a category. Both directions now name the same reference
+    directly, and neither can hide it from the other.
     """
-    client.post("/api/profiles", json={
-        "name": "Snowflake Loader", "type": "basic", "category": "destination",
-        "secret_ref": "env:SNOWFLAKE_PASSWORD"})
-    # And an API key, which must stay excluded: it is what the type check is for.
-    client.post("/api/profiles", json={
-        "name": "OCM Production", "type": "api_key_query", "parameter": "key",
-        "secret_ref": "ocm/api-key"})
+    reader = make_connection(client, name="Reader", direction="source")
+    writer = make_connection(client, name="Writer", direction="destination")
 
-    created = make_connection(client, auth_profile_id="snowflake-loader")
-    assert created["auth"]["state"] == "ok"
-    assert created["ready_to_test"] is True
-    assert created["ready_to_query"] is True
+    for c in (reader, writer):
+        assert c["secret_ref"] == "env:SNOWFLAKE_PASSWORD"
+        assert c["auth"]["state"] == "ok"
+        assert c["ready_to_test"] is True
 
-    rejected = client.post("/api/connections", json={
-        "name": "Wrong Credential", "type": "snowflake",
-        "config": dict(SNOWFLAKE_CONFIG),
-        "auth_profile_id": "ocm-production"}).json()
-    assert rejected["auth"]["state"] == "wrong_type"
-    assert "user and a password" in rejected["auth"]["detail"]
-    assert rejected["ready_to_test"] is False
+    # And no profile was created or consulted to get there.
+    assert client.get("/api/profiles").json()["profiles"] == []

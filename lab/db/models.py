@@ -497,11 +497,13 @@ class Connection(Row):
     )
     connection_key: Mapped[str] = mapped_column(String(80))
     name: Mapped[str] = mapped_column(Text)
+    #: source | destination. One entity, two directions.
+    direction: Mapped[str] = mapped_column(String(16), default="source")
     type: Mapped[str] = mapped_column(String(32), default="snowflake")
     config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    auth_profile_id: Mapped[int | None] = mapped_column(
-        BigId, ForeignKey("auth_profile.id", ondelete="SET NULL"), nullable=True
-    )
+    #: A reference, never a value — the same property the file has. There is no
+    #: FK to auth_profile any more: a connection names its own credential.
+    secret_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
     datasets: Mapped[list[SourceDataset]] = relationship(
