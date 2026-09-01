@@ -574,6 +574,107 @@ def create_app(root: Path | None = None) -> FastAPI:
     NO_BODY = ("/api/auth/", "/api/apis/analyze/upload")
     MAX_BODY = 64 * 1024
 
+    def _caller_capabilities(request: Request) -> frozenset[Any]:
+        """Everything the caller may do here, from every source there is.
+
+        With no account anywhere, this returns everything. That is not a
+        loophole left ajar: it is the same person who could edit the YAML by
+        hand, so refusing them in the browser protects nothing and would only
+        mean shipping a default password. The checks begin the moment the first
+        account exists.
+        """
+        from lab.access.permissions import capabilities_in  # noqa: PLC0415
+
+        if not authentication_required():
+            return capabilities_in(unauthenticated_operator=True)
+
+        user = signed_in(request)
+        if user is None:
+            return frozenset()
+        return capabilities_in(
+            role=getattr(user, "role", None),
+            staff_grant=_staff_grant_for(user, request),
+        )
+
+    def _staff_grant_for(user: Any, request: Request) -> Any:
+        """A live grant letting this platform employee read this workspace.
+
+        Returns None for everybody who is not staff, which is everybody, so the
+        cost of the exception is one attribute check on the common path. Nothing
+        here bypasses row-level security — a grant decides which workspace a
+        session may be scoped to, and the policy still runs on every row.
+        """
+        if not getattr(user, "is_staff", False):
+            return None
+        engine = app.state.telemetry_engine
+        workspace_id = _telemetry_workspace(app, workbench.root)
+        if engine is None or workspace_id is None:
+            return None
+        try:
+            from sqlalchemy import select  # noqa: PLC0415
+
+            from lab.db.engine import session_scope  # noqa: PLC0415
+            from lab.db.models import StaffGrant  # noqa: PLC0415
+
+            with session_scope(engine) as session:
+                return session.execute(
+                    select(StaffGrant)
+                    .filter_by(user_id=int(getattr(user, "db_id", 0) or 0),
+                               workspace_id=workspace_id)
+                    .order_by(StaffGrant.expires_at.desc())
+                ).scalars().first()
+        except Exception:  # pragma: no cover - a lookup failure grants nothing
+            return None
+
+    @app.middleware("http")
+    async def _authorisation(request: Request, call_next):
+        """One check, before the route, from the table in `authorisation.py`.
+
+        Registered before the telemetry middleware so telemetry wraps it and a
+        refusal is recorded like any other event. "Which of our own sentences
+        sends people in circles" is exactly the question `input_event.error`
+        exists for, and a 403 nobody logged cannot answer it.
+        """
+        from lab.access.permissions import Capability  # noqa: PLC0415
+        from lab.workbench.authorisation import capability_for  # noqa: PLC0415
+
+        needed = capability_for(request.method, request.url.path)
+        if needed is None:
+            return await call_next(request)
+
+        held = _caller_capabilities(request)
+        if needed in held:
+            return await call_next(request)
+
+        if not held and authentication_required():
+            return JSONResponse({"detail": "sign in first"}, status_code=401)
+
+        # Named by capability rather than by role, because the role is our word
+        # for it and the capability is the thing they were trying to do.
+        detail = {
+            Capability.EXECUTE: (
+                "sending this request is an operator action. It spends the "
+                "request budget and reaches a third party's production system."
+            ),
+            Capability.MANAGE_SECRETS: (
+                "declaring a credential reference is an admin action."
+            ),
+            Capability.MANAGE_CONNECTIONS: (
+                "connecting a warehouse or a destination is an admin action."
+            ),
+            Capability.MANAGE_MEMBERS: "managing members is an admin action.",
+            Capability.PUBLISH: (
+                "credentialing an API into the Store is an admin action. "
+                "Publishing is the team saying this configuration is what it "
+                "claims to be, and a word anybody can give is not worth anything."
+            ),
+            Capability.MANAGE_ORGANISATION: (
+                "this is an owner action: it changes who has access to the "
+                "organisation itself, not what is inside it."
+            ),
+        }.get(needed, f"this action requires {needed}.")
+        return JSONResponse({"detail": detail}, status_code=403)
+
     @app.middleware("http")
     async def _telemetry(request: Request, call_next):
         engine = app.state.telemetry_engine

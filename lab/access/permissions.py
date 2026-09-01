@@ -51,6 +51,11 @@ class Capability(StrEnum):
     MANAGE_MEMBERS = "manage_members"
     #: Credential an API into the Store, where another organisation can take it.
     PUBLISH = "publish"
+    #: Invite into the organisation, grant a platform employee read access to a
+    #: workspace, delete a workspace. The things that are about the *account*
+    #: rather than about the work, and the reason `owner` is not just a louder
+    #: `admin`.
+    MANAGE_ORGANISATION = "manage_organisation"
 
 
 _C = Capability
@@ -61,13 +66,19 @@ ROLE_CAPABILITIES: dict[str, frozenset[Capability]] = {
     VIEWER: frozenset({_C.READ}),
     MEMBER: frozenset({_C.READ, _C.EDIT, _C.PLAN}),
     OPERATOR: frozenset({_C.READ, _C.EDIT, _C.PLAN, _C.EXECUTE}),
+    # `admin` keeps PUBLISH because `admin` already had it — Proposal 0005 made
+    # credentialing into the Store the one thing that separated `admin` from
+    # `user`. Moving it to `owner` would have been a capability somebody lost on
+    # the day the vocabulary landed, which is exactly what Proposal 0008 says
+    # must not happen. `tests/test_access.py` is what caught it.
     ADMIN: frozenset({
         _C.READ, _C.EDIT, _C.PLAN, _C.EXECUTE,
-        _C.MANAGE_SECRETS, _C.MANAGE_CONNECTIONS, _C.MANAGE_MEMBERS,
+        _C.MANAGE_SECRETS, _C.MANAGE_CONNECTIONS, _C.MANAGE_MEMBERS, _C.PUBLISH,
     }),
     OWNER: frozenset({
         _C.READ, _C.EDIT, _C.PLAN, _C.EXECUTE,
         _C.MANAGE_SECRETS, _C.MANAGE_CONNECTIONS, _C.MANAGE_MEMBERS, _C.PUBLISH,
+        _C.MANAGE_ORGANISATION,
     }),
 }
 

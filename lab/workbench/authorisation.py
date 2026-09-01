@@ -1,0 +1,115 @@
+"""Which capability each route needs, as one table rather than 56 decorators.
+
+A decorator per route is a permission model you cannot read: it is spread over
+two thousand lines, and the failure mode is a new route that silently needs
+nothing. This is the same shape `lab.db.telemetry.classify` uses for the
+retention policy — one place that decides, so a second opinion cannot exist.
+
+**First match wins, so order is meaning.** The specific rules are above the
+general ones, and the last two are catch-alls: a write nobody classified needs
+``EDIT``, and a read needs ``READ``. Nothing falls through to "allowed".
+
+The rules worth reading twice are the ones that separate acts that look alike:
+
+``preview`` vs ``execute``
+    ``preview`` resolves the request and sends nothing — ``PLAN``. ``execute``
+    sends, spends the budget and touches a third party's production system —
+    ``EXECUTE``. That distinction is the whole reason `member` and `operator`
+    are different roles.
+``datasets/preview``
+    Looks like a read and runs SQL on the customer's warehouse. ``EXECUTE``.
+``library/submit`` vs ``library/approve``
+    Asking to publish is editing. Approving is ``PUBLISH``, the one act that
+    crosses organisations.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from lab.access.permissions import Capability
+
+_C = Capability
+
+#: Methods that change something. Everything else is a read.
+WRITE_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+#: Any method.
+ANY: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class Rule:
+    """``capability is None`` means the route needs none — it is how you sign in."""
+
+    methods: frozenset[str]
+    pattern: tuple[str, ...]
+    capability: Capability | None
+
+
+def _rule(methods: frozenset[str], path: str, capability: Capability | None) -> Rule:
+    return Rule(methods, tuple(s for s in path.strip("/").split("/") if s), capability)
+
+
+W = WRITE_METHODS
+
+RULES: tuple[Rule, ...] = (
+    # -- open: signing in cannot require being signed in -------------------
+    _rule(ANY, "health", None),
+    _rule(ANY, "auth", None),
+    _rule(ANY, "account", None),
+
+    # -- the acts that reach somebody else's system ------------------------
+    _rule(W, "apis/*/endpoints/*/execute", _C.EXECUTE),
+    _rule(W, "apis/*/endpoints/*/preview", _C.PLAN),
+    _rule(W, "projects/*/plans/*/run", _C.EXECUTE),
+    _rule(W, "datasets/preview", _C.EXECUTE),
+    _rule(W, "datasets/*/preview", _C.EXECUTE),
+
+    # -- credentials and the systems they open -----------------------------
+    _rule(ANY, "secrets/browse", _C.MANAGE_SECRETS),
+    _rule(W, "secrets", _C.MANAGE_SECRETS),
+    _rule(W, "connections", _C.MANAGE_CONNECTIONS),
+    _rule(W, "destinations", _C.MANAGE_CONNECTIONS),
+    _rule(W, "profiles", _C.MANAGE_SECRETS),
+
+    # -- crossing the organisation boundary --------------------------------
+    _rule(W, "library/*/approve", _C.PUBLISH),
+    _rule(W, "library/*/reject", _C.PUBLISH),
+
+    # -- people ------------------------------------------------------------
+    _rule(W, "users", _C.MANAGE_MEMBERS),
+
+    # -- the catch-alls. Nothing falls past these. -------------------------
+    _rule(W, "", _C.EDIT),
+    _rule(ANY, "", _C.READ),
+)
+
+
+def _matches(rule: Rule, method: str, segments: tuple[str, ...]) -> bool:
+    if rule.methods and method not in rule.methods:
+        return False
+    if len(rule.pattern) > len(segments):
+        return False
+    return all(p in ("*", s) for p, s in zip(rule.pattern, segments, strict=False))
+
+
+def capability_for(method: str, path: str) -> Capability | None:
+    """What this request needs, or ``None`` for a route that needs nothing.
+
+    ``path`` is the full request path; anything outside ``/api/`` is the static
+    interface and needs nothing — the data behind it is what is protected, not
+    the page that draws it.
+    """
+    if not path.startswith("/api/"):
+        return None
+    segments = tuple(s for s in path.removeprefix("/api/").split("/") if s)
+    for rule in RULES:
+        if _matches(rule, method.upper(), segments):
+            return rule.capability
+    # Unreachable: the last rule matches everything. Kept as a refusal rather
+    # than a fall-through, because "unreachable" is a claim and this is cheap.
+    return Capability.READ
+
+
+__all__ = ["ANY", "RULES", "WRITE_METHODS", "Rule", "capability_for"]
