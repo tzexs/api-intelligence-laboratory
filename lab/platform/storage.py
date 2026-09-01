@@ -117,7 +117,9 @@ class contextlib_suppress:  # noqa: N801 - tiny, and avoids an import at module 
 class S3Storage(Storage):
     """The real one. `boto3` is already an optional dependency for Secrets Manager."""
 
-    def __init__(self, bucket: str, prefix: str = "") -> None:
+    def __init__(
+        self, bucket: str, prefix: str = "", endpoint_url: str | None = None
+    ) -> None:
         try:
             import boto3  # noqa: PLC0415
         except ImportError as exc:  # pragma: no cover - depends on install
@@ -127,7 +129,11 @@ class S3Storage(Storage):
             ) from exc
         self._bucket = bucket
         self._prefix = prefix.strip("/")
-        self._client = boto3.client("s3")
+        self._endpoint = endpoint_url
+        # `endpoint_url` is what points this at MinIO, or at any other
+        # S3-compatible store. boto3 does not know the difference, which is why
+        # the tests can exercise this class rather than the filesystem fallback.
+        self._client = boto3.client("s3", endpoint_url=endpoint_url)
 
     def _key(self, key: str) -> str:
         return f"{self._prefix}/{key}" if self._prefix else key
@@ -147,14 +153,20 @@ class S3Storage(Storage):
 
     def describe(self) -> str:
         where = f"s3://{self._bucket}"
-        return f"{where}/{self._prefix}" if self._prefix else where
+        if self._prefix:
+            where = f"{where}/{self._prefix}"
+        return f"{where} via {self._endpoint}" if self._endpoint else where
 
 
 def storage_for(root: Path | None = None) -> Storage:
     """S3 when a bucket is named, files beside the workspace when not."""
     bucket = os.environ.get("LAB_S3_BUCKET")
     if bucket:
-        return S3Storage(bucket, os.environ.get("LAB_S3_PREFIX", ""))
+        return S3Storage(
+            bucket,
+            os.environ.get("LAB_S3_PREFIX", ""),
+            os.environ.get("LAB_S3_ENDPOINT_URL") or None,
+        )
     return LocalStorage(Path(root or ".") / "uploads")
 
 

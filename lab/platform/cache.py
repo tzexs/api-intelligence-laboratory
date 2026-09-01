@@ -102,16 +102,15 @@ class RedisCache(Cache):
         return self._client.get(key)
 
     def set(self, key: str, value: bytes, ttl_seconds: int | None = None) -> None:
-        if ttl_seconds:
-            self._client.setex(key, ttl_seconds, value)
-        else:
-            self._client.set(key, value)
+        # `set(..., ex=)` rather than `setex`: redis-py deprecated the latter,
+        # and one expiring write is worth having in one shape.
+        self._client.set(key, value, ex=ttl_seconds or None)
 
     def delete(self, key: str) -> None:
         self._client.delete(key)
 
     def revoke(self, jti: str, ttl_seconds: int = REVOCATION_TTL_SECONDS) -> None:
-        self._client.setex(f"revoked:{jti}", ttl_seconds, b"1")
+        self._client.set(f"revoked:{jti}", b"1", ex=ttl_seconds)
 
     def is_revoked(self, jti: str) -> bool:
         return bool(self._client.exists(f"revoked:{jti}"))

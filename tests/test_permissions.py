@@ -1,21 +1,47 @@
-"""The role vocabulary, and the one thing that keeps its two homes honest."""
+"""The capability ladder, the staff exception, and the route table.
+
+Three claims that a permission system has to make and that are easy to believe
+without checking: the ladder never loses a capability going up, the staff
+exception grants only what it says and only while it is live, and **no route
+falls through to allowed**.
+"""
 
 from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from lab.access import model as access_model
+from lab.access.permissions import (
+    ROLE_CAPABILITIES,
+    STAFF_CAPABILITIES,
+    Capability,
+    NotAllowed,
+    capabilities_for,
+    capabilities_in,
+    grant_is_live,
+    may,
+    require,
+)
+from lab.workbench.authorisation import RULES, WRITE_METHODS, capability_for
 
 pytest.importorskip("sqlalchemy")
 
 from lab.db import models as db_models  # noqa: E402
 
 
+# ---------------------------------------------------------------------------
+# The vocabulary, in its two homes
+# ---------------------------------------------------------------------------
+
+
 def test_the_two_role_vocabularies_agree():
     """`lab.access.model` names them; `lab.db.models` constrains the column.
 
-    They are declared twice on purpose — importing one from the other would drag
-    the whole runtime secrets stack into the schema module — so something has to
+    Declared twice on purpose — importing one from the other would drag the
+    whole runtime secrets stack into the schema module — so something has to
     notice when they drift. This is that something.
     """
     assert set(access_model.ROLES) == set(db_models.WORKSPACE_ROLES)
@@ -36,3 +62,168 @@ def test_roles_are_ordered_by_capability():
         db_models.VIEWER, db_models.MEMBER, db_models.OPERATOR,
         db_models.ADMIN, db_models.OWNER,
     )
+
+
+def test_the_ladder_never_takes_anything_away():
+    """Each rung has everything the one below it has, and at least one more.
+
+    Cumulative by construction rather than by inheritance, so this is the check
+    that the hand-written sets did not lose something in the middle.
+    """
+    rungs = list(db_models.WORKSPACE_ROLES)
+    for lower, higher in zip(rungs, rungs[1:], strict=False):
+        below, above = ROLE_CAPABILITIES[lower], ROLE_CAPABILITIES[higher]
+        assert below < above, f"{higher} does not strictly contain {lower}"
+
+
+def test_admin_keeps_the_one_thing_admin_could_already_do():
+    """Credentialing into the Store separated `admin` from `user` before this
+    vocabulary existed, and moving it to `owner` would have taken it away."""
+    assert may(db_models.ADMIN, Capability.PUBLISH)
+
+
+def test_what_owner_has_that_admin_does_not():
+    difference = ROLE_CAPABILITIES[db_models.OWNER] - ROLE_CAPABILITIES[db_models.ADMIN]
+    assert difference == {Capability.MANAGE_ORGANISATION}
+
+
+@pytest.mark.parametrize(
+    ("role", "capability", "allowed"),
+    [
+        (db_models.VIEWER, Capability.READ, True),
+        (db_models.VIEWER, Capability.EDIT, False),
+        (db_models.VIEWER, Capability.PLAN, False),
+        # The split that earns its place: `plan` sends nothing, `execute` sends.
+        (db_models.MEMBER, Capability.PLAN, True),
+        (db_models.MEMBER, Capability.EXECUTE, False),
+        (db_models.OPERATOR, Capability.EXECUTE, True),
+        (db_models.OPERATOR, Capability.MANAGE_SECRETS, False),
+        (db_models.ADMIN, Capability.MANAGE_SECRETS, True),
+        (db_models.ADMIN, Capability.MANAGE_ORGANISATION, False),
+    ],
+)
+def test_who_may_do_what(role, capability, allowed):
+    assert may(role, capability) is allowed
+
+
+def test_an_unknown_role_may_do_nothing():
+    """Never everything. A typo in a role column must fail closed."""
+    assert capabilities_for("data-engineer-typo") == frozenset()
+    assert capabilities_for(None) == frozenset()
+    assert capabilities_for("") == frozenset()
+
+
+def test_require_names_the_capability_rather_than_the_role():
+    """The role is our word for it; the capability is what they tried to do."""
+    with pytest.raises(NotAllowed) as raised:
+        require(ROLE_CAPABILITIES[db_models.VIEWER], Capability.EXECUTE)
+    assert raised.value.capability is Capability.EXECUTE
+
+
+# ---------------------------------------------------------------------------
+# The staff exception
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Grant:
+    expires_at: datetime | None
+    revoked_at: datetime | None = None
+
+
+def _in(**kw) -> datetime:
+    return datetime.now(UTC) + timedelta(**kw)
+
+
+@pytest.mark.parametrize(
+    ("grant", "live"),
+    [
+        (_Grant(expires_at=_in(days=7)), True),
+        (_Grant(expires_at=_in(days=-1)), False),
+        (_Grant(expires_at=_in(days=7), revoked_at=datetime.now(UTC)), False),
+        # No expiry is not "forever", it is "not a grant". There are no
+        # permanent grants, and the column is NOT NULL for that reason.
+        (_Grant(expires_at=None), False),
+    ],
+)
+def test_a_grant_is_live_only_while_it_says_it_is(grant, live):
+    assert grant_is_live(grant) is live
+
+
+def test_a_staff_grant_gives_reading_and_nothing_else():
+    held = capabilities_in(role=None, staff_grant=_Grant(expires_at=_in(days=1)))
+    assert held == STAFF_CAPABILITIES == frozenset({Capability.READ})
+    assert Capability.EXECUTE not in held
+    assert Capability.EDIT not in held
+
+
+def test_an_expired_grant_gives_nothing_at_all():
+    assert capabilities_in(role=None, staff_grant=_Grant(expires_at=_in(days=-1))) == frozenset()
+
+
+def test_no_account_anywhere_means_one_local_operator():
+    """A deliberate door, not one left ajar.
+
+    It is the same person who could edit the YAML by hand, so refusing them in
+    the browser protects nothing. It closes the moment an account exists.
+    """
+    assert capabilities_in(unauthenticated_operator=True) == frozenset(Capability)
+
+
+# ---------------------------------------------------------------------------
+# The route table
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "expected"),
+    [
+        # The pair the whole member/operator split exists for.
+        ("POST", "/api/apis/x/endpoints/y/preview", Capability.PLAN),
+        ("POST", "/api/apis/x/endpoints/y/execute", Capability.EXECUTE),
+        # Looks like a read; runs SQL on the customer's warehouse.
+        ("POST", "/api/datasets/d1/preview", Capability.EXECUTE),
+        ("POST", "/api/projects/p/plans/x/run", Capability.EXECUTE),
+        ("POST", "/api/secrets", Capability.MANAGE_SECRETS),
+        ("DELETE", "/api/secrets/s1", Capability.MANAGE_SECRETS),
+        ("GET", "/api/secrets/browse", Capability.MANAGE_SECRETS),
+        ("POST", "/api/destinations/d/test", Capability.MANAGE_CONNECTIONS),
+        # Asking to publish is editing; approving crosses organisations.
+        ("POST", "/api/library/a/submit", Capability.EDIT),
+        ("POST", "/api/library/a/approve", Capability.PUBLISH),
+        ("PUT", "/api/users/u1", Capability.MANAGE_MEMBERS),
+        ("GET", "/api/apis", Capability.READ),
+        # Signing in cannot require being signed in.
+        ("POST", "/api/auth/login", None),
+        ("GET", "/api/health", None),
+        # The interface is not the data.
+        ("GET", "/index.html", None),
+    ],
+)
+def test_a_route_needs_what_it_should(method, path, expected):
+    assert capability_for(method, path) is expected
+
+
+def test_no_write_route_settles_for_read():
+    """The hole this table exists to close.
+
+    Before it, `require_admin` gated two things and every other write was open
+    to anybody signed in. A write that resolves to READ would be that hole
+    reopened, quietly.
+    """
+    for rule in RULES:
+        if rule.capability is Capability.READ:
+            assert not (rule.methods & WRITE_METHODS), (
+                f"rule {rule.pattern} lets a write through on READ"
+            )
+
+
+def test_nothing_falls_through_to_allowed():
+    """A route nobody classified must still need something.
+
+    The last rule is a catch-all on purpose; this asserts it is still there,
+    because the failure mode of losing it is a new endpoint that needs nothing.
+    """
+    for path in ("/api/something/nobody/wrote", "/api/x", "/api/"):
+        for method in ("GET", "POST", "PUT", "DELETE"):
+            assert capability_for(method, path) is not None, f"{method} {path}"
