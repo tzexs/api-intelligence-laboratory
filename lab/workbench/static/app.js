@@ -870,86 +870,129 @@ async function showHome() {
   }
 
   const c = data.counts;
-  const tile = (n, label, sub, go) => el('button', {
-    class: 'stat' + (go ? '' : ' flat'), onclick: go || null,
-  },
-    el('span', { class: 'stat-n' }, String(n)),
-    el('span', { class: 'stat-l' }, label),
-    sub ? el('span', { class: 'stat-s' }, sub) : null);
 
   // Where an attention item sends you. The area that owns the fact, opened at
-  // it where opening at it is possible — a destination is a row on a list, a
+  // it where opening at it is possible — a connection is a row on a list, a
   // project is a screen of its own.
   const GO = {
     projects: (it) => (it.project_id ? openProject(it.project_id) : backToProjects()),
     apis: (it) => (it.api_id ? selectApi(it.api_id) : showApis()),
-    destinations: () => showWorkspaceDestinations(),
+    connections: (it) => (it.connection_id ? showConnection(it.connection_id)
+      : showWorkspaceConnections()),
+    destinations: () => showWorkspaceConnections('destination'),
     profiles: () => showWorkspaceProfiles(),
     secrets: () => showSecrets(),
   };
 
-  const blocked = data.attention.filter((a) => a.severity === 'blocked').length;
+  const blocked = data.attention.filter((a) => a.severity === 'blocked');
+  const rest = data.attention.filter((a) => a.severity !== 'blocked');
+
+  // One inventory line, not six cards. A count is orientation, not the reason
+  // anybody opened this screen — six boxes competing for the eye put the least
+  // actionable thing on the page in the most prominent position.
+  const inv = (n, label, go) => el('button', {
+    class: 'inv-item', onclick: go || null, disabled: go ? null : '',
+  },
+    el('span', { class: 'inv-n' }, String(n)),
+    el('span', { class: 'inv-l' }, label));
+
+  const attnRow = (it) => el('button', {
+    class: 'attn-row',
+    onclick: () => (GO[it.view] || (() => {}))(it),
+  },
+    el('span', {
+      class: `status ${it.severity === 'blocked' ? 'bad' : 'warn'}`,
+      'aria-label': it.severity === 'blocked' ? 'will stop a run' : 'configuration',
+    }, ''),
+    el('span', { class: 'attn-text' },
+      el('span', { class: 'attn-title' }, it.title),
+      el('span', { class: 'attn-detail' }, it.detail)),
+    el('span', { class: 'attn-where' }, it.view));
 
   ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('Overview', 'the workspace, and what it needs from you',
-      createAction('New project', () => showCreateProject())),
+    el('div', { class: 'page-head' },
+      el('div', { class: 'page-head-text' },
+        el('h1', {}, 'Overview'),
+        el('p', { class: 'page-sub' },
+          'What this workspace holds, and what it needs from you before a run '
+          + 'can succeed.')),
+      el('div', { class: 'page-actions' },
+        el('button', { class: 'btn primary', onclick: () => showCreateProject() },
+          'New project'))),
 
-    el('div', { class: 'stats' },
-      tile(c.projects, 'projects', null, () => backToProjects()),
-      tile(c.apis, 'APIs', `${c.endpoints} endpoints`, () => showApis()),
-      tile(c.runs, 'runs', `${c.saved_requests} saved requests`, null),
-      tile(c.destinations, 'destinations', 'connections that write',
-        () => showWorkspaceConnections('destination')),
-      tile(c.profiles, 'auth profiles', null, () => showWorkspaceProfiles()),
-      tile(c.secrets, 'credentials', `${c.declared_secrets} declared`,
-        () => showSecrets())),
-
-    // The credential line is a summary of a tri-state, so it is rendered as
-    // three numbers and never as one. "9 of 11 available" would hide the only
-    // distinction that changes what somebody does about the other two.
-    el('div', { class: 'cred-line' },
-      el('span', { class: 'dim' }, 'credentials  '),
-      el('span', { class: 'will-send' }, `✓ ${data.credentials.present} available`),
-      el('span', { class: 'cred-missing' }, `○ ${data.credentials.absent} absent`),
-      el('span', { class: 'unknown-val' },
-        `? ${data.credentials.unresolved} unresolved`),
-      el('span', { class: 'field-note' },
-        'absent means the store answered and there is nothing there; unresolved '
-        + 'means we could not ask.')),
-
-    el('h3', {}, `Needs attention (${data.attention.length})`),
-    // Above the list rather than below it: it says how to read the list, and a
-    // legend under 17 rows is a legend nobody reaches.
-    blocked
-      ? el('div', { class: 'banner blocked' },
-        el('b', {}, `${blocked} of these will stop a run`),
-        'They are listed first. The rest are configuration you can finish later.')
-      : null,
+    /* ── what needs attention ──────────────────────────────────────
+       First, because it is the only reason to open this screen twice.
+       Everything below it is orientation; this is work. A screen that
+       leads with counts makes somebody scroll past the numbers they
+       already knew to reach the one fact they did not. */
     data.attention.length
-      ? el('div', { class: 'index' },
-        ...data.attention.map((it) => el('button', {
-          class: 'index-row attn ' + it.severity,
-          onclick: () => (GO[it.view] || (() => {}))(it),
-        },
-          el('div', { class: 'index-main' },
-            el('span', { class: 'index-name' },
-              el('span', { class: `dot ${it.severity}` }, ''), it.title),
-            el('span', { class: 'index-desc plain' }, it.detail)),
-          el('div', { class: 'index-meta' }, el('span', { class: 'dim' }, it.view)))))
-      : el('p', { class: 'muted' },
-        'Nothing. Every credential this workspace names resolves, every '
-        + 'destination is configured, and every reference points at something '
-        + 'that exists.'),
+      ? el('section', {},
+        el('div', { class: 'attn-head' },
+          el('h3', { style: 'margin-top:0' }, 'Needs attention'),
+          blocked.length
+            ? el('span', { class: 'status bad' },
+              `${blocked.length} will stop a run`)
+            : el('span', { class: 'status warn' },
+              `${rest.length} to finish`)),
+        blocked.length
+          ? el('div', { class: 'attn-list' }, ...blocked.map(attnRow))
+          : null,
+        rest.length
+          ? el('div', { class: 'attn-list' + (blocked.length ? ' secondary' : '') },
+            ...rest.map(attnRow))
+          : null)
+      : el('section', {},
+        el('h3', { style: 'margin-top:0' }, 'Needs attention'),
+        el('div', { class: 'empty' },
+          el('div', { class: 'empty-title' },
+            el('span', { class: 'status ok' }, 'Nothing outstanding')),
+          el('p', {},
+            'Every credential this workspace names resolves, every connection '
+            + 'is configured, and every reference points at something that '
+            + 'exists.'))),
 
+    /* ── inventory ─────────────────────────────────────────────────
+       A quiet strip. Each number is a door, and the credential
+       tri-state stays three numbers because "9 of 11 available"
+       would hide the distinction that decides what you do about the
+       other two. */
+    el('h3', {}, 'Inventory'),
+    el('div', { class: 'inventory' },
+      inv(c.projects, 'projects', () => backToProjects()),
+      inv(c.apis, 'APIs', () => showApis()),
+      inv(c.endpoints, 'endpoints', null),
+      inv(c.connections, 'connections', () => showWorkspaceConnections()),
+      inv(c.profiles, 'auth profiles', () => showWorkspaceProfiles()),
+      inv(c.runs, 'runs', null)),
+
+    el('div', { class: 'inventory credentials' },
+      el('span', { class: 'inv-caption' }, 'Credentials'),
+      el('span', {
+        class: `status ${data.credentials.present ? 'ok' : 'none'}`,
+      }, `${data.credentials.present} available`),
+      el('span', {
+        class: `status ${data.credentials.absent ? 'warn' : 'none'}`,
+      }, `${data.credentials.absent} absent`),
+      el('span', {
+        class: `status ${data.credentials.unresolved ? 'unknown' : 'none'}`,
+      }, `${data.credentials.unresolved} unresolved`)),
+    el('p', { class: 'field-note' },
+      'Absent means the store answered and there is nothing there. Unresolved '
+      + 'means this machine could not ask.'),
+
+    /* ── activity ──────────────────────────────────────────────── */
     el('h3', {}, 'Recent runs'),
     data.recent_runs.length
       ? el('table', { class: 'rows' },
         el('thead', {}, el('tr', {},
-          el('th', {}, 'started'), el('th', {}, 'api'), el('th', {}, 'asked by'),
-          el('th', {}, 'requests'), el('th', {}, 'run'))),
+          el('th', {}, 'Started'), el('th', {}, 'API'), el('th', {}, 'Asked by'),
+          el('th', {}, 'Requests'), el('th', {}, 'Run'))),
         el('tbody', {}, data.recent_runs.map((r) => el('tr', {
-          class: 'clickable',
+          class: 'row-link', tabindex: '0',
           onclick: () => selectApi(r.api_id),
+          onkeydown: (ev) => {
+            if (ev.key === 'Enter') { ev.preventDefault(); selectApi(r.api_id); }
+          },
         },
           el('td', { class: 'mono' }, (r.started_at || '').replace('T', ' ').slice(0, 19)
             || el('span', { class: 'unknown-val' }, 'unknown')),
@@ -964,21 +1007,26 @@ async function showHome() {
           el('td', { class: 'mono' }, String(r.request_count),
             r.dry_run ? el('span', { class: 'dim' }, ' dry') : null),
           el('td', { class: 'mono dim' }, r.run_id.replace('run-', ''))))))
-      : el('p', { class: 'muted' },
-        'No runs yet. Open a project, pick an endpoint, and execute one.'),
+      : el('div', { class: 'empty' },
+        el('p', {}, 'No runs yet. Open a project, pick an endpoint, and execute one.')),
 
-    el('h3', {}, 'What this instrument guarantees'),
-    el('ul', { class: 'welcome-rules' },
-      el('li', {}, el('strong', {}, 'Unknown is shown as unknown.'),
-        ' A gap in a specification is never rendered as none or false.'),
-      el('li', {}, el('strong', {}, 'Interpretation is labelled.'),
-        ' A value guessed from a parameter name and a value the provider stated '
-        + 'never look alike.'),
-      el('li', {}, el('strong', {}, 'Blocked is a result.'),
-        ' A missing credential does not make an endpoint disappear.'),
-      el('li', {}, el('strong', {}, 'Secrets stay where they live.'),
-        ' Forge API holds references and never values — not in a file, not '
-        + 'in a form, not in this page.'))));
+    /* The guarantees are genuinely load-bearing — they are what makes a value
+       on any other screen trustworthy — but they are first-visit reading, and
+       on the fiftieth visit they are a wall of prose between you and the work.
+       Disclosed, not deleted. */
+    el('details', { class: 'more' },
+      el('summary', {}, 'What this instrument guarantees'),
+      el('ul', { class: 'welcome-rules' },
+        el('li', {}, el('strong', {}, 'Unknown is shown as unknown.'),
+          ' A gap in a specification is never rendered as none or false.'),
+        el('li', {}, el('strong', {}, 'Interpretation is labelled.'),
+          ' A value guessed from a parameter name and a value the provider stated '
+          + 'never look alike.'),
+        el('li', {}, el('strong', {}, 'Blocked is a result.'),
+          ' A missing credential does not make an endpoint disappear.'),
+        el('li', {}, el('strong', {}, 'Secrets stay where they live.'),
+          ' Forge API holds references and never values — not in a file, not '
+          + 'in a form, not in this page.')))));
 }
 
 /* ── who is using this ─────────────────────────────────────────
@@ -4244,60 +4292,161 @@ async function testConnectionInto(selector, { id = null, draft = false } = {}) {
 
 /* ── Datasets ──────────────────────────────────────────────── */
 
+/** A dataset's state: can this run, and if not, why not.
+ *
+ *  Derived from the connection rather than stored, so a credential repaired on
+ *  the connection screen fixes every dataset on it without anything being told.
+ */
+function datasetState(d) {
+  if (d.can_preview) {
+    return { tone: 'ok', label: 'Runnable',
+      detail: `Runs on ${d.connection.name}.` };
+  }
+  if (d.connection.state === 'missing') {
+    return { tone: 'bad', label: 'No connection', detail: d.connection.detail };
+  }
+  return { tone: 'warn', label: 'Blocked', detail: d.connection.detail };
+}
+
+/* ── Datasets ────────────────────────────────────────────────────
+ *
+ * The same shape as Connections, because they are the same kind of thing: an
+ * object with a state and a relationship. What somebody scans for is whether a
+ * query can run and what it runs on — the SQL itself is identity, so it sits
+ * under the name rather than in a column competing with it.
+ */
 async function showWorkspaceDatasets() {
   leaveForArea('workspace-datasets', '#/datasets');
-
-  const data = await api('/api/datasets');
+  S.dsSearch = S.dsSearch || '';
 
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('Datasets', 'workspace level · the origin of a pipeline',
-      createAction('+ Create Dataset', () => showDatasetForm())),
-    el('p', { class: 'muted' },
-      'One saved query, and the connection it runs on. The query is yours; the '
-      + `system and the credential belong to the connection. A preview shows at `
-      + `most ${data.preview_limit} rows, whatever the query asks for.`),
-    data.errors.length
-      ? el('div', { class: 'banner warn' },
-        el('b', {}, 'Some files could not be read'), data.errors.join(' · '))
-      : null,
-    data.datasets.length
-      ? el('table', { class: 'rows' },
-        el('thead', {}, el('tr', {},
-          el('th', { class: 'w-name' }, 'dataset'), el('th', {}, 'connection'),
-          el('th', {}, 'query'), el('th', { class: 'w-menu' }, ''))),
-        el('tbody', {}, data.datasets.map((d) => el('tr', {},
-          el('td', { class: 'w-name' },
-            el('div', { class: 'index-name' }, d.name),
-            d.description
-              ? el('div', { class: 'index-desc plain' }, d.description) : null),
-          el('td', {},
-            d.connection.state === 'ok'
-              ? el('span', {}, d.connection.name)
-              : el('span', { class: 'unknown-val' }, d.connection.detail)),
-          el('td', { class: 'mono' }, oneLine(d.sql)),
-          el('td', { class: 'w-menu' }, rowMenu([
-            { label: 'Edit', onclick: () => showDatasetForm(d) },
-            {
-              label: 'Preview',
-              note: d.can_preview ? null : 'connection not ready',
-              disabled: !d.can_preview,
-              onclick: () => previewInto('#dataset-preview', { dataset_id: d.id }),
-            },
-            {
-              label: 'Delete',
-              danger: true,
-              onclick: async () => {
-                if (!confirm(`Delete dataset "${d.name}"?\n\n`
-                  + 'The query is deleted with it. The connection is untouched.')) return;
-                await api(`/api/datasets/${d.id}`, { method: 'DELETE' });
-                showWorkspaceDatasets();
+    el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Reading…')));
+
+  let data;
+  try {
+    data = await api('/api/datasets');
+  } catch (e) {
+    if (e.unauthorized) return;
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'banner warn' }, el('b', {}, 'Could not load'), e.message)));
+    return;
+  }
+
+  const blocked = data.datasets.filter((d) => !d.can_preview).length;
+
+  const render = () => {
+    const q = (S.dsSearch || '').trim().toLowerCase();
+    const shown = data.datasets.filter((d) => !q
+      || `${d.name} ${d.sql} ${d.connection.name || ''}`.toLowerCase().includes(q));
+
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'page-head' },
+        el('div', { class: 'page-head-text' },
+          el('h1', {}, 'Datasets'),
+          el('p', { class: 'page-sub' },
+            'A saved query, and the connection it runs on. The query is yours; '
+            + 'the system and the credential belong to the connection. A preview '
+            + `shows at most ${data.preview_limit} rows, whatever the query asks for.`)),
+        el('div', { class: 'page-actions' },
+          el('button', { class: 'btn primary', onclick: () => showDatasetForm() },
+            'New dataset'))),
+
+      data.datasets.length
+        ? el('div', { class: 'toolbar' },
+          el('input', {
+            type: 'search', class: 'search-input', value: S.dsSearch,
+            placeholder: 'Filter by name, query, connection…',
+            'aria-label': 'Filter datasets',
+            oninput: (e) => { S.dsSearch = e.target.value; render(); },
+          }),
+          blocked
+            ? el('span', { class: 'status warn' },
+              `${blocked} cannot run`)
+            : null,
+          el('div', { class: 'spacer' }),
+          el('div', { class: 'toolbar-count' },
+            `${shown.length} of ${data.datasets.length}`))
+        : null,
+
+      data.errors.length
+        ? el('div', { class: 'banner warn' },
+          el('b', {}, `${data.errors.length} file(s) could not be read`),
+          el('div', { class: 'mono', style: 'white-space:pre-wrap' },
+            data.errors.join('\n')))
+        : null,
+
+      shown.length
+        ? el('table', { class: 'rows' },
+          el('thead', {}, el('tr', {},
+            el('th', { style: 'width:130px' }, 'Status'),
+            el('th', {}, 'Dataset'),
+            el('th', { style: 'width:200px' }, 'Runs on'),
+            el('th', { class: 'w-menu' }, ''))),
+          el('tbody', {}, shown.map((d) => {
+            const state = datasetState(d);
+            const open = () => showDatasetForm(d);
+            return el('tr', {
+              class: 'row-link', tabindex: '0', role: 'link',
+              'aria-label': `${d.name}, ${state.label}`,
+              onclick: (ev) => { if (!ev.target.closest('button')) open(); },
+              onkeydown: (ev) => {
+                if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
               },
             },
-          ]))))))
-      : el('p', { class: 'muted' }, 'None yet.'),
-    el('div', { id: 'dataset-preview' })));
+              el('td', {}, statusEl(state)),
+              el('td', {},
+                el('div', { class: 'cell-name' }, d.name),
+                el('div', { class: 'cell-sub' }, oneLine(d.sql, 78))),
+              el('td', {},
+                d.connection.state === 'missing'
+                  ? el('span', { class: 'unknown-val' }, d.connection_id)
+                  : el('button', {
+                    class: 'link-button',
+                    onclick: (ev) => {
+                      ev.stopPropagation(); showConnection(d.connection_id);
+                    },
+                  }, d.connection.name)),
+              el('td', { class: 'w-menu' },
+                el('div', { class: 'row-actions' }, rowMenu([
+                  { label: 'Open', onclick: open },
+                  {
+                    label: 'Preview',
+                    note: d.can_preview ? null : 'connection not ready',
+                    disabled: !d.can_preview,
+                    onclick: () => previewInto('#dataset-preview', { dataset_id: d.id }),
+                  },
+                  {
+                    label: 'Delete',
+                    danger: true,
+                    onclick: async () => {
+                      if (!confirm(`Delete dataset "${d.name}"?\n\n`
+                        + 'The query is deleted with it. The connection is '
+                        + 'untouched.')) return;
+                      await api(`/api/datasets/${d.id}`, { method: 'DELETE' });
+                      showWorkspaceDatasets();
+                    },
+                  },
+                ]))));
+          })))
+        : el('div', { class: 'empty' },
+          el('div', { class: 'empty-title' },
+            data.datasets.length ? 'Nothing matches that filter.'
+              : 'No datasets yet.'),
+          el('p', {}, data.datasets.length
+            ? 'Clear the search to see all of them.'
+            : 'A dataset is a query you save against a connection — it is how a '
+              + 'system becomes something a pipeline can read from. You can '
+              + 'preview one before saving it.'),
+          data.datasets.length ? null : el('button', {
+            class: 'btn primary', onclick: () => showDatasetForm(),
+          }, 'New dataset')),
+
+      el('div', { id: 'dataset-preview' })));
+  };
+
+  render();
 }
 
 /** A query on one line, for a table cell. The whole thing is one click away. */

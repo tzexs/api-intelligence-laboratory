@@ -1197,3 +1197,57 @@ table.rows th { padding: 0 10px 7px; }
 .detail-head .row-menu > button:hover {
   background: var(--bg-hover); color: var(--fg); border-color: var(--accent-line);
 }
+
+/* ── overview: attention first ───────────────────────────────────
+   The list somebody opens this screen to read. Rows, not cards: a
+   card around each item would make eleven boxes out of eleven
+   sentences, and the severity dot already separates them. */
+.attn-head { display: flex; align-items: baseline; justify-content: space-between;
+             gap: var(--s4); margin-bottom: var(--s3); }
+.attn-head h3 { margin: 0; border: 0; padding: 0; }
+
+.attn-list { display: flex; flex-direction: column; }
+/* Everything that will not stop a run is set back a step. Same rows,
+   quieter — the ranking is the information. */
+.attn-list.secondary { margin-top: var(--s3); opacity: .78; }
+
+.attn-row {
+  display: flex; align-items: flex-start; gap: var(--s3); width: 100%;
+  text-align: left; background: none; border: 0;
+  border-bottom: 1px solid var(--line-soft); cursor: pointer;
+  padding: 10px var(--s2); border-radius: var(--r-sm);
+  transition: background .12s ease;
+}
+.attn-row:hover { background: var(--bg-hover); }
+.attn-row > .status { padding-top: 3px; }
+.attn-row > .status::before { width: 6px; height: 6px; }
+.attn-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.attn-title { font-family: var(--sans); font-size: var(--t-body); color: var(--fg);
+              font-weight: 500; }
+.attn-detail { font-family: var(--sans); font-size: var(--t-label);
+               color: var(--fg-faint); line-height: 1.5; }
+.attn-where { font-family: var(--mono); font-size: var(--t-micro);
+              color: var(--fg-faint); flex: none; padding-top: 3px; }
+
+/* ── inventory ───────────────────────────────────────────────────
+   Counts are orientation, so they are a line rather than a grid of
+   boxes. Six tiles put the least actionable thing on the page in the
+   most prominent position; this says the same numbers in a tenth of
+   the space and leaves the room to the work. */
+.inventory { display: flex; align-items: baseline; gap: var(--s5);
+             flex-wrap: wrap; margin: var(--s3) 0; }
+.inv-item {
+  display: flex; align-items: baseline; gap: 6px; background: none; border: 0;
+  padding: 0; cursor: pointer; transition: color .12s ease;
+}
+.inv-item:disabled { cursor: default; }
+.inv-n { font-family: var(--mono); font-size: 17px; color: var(--fg);
+         font-weight: 500; font-variant-numeric: tabular-nums; }
+.inv-l { font-family: var(--sans); font-size: var(--t-label); color: var(--fg-faint); }
+.inv-item:not(:disabled):hover .inv-l { color: var(--fg-dim); }
+.inv-item:not(:disabled):hover .inv-n { text-decoration: underline;
+                                        text-underline-offset: 3px; }
+
+.inventory.credentials { gap: var(--s4); margin-top: var(--s4); }
+.inv-caption { font-family: var(--sans); font-size: var(--t-label);
+               color: var(--fg-faint); }

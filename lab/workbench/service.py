@@ -3084,6 +3084,11 @@ class Workbench:
                 "runs": run_total,
                 "saved_requests": sum(p.get("saved_request_count", 0) for p in projects),
                 "profiles": len(profiles.profiles),
+                # Both halves and the writing half. `destinations` stays because
+                # it answers a question somebody still asks — how much of this
+                # workspace can be written to — and it is not the same number as
+                # how many systems Forge API can reach.
+                "connections": len(loaded_connections.connections),
                 "destinations": len(destinations),
                 "secrets": len(inventory["secrets"]),
                 "declared_secrets": len(inventory["declared"]),
