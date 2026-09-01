@@ -530,24 +530,36 @@ def test_a_dataset_needs_a_connection_that_exists(client: TestClient):
     assert "no connection 'nope'" in response.json()["error"]
 
 
-def test_deleting_a_connection_with_datasets_is_refused_and_names_them(
+def test_deleting_a_connection_keeps_every_query_and_names_what_it_orphaned(
     client: TestClient, root: Path
 ):
-    """The delete policy, and the reason it differs from a destination's."""
+    """The delete policy, arrived at by using the product.
+
+    It began as a refusal, on the argument that a dangling dataset would be
+    offered as a pipeline source and enter one quietly broken. That was about a
+    feature that does not exist yet, and it made a connection typed with the
+    wrong username impossible to remove. Neither blocked nor cascaded, then —
+    the same rule a destination follows.
+    """
     make_profile(client)
     conn = make_connection(client, auth_profile_id="snowflake-reader")
     make_dataset(client, conn["id"], name="Customers")
     make_dataset(client, conn["id"], name="Orders", sql="SELECT 1")
 
     response = client.delete(f"/api/connections/{conn['id']}")
-    assert response.status_code == 400
-    error = response.json()["error"]
-    assert "2 dataset(s)" in error
-    assert "Customers" in error and "Orders" in error
+    assert response.status_code == 200
+    assert sorted(d["name"] for d in response.json()["orphaned"]) == ["Customers", "Orders"]
 
-    # Nothing was removed, on either side.
-    assert (root / "connections" / f"{conn['id']}.yaml").exists()
+    # The connection is gone; not one byte of anybody's SQL went with it.
+    assert not (root / "connections" / f"{conn['id']}.yaml").exists()
     assert len(list((root / "datasets").glob("*.yaml"))) == 2
+
+    # And each orphan says so rather than looking fine.
+    for dataset_id in ("customers", "orders"):
+        view = client.get(f"/api/datasets/{dataset_id}").json()
+        assert view["connection"]["state"] == "missing"
+        assert view["can_preview"] is False
+        assert view["sql"]  # the work is still there
 
 
 def test_a_connection_with_no_datasets_deletes_cleanly(client: TestClient, root: Path):
@@ -557,14 +569,10 @@ def test_a_connection_with_no_datasets_deletes_cleanly(client: TestClient, root:
     assert not (root / "connections" / f"{conn['id']}.yaml").exists()
 
 
-def test_removing_the_last_dataset_unblocks_the_delete(client: TestClient):
+def test_a_delete_with_no_datasets_orphans_nothing(client: TestClient):
     make_profile(client)
     conn = make_connection(client, auth_profile_id="snowflake-reader")
-    dataset = make_dataset(client, conn["id"])
-
-    assert client.delete(f"/api/connections/{conn['id']}").status_code == 400
-    client.delete(f"/api/datasets/{dataset['id']}")
-    assert client.delete(f"/api/connections/{conn['id']}").status_code == 200
+    assert client.delete(f"/api/connections/{conn['id']}").json()["orphaned"] == []
 
 
 def test_a_dataset_reports_a_connection_that_stopped_resolving(

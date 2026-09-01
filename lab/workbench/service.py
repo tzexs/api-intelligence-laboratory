@@ -2131,40 +2131,41 @@ class Workbench:
         return self._connection(updated)
 
     def delete_connection(self, connection_id: str) -> dict[str, Any]:
-        """Remove a connection, unless datasets are built on it.
+        """Remove a connection. Datasets built on it keep their query and say so.
 
-        **Refused rather than cascaded, and this is a deliberate departure from
-        how a destination behaves.** Deleting a destination leaves references
-        dangling and reports them as missing, on the principle that intent
-        outlives the configuration it pointed at. That is right there and wrong
-        here, for two reasons.
+        **Neither blocked nor cascaded**, which is the same rule a destination
+        follows, and it took using the product to arrive at it.
 
-        A dataset's SQL is authored work. A connection is configuration that can
-        be typed again. Cascading destroys the expensive thing to tidy the cheap
-        one, from a screen where somebody was only cleaning up a list.
+        This started as a refusal: a connection with datasets could not be
+        deleted, on the argument that a dangling dataset would still be offered
+        as a pipeline source and enter one quietly broken. That argument was
+        about a feature that does not exist yet, and the cost it imposed was
+        immediate and real — a connection created with the wrong username could
+        not be removed at all, from the screen where somebody had just noticed
+        the mistake.
 
-        And a dangling dataset is not inert the way a dangling plan reference is.
-        It cannot preview, cannot resolve its columns, and still appears in the
-        list a pipeline picks its source from — a broken source entering a
-        pipeline quietly is worse than a refusal somebody has to read.
+        Cascading is the other wrong answer, for the reason the refusal was
+        right about: a dataset's SQL is authored work and a connection is
+        configuration that can be typed again. Deleting the expensive thing to
+        tidy the cheap one is not a trade anybody asked for.
 
-        The refusal names what is in the way, so the next action is obvious.
+        So the reference is left dangling and *rendered*. ``_dataset`` reports
+        the connection as ``missing`` and sets ``can_preview`` false, so the
+        dataset is visibly broken rather than silently so — which is what made
+        the original worry survivable. The response names what was orphaned, so
+        the interface can say it out loud rather than letting somebody discover
+        it later.
         """
         connection = self._connection_model(connection_id)
-        blocking = datasets_mod.datasets_on_connection(self.root, connection.id)
-        if blocking:
-            names = ", ".join(sorted(d.name for d in blocking))
-            raise WorkbenchError(
-                f"{connection.name!r} still has {len(blocking)} dataset(s) on it: "
-                f"{names}. Point them at another connection or delete them first — "
-                f"a saved query is work somebody wrote, and removing a connection "
-                f"is not allowed to take it with them."
-            )
+        orphaned = datasets_mod.datasets_on_connection(self.root, connection.id)
         try:
             connections_mod.delete_connection(self.root, connection.id)
         except ConnectionError_ as exc:
             raise WorkbenchError(str(exc)) from exc
-        return self.connections()
+        return {
+            **self.connections(),
+            "orphaned": [{"id": d.id, "name": d.name} for d in orphaned],
+        }
 
     @staticmethod
     def _to_connection(

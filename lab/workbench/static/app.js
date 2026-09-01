@@ -3800,14 +3800,29 @@ async function showWorkspaceConnections() {
             {
               label: 'Delete',
               danger: true,
-              // The refusal is the server's, and it names the datasets. The
-              // browser does not pre-empt it: a count here and a list there is
-              // two answers to one question, and they drift.
+              // The datasets are named before the click, not refused after it.
+              // A connection somebody wants gone — one typed with the wrong
+              // username, say — has to be removable; what the person is owed is
+              // knowing what it takes with it, which is nothing, and what it
+              // leaves behind, which is a query that can no longer run.
               onclick: async () => {
-                if (!confirm(`Delete connection "${c.name}"?`)) return;
+                const n = c.dataset_count;
+                if (!confirm(`Delete connection "${c.name}"?`
+                  + (n
+                    ? `\n\n${n} dataset${n === 1 ? '' : 's'} run${n === 1 ? 's' : ''} on it `
+                      + `(${c.dataset_ids.join(', ')}). The quer${n === 1 ? 'y is' : 'ies are'} `
+                      + 'kept — nothing you wrote is deleted — but they will report a '
+                      + 'missing connection and cannot preview until you point them at '
+                      + 'another one.'
+                    : '')) return;
                 try {
-                  await api(`/api/connections/${c.id}`, { method: 'DELETE' });
-                  showWorkspaceConnections();
+                  const after = await api(`/api/connections/${c.id}`, { method: 'DELETE' });
+                  await showWorkspaceConnections();
+                  const left = (after.orphaned || []).length;
+                  toast(left
+                    ? `"${c.name}" deleted. ${left} dataset${left === 1 ? '' : 's'} now `
+                      + 'report a missing connection.'
+                    : `"${c.name}" deleted.`);
                 } catch (e) {
                   $('#connection-test').replaceChildren(
                     el('div', { class: 'banner warn' },

@@ -1469,12 +1469,13 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.delete("/api/connections/{connection_id}")
     def delete_connection(connection_id: str) -> dict[str, Any]:
-        """Remove a connection. Refused while datasets are built on it.
+        """Remove a connection. Datasets on it keep their query and report the gap.
 
-        Unlike a destination, which is deleted and reported as missing wherever
-        it was referenced. A dataset's SQL is authored work and a dangling one
-        would still be offered as a pipeline source -- see
-        ``Workbench.delete_connection`` for the full argument.
+        The same rule a destination follows. The response carries ``orphaned``,
+        the datasets that just lost their connection, so the interface can say so
+        rather than letting somebody find out later -- see
+        ``Workbench.delete_connection`` for why this is neither blocked nor
+        cascaded.
         """
         return workbench.delete_connection(connection_id)
 
