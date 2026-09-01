@@ -27,7 +27,6 @@ from lab.db.models import (  # noqa: E402
     ApiShape,
     AppUser,
     Connection,
-    Destination,
     Endpoint,
     InputEvent,
     InputField,
@@ -90,16 +89,16 @@ def workspace(root: Path) -> Path:
         "updated_at": "2026-01-01T00:00:00+00:00",
     }), encoding="utf-8")
 
-    (root / "destinations").mkdir()
-    (root / "destinations" / "warehouse.yaml").write_text(yaml.safe_dump({
-        "id": "warehouse", "name": "Warehouse", "type": "snowflake",
+    (root / "connections").mkdir(exist_ok=True)
+    (root / "connections" / "warehouse.yaml").write_text(yaml.safe_dump({
+        "id": "warehouse", "name": "Warehouse", "direction": "destination",
+        "type": "snowflake",
         "config": {"account": "AC-1", "user": "LOADER", "database": "LAB"},
-        "auth_profile_id": None,
+        "secret_ref": "env:SNOWFLAKE_PASSWORD",
         "created_at": "2026-01-01T00:00:00+00:00",
         "updated_at": "2026-01-01T00:00:00+00:00",
     }), encoding="utf-8")
 
-    (root / "connections").mkdir()
     (root / "connections" / "analytics.yaml").write_text(yaml.safe_dump({
         "id": "analytics", "name": "Analytics", "direction": "source",
         "type": "snowflake",
@@ -335,11 +334,16 @@ def test_the_mirror_holds_references_and_not_values(workspace: Path, engine):
         ).scalar_one()
         assert reference.provider == "env"
 
-        destination = session.execute(select(Destination)).scalar_one()
-        assert destination.config == {
+        writing = session.execute(
+            select(Connection).filter_by(direction="destination")
+        ).scalar_one()
+        assert writing.config == {
             "account": "AC-1", "user": "LOADER", "database": "LAB",
         }
-        assert "password" not in destination.config
+        assert "password" not in writing.config
+        # The credential is named, never held — the same property the file has.
+        assert writing.secret_ref == "env:SNOWFLAKE_PASSWORD"
+        assert not hasattr(writing, "password")
 
 
 def test_a_saved_request_stores_the_caller_layer_only(workspace: Path, engine):
@@ -505,11 +509,13 @@ def test_telemetry_never_raises_at_the_call_site():
 def test_a_connection_and_its_datasets_are_mirrored(workspace: Path, engine):
     """Both sides of the source pair land, and neither carries a credential."""
     report = sync_workspace(workspace, engine, organisation="acme")
-    assert report.counts["connections"] == 1
+    # Two: the source the datasets run on, and the destination beside it.
+    assert report.counts["connections"] == 2
     assert report.counts["datasets"] == 1
 
     with session_scope(engine) as session:
-        connection = session.execute(select(Connection)).scalar_one()
+        connection = session.execute(
+            select(Connection).filter_by(connection_key="analytics")).scalar_one()
         assert connection.connection_key == "analytics"
         assert connection.config == {"account": "AC-1", "user": "READER",
                                      "warehouse": "WH"}
@@ -528,7 +534,7 @@ def test_syncing_the_source_side_twice_changes_nothing(workspace: Path, engine):
 
     with session_scope(engine) as session:
         assert session.execute(
-            select(func.count()).select_from(Connection)).scalar_one() == 1
+            select(func.count()).select_from(Connection)).scalar_one() == 2
         assert session.execute(
             select(func.count()).select_from(SourceDataset)).scalar_one() == 1
 
@@ -550,7 +556,8 @@ def test_a_removed_connection_takes_its_datasets_out_of_the_mirror(
     assert report.counts["connections_removed"] == 1
 
     with session_scope(engine) as session:
+        # The destination beside it is untouched; only the source left.
         assert session.execute(
-            select(func.count()).select_from(Connection)).scalar_one() == 0
+            select(func.count()).select_from(Connection)).scalar_one() == 1
         assert session.execute(
             select(func.count()).select_from(SourceDataset)).scalar_one() == 0

@@ -33,11 +33,12 @@ CONNECTIONS_DIRNAME = "connections"
 MAX_ID_LENGTH = 64
 
 HEADER = """\
-# A connection: how Forge API reaches a system data is read out of.
+# A connection: how Forge API reaches a system, in one direction or the other.
 #
-# `auth_profile_id` is a reference to a workspace profile. No credential lives
-# here, and there is no field one could occupy — the password is resolved from
-# the profile's secret_ref at the moment of connecting.
+# `direction` is source or destination. `secret_ref` NAMES where the password
+# lives; it is never the password. No credential value lives here and there is
+# no field one could occupy — the reference is resolved once, at the moment of
+# connecting, behind the redactor.
 """
 
 

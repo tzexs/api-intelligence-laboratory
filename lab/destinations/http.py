@@ -38,7 +38,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from lab.destinations.model import Destination
+from lab.connections.model import Connection
 from lab.runtime.budget import BudgetExhausted, PolicyViolation
 from lab.runtime.client import LabClient
 from lab.runtime.recorder import Interaction
@@ -176,7 +176,7 @@ class DeliveryResult:
 
 def deliver(
     *,
-    destination: Destination,
+    destination: Connection,
     payloads: list[SourcePayload],
     client: LabClient,
 ) -> DeliveryResult:

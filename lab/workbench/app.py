@@ -227,19 +227,23 @@ class ProfilePayload(BaseModel):
 
 
 class DestinationPayload(BaseModel):
-    """A destination as the browser posts it.
+    """A destination as the browser posts it: a connection that writes.
 
-    ``config`` carries connection *metadata* only — account, warehouse, database,
-    schema, role. There is no field a credential could occupy here, exactly as
-    there is none on the stored model: the password is reached through
-    ``auth_profile_id`` and lives behind a secret reference.
+    The same shape as :class:`ConnectionPayload` without ``direction``, which
+    this endpoint pins. Kept as its own model because the project and plan
+    screens post here, and because a payload that silently accepted
+    ``direction: source`` on ``/api/destinations`` would be a way to create a
+    connection nothing can write to from the screen for writing.
+
+    ``secret_ref`` is a reference. There is no field a credential *value* could
+    occupy, exactly as there is none on the stored model.
     """
 
     name: str
-    type: str = "http"
+    type: str = "snowflake"
     description: str | None = None
     config: dict[str, str] = Field(default_factory=dict)
-    auth_profile_id: str | None = None
+    secret_ref: str | None = None
     notes: str | None = None
 
 

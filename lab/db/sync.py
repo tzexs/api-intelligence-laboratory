@@ -36,7 +36,6 @@ from lab.db.models import (
     ApiShape,
     AppUser,
     Connection,
-    Destination,
     Endpoint,
     EndpointParameter,
     Observation,
@@ -52,7 +51,6 @@ from lab.db.models import (
     SourceDataset,
     Workspace,
 )
-from lab.destinations import registry as destinations_mod
 from lab.library import registry as library_mod
 from lab.profiles import registry as profiles_mod
 from lab.projects import registry as projects_mod
@@ -138,20 +136,17 @@ def sync_workspace(
         secrets = _sync_secrets(session, root, workspace, report)
         apis = _sync_apis(session, root, workspace, secrets, report)
         profiles = _sync_profiles(session, root, workspace, secrets, apis, report)
-        destinations = _sync_destinations(session, root, workspace, profiles, report)
         connections = _sync_connections(session, root, workspace, report)
-        projects = _sync_projects(session, root, workspace, apis, destinations, report)
+        projects = _sync_projects(session, root, workspace, apis, connections, report)
         _sync_runs(session, root, workspace, apis, report)
-        _prune(session, workspace, apis, profiles, destinations, connections,
-               projects, report)
+        _prune(session, workspace, apis, profiles, connections, projects, report)
 
     return report
 
 
 def _prune(
     session: Any, workspace: Any, apis: dict[str, Any], profiles: dict[str, Any],
-    destinations: dict[str, Any], connections: dict[str, Any],
-    projects: dict[str, Any], report: SyncReport,
+    connections: dict[str, Any], projects: dict[str, Any], report: SyncReport,
 ) -> None:
     """Forget what the filesystem no longer has.
 
@@ -166,12 +161,11 @@ def _prune(
     """
     from sqlalchemy import delete, select
 
-    from lab.db.models import Api, Connection, Destination, Profile, Project
+    from lab.db.models import Api, Connection, Profile, Project
 
     for model, seen, label in (
         (Api, set(apis), "apis"),
         (Profile, set(profiles), "profiles"),
-        (Destination, set(destinations), "destinations"),
         # Datasets are not pruned separately: they hang off a connection with
         # `ondelete="CASCADE"`, so a connection leaving takes its datasets with
         # it — which is the same rule the service enforces on the files.
@@ -180,7 +174,6 @@ def _prune(
     ):
         key_column = {
             Api: Api.api_key, Profile: Profile.profile_key,
-            Destination: Destination.destination_key,
             Connection: Connection.connection_key, Project: Project.project_key,
         }[model]
         stored = set(session.execute(
@@ -372,7 +365,7 @@ def _unknown(value: Any) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Profiles, destinations, projects
+# Profiles, connections, projects
 # ---------------------------------------------------------------------------
 
 
@@ -401,32 +394,6 @@ def _sync_profiles(
             },
         )
         report.record("profiles")
-    return rows
-
-
-def _sync_destinations(
-    session: Any, root: Path, workspace: Any, profiles: dict[str, Any],
-    report: SyncReport,
-) -> dict[str, Any]:
-    loaded = destinations_mod.load_destinations(root)
-    report.errors.extend(f"destinations: {e}" for e in loaded.errors)
-    rows: dict[str, Any] = {}
-    for destination in loaded.destinations:
-        profile = profiles.get(destination.auth_profile_id or "")
-        rows[destination.id] = _upsert(
-            session, Destination,
-            {"workspace_id": workspace.id, "destination_key": destination.id},
-            {
-                "name": destination.name,
-                "type": destination.type,
-                # Connection metadata. The credential is reached through the
-                # profile, by reference, exactly as in the file.
-                "config": dict(destination.config),
-                "auth_profile_id": getattr(profile, "id", None),
-                "created_at": destination.created_at,
-            },
-        )
-        report.record("destinations")
     return rows
 
 

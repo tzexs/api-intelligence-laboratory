@@ -32,9 +32,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 SNOWFLAKE = "snowflake"
 
+#: An HTTP endpoint. Only the destination spike uses it — see
+#: :mod:`lab.destinations.http`, which posts a recorded response somewhere to
+#: make the source/destination boundary concrete. It is not a warehouse and
+#: cannot be tested or queried; ``config`` carries a ``url``.
+HTTP = "http"
+
 #: What a connection can be. See the module docstring for why this is a closed
 #: set rather than a plugin registry.
-CONNECTION_TYPES: frozenset[str] = frozenset({SNOWFLAKE})
+CONNECTION_TYPES: frozenset[str] = frozenset({SNOWFLAKE, HTTP})
 
 #: Which way data moves through a connection.
 #:

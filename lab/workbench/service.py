@@ -61,9 +61,18 @@ from lab.bench.serialize import dump_endpoint
 from lab.bench.shape import api_shape
 from lab.bench.state import api_surface, endpoint_state, read_history
 from lab.connections import CONNECTION_TYPES, Connection, ConnectionError_
+from lab.connections import load as load_mod
 from lab.connections import registry as connections_mod
 from lab.connections import snowflake as connection_snowflake
-from lab.connections.model import DIRECTIONS, SNOWFLAKE_QUERY_REQUIRED, SOURCE
+from lab.connections.model import (
+    DESTINATION,
+    DIRECTIONS,
+    SNOWFLAKE,
+    SNOWFLAKE_KEYS,
+    SNOWFLAKE_QUERY_REQUIRED,
+    SNOWFLAKE_REQUIRED,
+    SOURCE,
+)
 from lab.core.paths import records_at
 from lab.core.redaction import (
     CREDENTIAL_HEADER_NAMES,
@@ -75,10 +84,6 @@ from lab.datasets import Dataset, DatasetError, normalised_sql
 from lab.datasets import registry as datasets_mod
 from lab.datasets.preview import PREVIEW_LIMIT
 from lab.datasets.preview import preview as run_preview
-from lab.destinations import DESTINATION_TYPES, Destination, DestinationError
-from lab.destinations import registry as destinations_mod
-from lab.destinations import snowflake as snowflake_mod
-from lab.destinations.model import SNOWFLAKE, SNOWFLAKE_KEYS, SNOWFLAKE_REQUIRED
 from lab.discover import (
     MAX_SPEC_BYTES,
     ApiConfig,
@@ -103,7 +108,6 @@ from lab.library.model import PERSONAL, PUBLISHED, REJECTED, SUBMITTED, LibraryE
 from lab.library.registry import LibraryError
 from lab.profiles import AuthProfile, ProfileError
 from lab.profiles import registry as profiles_mod
-from lab.profiles.model import DESTINATION
 from lab.projects import registry as projects_mod
 from lab.projects.model import (
     PROJECT_STATUSES,
@@ -1526,8 +1530,8 @@ class Workbench:
     def _project_destination(self, destination_id: str) -> dict[str, Any]:
         """One destination reference, resolved. ``missing`` is a state, not an error."""
         try:
-            destination = destinations_mod.load_destination(self.root, destination_id)
-        except DestinationError:
+            destination = connections_mod.load_connection(self.root, destination_id)
+        except ConnectionError_:
             return {
                 "destination_id": destination_id,
                 "name": destination_id,
@@ -1820,121 +1824,60 @@ class Workbench:
     # the account, warehouse and credential reference stay in one file so two
     # projects pointing at one warehouse cannot hold two versions of it.
 
-    def _destination(self, destination: Destination) -> dict[str, Any]:
-        """A destination as the interface sees it. Never a credential value.
+    def _destination(self, connection: Connection) -> dict[str, Any]:
+        """A destination as the interface sees it: a connection that writes.
 
-        ``config`` is safe to render in full: the model forbids a secret-shaped
-        field, so an account and a warehouse name are all it can contain. The
-        credential is reported through the same tri-state a profile uses, and
-        this method does not resolve it -- listing destinations must not read a
-        vault.
+        Kept as its own view rather than folded into ``_connection`` because the
+        project and plan screens address destinations by that name and expect
+        ``destination_id``. The *data* is one thing now; only the vocabulary at
+        this boundary is still two.
         """
-        profile = None
-        if destination.auth_profile_id:
-            try:
-                profile = profiles_mod.load_profile(self.root, destination.auth_profile_id)
-            except ProfileError:
-                profile = None
-
-        auth: dict[str, Any] = {
-            "profile_id": destination.auth_profile_id,
-            "state": "none",
-            "detail": "no authentication profile is selected",
-            "credential": None,
-        }
-        if destination.auth_profile_id and profile is None:
-            auth |= {
-                "state": "profile_missing",
-                "detail": (
-                    f"profile {destination.auth_profile_id!r} is no longer in the "
-                    f"workspace. The selection is kept rather than cleared"
-                ),
-            }
-        elif profile is not None:
-            usable = profile.usable_for(DESTINATION)
-            if usable and destination.type == SNOWFLAKE:
-                usable = profile.type in snowflake_mod.USABLE_PROFILE_TYPES
-            credential = None
-            if profile.secret_ref:
-                state = AuthConfig(
-                    secret_ref=profile.secret_ref, mode=AuthMode.BEARER
-                ).credential()
-                credential = {**state.to_json(), "ref": profile.secret_ref}
-            auth |= {
-                "state": "ok" if usable else "wrong_side",
-                "detail": (
-                    f"{profile.name}"
-                    if usable
-                    else (
-                        f"{profile.name} is declared for the {profile.category!r} "
-                        f"side and cannot authenticate a destination"
-                        if not profile.usable_for(DESTINATION)
-                        else f"{profile.name} is a {profile.type!r} configuration, "
-                        f"which cannot authenticate a {destination.type} destination"
-                    )
-                ),
-                "profile_name": profile.name,
-                "profile_category": profile.category,
-                "credential": credential,
-            }
-
         return {
-            "id": destination.id,
-            "name": destination.name,
-            "description": destination.description,
-            "type": destination.type,
-            "config": dict(sorted(destination.config.items())),
-            "auth_profile_id": destination.auth_profile_id,
-            "auth": auth,
-            "notes": destination.notes,
-            "missing_config": list(destination.missing_config),
-            "ready_to_test": destination.ready_to_test and auth["state"] == "ok",
-            "created_at": destination.created_at.isoformat(),
-            "updated_at": destination.updated_at.isoformat(),
+            **self._connection(connection),
+            "destination_id": connection.id,
         }
 
     def destinations(self) -> dict[str, Any]:
-        """Every destination in the workspace. No project is involved."""
-        loaded = destinations_mod.load_destinations(self.root)
+        """Every connection that writes. The destination half of the workspace."""
+        loaded = connections_mod.load_connections(self.root)
+        writing = [c for c in loaded.connections if c.direction == DESTINATION]
         return {
-            "destinations": [self._destination(d) for d in loaded.destinations],
+            "destinations": [self._destination(c) for c in writing],
             "errors": list(loaded.errors),
-            "types": sorted(DESTINATION_TYPES),
+            "types": sorted(CONNECTION_TYPES),
             "snowflake_keys": sorted(SNOWFLAKE_KEYS),
             "snowflake_required": list(SNOWFLAKE_REQUIRED),
-            # Which profile types each destination type can actually present, so
-            # the interface offers only credentials that could work.
-            "usable_profile_types": {
-                SNOWFLAKE: sorted(snowflake_mod.USABLE_PROFILE_TYPES),
-            },
         }
 
     def destination_detail(self, destination_id: str) -> dict[str, Any]:
         return self._destination(self._destination_model(destination_id))
 
-    def _destination_model(self, destination_id: str) -> Destination:
-        try:
-            return destinations_mod.load_destination(self.root, destination_id)
-        except DestinationError as exc:
-            raise WorkbenchError(str(exc)) from exc
+    def _destination_model(self, destination_id: str) -> Connection:
+        connection = self._connection_model(destination_id)
+        if connection.direction != DESTINATION:
+            raise WorkbenchError(
+                f"{destination_id!r} is a {connection.direction!r} connection; "
+                f"data cannot be written to it"
+            )
+        return connection
 
     def create_destination(self, config: dict[str, Any]) -> dict[str, Any]:
         try:
-            created = destinations_mod.create_destination(
+            created = connections_mod.create_connection(
                 self.root, self._to_destination("pending", config)
             )
-        except (DestinationError, ValueError) as exc:
+        except (ConnectionError_, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
         return self._destination(created)
 
     def update_destination(self, destination_id: str, config: dict[str, Any]) -> dict[str, Any]:
         existing = self._destination_model(destination_id)
         try:
-            updated = destinations_mod.update_destination(
+            updated = connections_mod.update_connection(
                 self.root,
                 self._to_destination(existing.id, config, created_at=existing.created_at),
             )
-        except (DestinationError, ValueError) as exc:
+        except (ConnectionError_, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
         return self._destination(updated)
 
@@ -1946,15 +1889,15 @@ class Workbench:
         the configuration it pointed at.
         """
         try:
-            destinations_mod.delete_destination(self.root, destination_id)
-        except DestinationError as exc:
+            connections_mod.delete_connection(self.root, destination_id)
+        except ConnectionError_ as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.destinations()
 
     @staticmethod
     def _to_destination(
         destination_id: str, config: dict[str, Any], created_at: Any = None
-    ) -> Destination:
+    ) -> Connection:
         name = str(config.get("name") or "").strip()
         if not name:
             raise WorkbenchError("a destination needs a name")
@@ -1965,14 +1908,15 @@ class Workbench:
             "id": destination_id,
             "name": name,
             "description": config.get("description") or None,
-            "type": str(config.get("type") or "http"),
+            "direction": DESTINATION,
+            "type": str(config.get("type") or SNOWFLAKE),
             "config": {k: str(v).strip() for k, v in raw.items() if str(v).strip()},
-            "auth_profile_id": config.get("auth_profile_id") or None,
+            "secret_ref": (str(config.get("secret_ref") or "").strip() or None),
             "notes": config.get("notes") or None,
         }
         if created_at is not None:
             fields["created_at"] = created_at
-        return Destination(**fields)
+        return Connection(**fields)
 
     def test_destination(self, destination_id: str) -> dict[str, Any]:
         """Contact the destination, once, and report which of four things happened.
@@ -1987,13 +1931,7 @@ class Workbench:
                 f"connection testing is implemented for {SNOWFLAKE!r} destinations; "
                 f"{destination.id!r} is {destination.type!r}"
             )
-        profile = None
-        if destination.auth_profile_id:
-            try:
-                profile = profiles_mod.load_profile(self.root, destination.auth_profile_id)
-            except ProfileError:
-                profile = None
-        return snowflake_mod.test_connection(destination, profile).to_json()
+        return connection_snowflake.test_connection(destination).to_json()
 
     # -- connections and datasets -------------------------------------------
     #
@@ -2401,11 +2339,11 @@ class Workbench:
             }
         else:
             try:
-                found = destinations_mod.load_destination(self.root, plan.destination_id)
+                found = connections_mod.load_connection(self.root, plan.destination_id)
                 destination |= {
                     "state": "ok", "name": found.name, "type": found.type,
                 }
-            except DestinationError:
+            except ConnectionError_:
                 destination |= {
                     "state": "missing",
                     "detail": (
@@ -2525,7 +2463,7 @@ class Workbench:
         return IngestionPlan(**fields)
 
     def run_plan(
-        self, project_id: str, plan_id: str, *, mode: str = snowflake_mod.APPEND
+        self, project_id: str, plan_id: str, *, mode: str = load_mod.APPEND
     ) -> dict[str, Any]:
         """Execute a plan's source and load the result into its destination.
 
@@ -2534,7 +2472,7 @@ class Workbench:
         reuses what already exists -- the source goes through ``execute``, which
         means budget, host allowlist, redactor and recorder exactly as any other
         run; the extraction is ``lab.core.paths``; the write is
-        ``lab.destinations.snowflake.load``.
+        ``lab.connections.load.load``.
 
         What it deliberately is not: incremental, scheduled, retried or
         deduplicated. Phases 3.4-3.7 measured that the evidence needed to do
@@ -2573,12 +2511,6 @@ class Workbench:
             )
 
         destination = self._destination_model(plan.destination_id)
-        profile = None
-        if destination.auth_profile_id:
-            try:
-                profile = profiles_mod.load_profile(self.root, destination.auth_profile_id)
-            except ProfileError:
-                profile = None
 
         request = projects_mod.load_request(self.root, project_id, plan.saved_request_id)
         run = self.execute(request.api_id, request.endpoint_id, RunRequest(
@@ -2611,7 +2543,7 @@ class Workbench:
             return {
                 "plan_id": plan.id, "run_id": run["run_id"], "api_id": run["api_id"],
                 "load": {
-                    "status": snowflake_mod.BLOCKED,
+                    "status": load_mod.BLOCKED,
                     "loaded": False,
                     "detail": (
                         "the source returned no JSON body, so there was nothing to "
@@ -2626,8 +2558,8 @@ class Workbench:
         interaction = usable[0]
         records = records_at(interaction["response"]["json_body"], plan.dataset_path)
 
-        result = snowflake_mod.load(
-            destination, profile, records,
+        result = load_mod.load(
+            destination, records,
             table=plan.destination_table,
             mode=mode,
             source_api=request.api_id,
@@ -3042,7 +2974,12 @@ class Workbench:
         cache: dict[str, Any] = {}
         projects = self.projects(cache=cache)
         profiles = profiles_mod.load_profiles(self.root)
-        destinations = destinations_mod.load_destinations(self.root)
+        loaded_connections = connections_mod.load_connections(self.root)
+        # The home screen counts the writing half, which is what "destinations"
+        # meant before the two merged.
+        destinations = [
+            c for c in loaded_connections.connections if c.direction == DESTINATION
+        ]
         inventory = self.secrets()
 
         attention: list[dict[str, Any]] = []
@@ -3103,7 +3040,7 @@ class Workbench:
                      "secrets", ref=row["ref"])
 
         # -- destinations, profiles, projects --------------------------------
-        for destination in destinations.destinations:
+        for destination in destinations:
             if missing := destination.missing_config:
                 flag("warn", f"{destination.name} is not configured",
                      f"still needed before a connection can be attempted: "
@@ -3128,7 +3065,8 @@ class Workbench:
 
         for label, errors, view in (
             ("A profile file could not be read", profiles.errors, "profiles"),
-            ("A destination file could not be read", destinations.errors, "destinations"),
+            ("A connection file could not be read", loaded_connections.errors,
+             "connections"),
             ("A declared secret file could not be read", inventory["errors"], "secrets"),
         ):
             for error in errors:
@@ -3143,7 +3081,7 @@ class Workbench:
                 "runs": run_total,
                 "saved_requests": sum(p.get("saved_request_count", 0) for p in projects),
                 "profiles": len(profiles.profiles),
-                "destinations": len(destinations.destinations),
+                "destinations": len(destinations),
                 "secrets": len(inventory["secrets"]),
                 "declared_secrets": len(inventory["declared"]),
             },

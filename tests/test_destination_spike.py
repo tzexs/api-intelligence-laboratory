@@ -27,17 +27,15 @@ import httpx
 import pytest
 import respx
 
+from lab.connections import (
+    Connection,
+    ConnectionError_,
+    create_connection,
+    load_connection,
+)
 from lab.core.context import Environment
 from lab.core.redaction import Redactor
-from lab.destinations import (
-    DELIVERY_EXPERIMENT,
-    Destination,
-    DestinationError,
-    SourcePayload,
-    create_destination,
-    deliver,
-    load_destination,
-)
+from lab.destinations import DELIVERY_EXPERIMENT, SourcePayload, deliver
 from lab.profiles import AuthProfile
 from lab.profiles import registry as profiles
 from lab.runtime.budget import RequestBudget
@@ -149,8 +147,8 @@ def test_the_payload_carries_no_derived_interpretation(recorder: Recorder):
 
 
 def test_source_data_reaches_the_destination(recorder: Recorder, root: Path):
-    destination = create_destination(
-        root, Destination(id="pending", name="Receiver", type="http",
+    destination = create_connection(
+        root, Connection(id="pending", name="Receiver", type="http",
                           config={"url": f"{RECEIVER}/ingest"}))
     payload = SourcePayload.from_interaction(_source_interaction(recorder))
 
@@ -175,8 +173,8 @@ def test_source_data_reaches_the_destination(recorder: Recorder, root: Path):
 
 def test_each_recorded_response_is_one_request(recorder: Recorder, root: Path):
     """One request per payload. Batching is a decision with no evidence yet."""
-    destination = create_destination(
-        root, Destination(id="pending", name="Receiver", type="http",
+    destination = create_connection(
+        root, Connection(id="pending", name="Receiver", type="http",
                           config={"url": f"{RECEIVER}/ingest"}))
     payloads = [
         SourcePayload.from_interaction(_source_interaction(recorder, body=[{"id": i}]))
@@ -204,8 +202,8 @@ def test_the_delivery_is_recorded_in_the_evidence_tree(
     Distinguishable by the experiment it was recorded under, so one run
     directory holding both stays readable.
     """
-    destination = create_destination(
-        root, Destination(id="pending", name="Receiver", type="http",
+    destination = create_connection(
+        root, Connection(id="pending", name="Receiver", type="http",
                           config={"url": f"{RECEIVER}/ingest"}))
     payload = SourcePayload.from_interaction(_source_interaction(recorder))
 
@@ -239,8 +237,8 @@ def test_a_destination_failure_cannot_be_reported_as_success(
 
     The state a single boolean destroys, and the one §16 of the brief is about.
     """
-    destination = create_destination(
-        root, Destination(id="pending", name="Receiver", type="http",
+    destination = create_connection(
+        root, Connection(id="pending", name="Receiver", type="http",
                           config={"url": f"{RECEIVER}/ingest"}))
     interaction = _source_interaction(recorder)
     assert interaction.response.status == 200  # the source half really did work
@@ -264,8 +262,8 @@ def test_a_partial_delivery_is_neither_success_nor_total_failure(
     recorder: Recorder, root: Path
 ):
     """Which ones landed is the fact a retry policy would need. It is kept."""
-    destination = create_destination(
-        root, Destination(id="pending", name="Receiver", type="http",
+    destination = create_connection(
+        root, Connection(id="pending", name="Receiver", type="http",
                           config={"url": f"{RECEIVER}/ingest"}))
     payloads = [
         SourcePayload.from_interaction(_source_interaction(recorder, body=[{"id": i}]))
@@ -290,8 +288,8 @@ def test_a_partial_delivery_is_neither_success_nor_total_failure(
 def test_a_transport_failure_is_a_failure_not_an_absence(
     recorder: Recorder, root: Path
 ):
-    destination = create_destination(
-        root, Destination(id="pending", name="Receiver", type="http",
+    destination = create_connection(
+        root, Connection(id="pending", name="Receiver", type="http",
                           config={"url": f"{RECEIVER}/ingest"}))
     payload = SourcePayload.from_interaction(_source_interaction(recorder))
 
@@ -312,8 +310,8 @@ def test_delivering_nothing_is_not_success(recorder: Recorder, root: Path):
 
     Calling that ok is how a broken extraction becomes a green pipeline.
     """
-    destination = create_destination(
-        root, Destination(id="pending", name="Receiver", type="http",
+    destination = create_connection(
+        root, Connection(id="pending", name="Receiver", type="http",
                           config={"url": f"{RECEIVER}/ingest"}))
     with _client(recorder) as client:
         result = deliver(destination=destination, payloads=[], client=client)
@@ -329,8 +327,8 @@ def test_a_destination_the_envelope_refuses_aborts_rather_than_failing(
 
     The host allowlist governs a destination exactly as it governs a source.
     """
-    destination = create_destination(
-        root, Destination(id="pending", name="Elsewhere", type="http",
+    destination = create_connection(
+        root, Connection(id="pending", name="Elsewhere", type="http",
                           config={"url": "https://elsewhere.invalid/ingest"}))
     payload = SourcePayload.from_interaction(_source_interaction(recorder))
 
@@ -346,8 +344,8 @@ def test_a_destination_the_envelope_refuses_aborts_rather_than_failing(
 def test_a_destination_with_no_url_aborts_before_anything_is_sent(
     recorder: Recorder, root: Path
 ):
-    destination = create_destination(
-        root, Destination(id="pending", name="Unconfigured", type="http"))
+    destination = create_connection(
+        root, Connection(id="pending", name="Unconfigured", type="http"))
     with _client(recorder) as client:
         result = deliver(
             destination=destination,
@@ -363,73 +361,67 @@ def test_a_destination_with_no_url_aborts_before_anything_is_sent(
 # ---------------------------------------------------------------------------
 
 
-def test_the_same_profile_authenticates_a_source_and_a_destination(
-    recorder: Recorder, root: Path, monkeypatch
-):
-    """The Phase 3.0 hypothesis, tested rather than assumed.
+def test_a_destination_names_a_reference_and_a_request_names_a_profile(root: Path):
+    """The claim this phase retired, stated as what replaced it.
 
-    One profile, one registry, one ``AuthConfig`` adapter. The destination write
-    carries the credential the same way a source request does, and the value
-    reaches neither the payload nor the evidence.
+    One AuthProfile used to answer a source API *and* a destination — the point
+    being that authentication is one idea across the pipeline. It is not: an API
+    is authenticated by a scheme, and a warehouse by a user and a password. So a
+    saved request still names a profile, and a connection names a secret
+    reference, and neither borrows the other's shape.
     """
-    monkeypatch.setenv("COMPANY_KEY", "a-real-looking-secret-value")
-    profile = profiles.create_profile(
+    profiles.create_profile(
         root, AuthProfile(id="pending", name="Company Key", type="api_key_header",
                           parameter="X-API-Key", secret_ref="env:COMPANY_KEY"))
-    destination = create_destination(
-        root, Destination(id="pending", name="Receiver", type="http",
-                          config={"url": f"{RECEIVER}/ingest"},
-                          auth_profile_id=profile.id))
+    destination = create_connection(
+        root, Connection(id="pending", name="Sink", direction="destination",
+                         type="http", config={"url": "https://sink.invalid"},
+                         secret_ref="env:COMPANY_KEY"))
 
-    # Resolved through the same adapter a saved request uses. No destination
-    # authentication model exists, and none was needed.
-    resolved = profiles.load_profile(root, destination.auth_profile_id)
-    auth = resolved.to_auth_config()
-    assert auth is not None
+    assert destination.secret_ref == "env:COMPANY_KEY"
+    assert "auth_profile_id" not in Connection.model_fields
+    # The same *reference* can still serve both, which was the useful half of
+    # the original claim -- it is the entity that stopped being shared.
+    assert profiles.load_profile(root, "company-key").secret_ref == destination.secret_ref
 
-    headers: dict[str, str] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        headers.update(request.headers)
-        return httpx.Response(200)
-
-    payload = SourcePayload.from_interaction(_source_interaction(recorder))
-    with _client(recorder, auth=auth, transport=httpx.MockTransport(handler)) as client:
-        result = deliver(destination=destination, payloads=[payload], client=client)
-    recorder.finalise({}, [DELIVERY_EXPERIMENT])
-
-    assert result.ok is True
-    assert headers["x-api-key"] == "a-real-looking-secret-value"  # it really was sent
-
-    # And nothing recorded it. The redactor learned the value when the client
-    # was constructed, which is before anything could be written.
-    written = "".join(
-        p.read_text("utf-8") for p in recorder.dir.iterdir() if p.is_file())
-    assert "a-real-looking-secret-value" not in written
 
 
 def test_a_destination_holds_a_reference_never_a_credential(root: Path):
-    create_destination(
-        root, Destination(id="pending", name="Receiver", type="http",
+    create_connection(
+        root, Connection(id="pending", name="Receiver", type="http",
                           config={"url": f"{RECEIVER}/ingest"},
-                          auth_profile_id="company-key"))
-    written = (root / "destinations" / "receiver.yaml").read_text("utf-8")
-    assert "company-key" in written
-    for leaked in ("secret", "token", "password", "X-API-Key: "):
-        assert leaked not in written
+                          secret_ref="env:COMPANY_KEY"))
+    written = (root / "connections" / "receiver.yaml").read_text("utf-8")
+    assert "secret_ref: env:COMPANY_KEY" in written  # the reference is safe to commit
+
+    # Checked against the data, not the file: the header comment explains that a
+    # password is never stored here, and a literal scan of the whole text would
+    # be tripped by the explanation rather than by a leak.
+    data = "\n".join(line for line in written.splitlines()
+                     if not line.startswith("#"))
+    for leaked in ("token", "password", "X-API-Key: "):
+        assert leaked not in data
 
 
 def test_no_second_authentication_model_was_introduced():
-    """One AuthProfile. No SourceAuthProfile, no DestinationAuthProfile."""
+    """One AuthProfile, and it is the APIs'. No warehouse variant of it.
+
+    The original property was "no SourceAuthProfile, no DestinationAuthProfile"
+    — one model for both sides. The resolution went the other way: a warehouse
+    stopped using the model at all rather than gaining a parallel one. Both
+    readings forbid the same thing, which is a second authentication *entity*.
+    """
+    import lab.connections as connections_pkg
     import lab.destinations as destinations_pkg
 
-    for invented in ("DestinationAuthProfile", "SourceAuthProfile", "DestinationAuth"):
+    for invented in ("DestinationAuthProfile", "SourceAuthProfile", "DestinationAuth",
+                     "ConnectionAuthProfile", "WarehouseCredential"):
         assert not hasattr(destinations_pkg, invented)
-    assert "auth_profile_id" in Destination.model_fields
-    assert not any(
-        f.startswith("auth_") and f != "auth_profile_id"
-        for f in Destination.model_fields
-    )
+        assert not hasattr(connections_pkg, invented)
+
+    # A connection names a reference and holds nothing else credential-shaped.
+    assert "secret_ref" in Connection.model_fields
+    assert not any(f.startswith("auth_") for f in Connection.model_fields)
 
 
 # ---------------------------------------------------------------------------
@@ -439,16 +431,16 @@ def test_no_second_authentication_model_was_introduced():
 
 def test_a_destination_needs_only_a_url_for_this_experiment(root: Path):
     """Q3: the smallest configuration that ran the experiment."""
-    destination = create_destination(
-        root, Destination(id="pending", name="Receiver", type="http",
+    destination = create_connection(
+        root, Connection(id="pending", name="Receiver", type="http",
                           config={"url": f"{RECEIVER}/ingest"}))
     assert destination.config == {"url": f"{RECEIVER}/ingest"}
-    assert load_destination(root, "receiver").config["url"] == f"{RECEIVER}/ingest"
+    assert load_connection(root, "receiver").config["url"] == f"{RECEIVER}/ingest"
 
 
 def test_a_destination_id_is_rejected_rather_than_suffixed(root: Path):
     """Chosen for safety, not settled by evidence — see the registry docstring."""
-    create_destination(root, Destination(id="pending", name="Receiver"))
-    with pytest.raises(DestinationError, match="already exists"):
-        create_destination(root, Destination(id="pending", name="receiver"))
-    assert len(list((root / "destinations").glob("*.yaml"))) == 1
+    create_connection(root, Connection(id="pending", name="Receiver"))
+    with pytest.raises(ConnectionError_, match="already exists"):
+        create_connection(root, Connection(id="pending", name="receiver"))
+    assert len(list((root / "connections").glob("*.yaml"))) == 1
