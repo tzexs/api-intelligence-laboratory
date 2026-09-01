@@ -657,6 +657,113 @@ def experiments() -> None:
 db = typer.Typer(help="The database mirror. Files stay the record.")
 app.add_typer(db, name="db")
 
+queue_app = typer.Typer(help="The run queue. The rows are the record; Redis is a hint.")
+app.add_typer(queue_app, name="queue")
+
+
+@queue_app.command("enqueue")
+def queue_enqueue(
+    project: str = typer.Argument(..., help="Project key."),
+    plan: str = typer.Argument(..., help="Plan key."),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Write a queued run for one plan, and hand its id to the queue.
+
+    **No HTTP route enqueues yet.** The workbench still executes inline and
+    returns the result, which is what the interface expects; changing that is a
+    product decision with a UI attached to it. This command is how the queued
+    path is exercised in the meantime, and how a scheduler will do it later.
+    """
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from lab.db.engine import session_scope
+    from lab.db.models import Project, Run
+    from lab.platform.cache import cache_for
+    from lab.platform.queue import queue_for
+    from lab.platform.worker import enqueue
+
+    base = _root(root)
+    engine = _database(base, url)
+    run_queue = queue_for(cache_for())
+
+    with session_scope(engine) as session:
+        found = session.execute(
+            select(Project).filter_by(project_key=project)
+        ).scalar_one_or_none()
+        if found is None:
+            typer.secho(f"no project {project!r}", fg=typer.colors.RED)
+            raise typer.Exit(1)
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        run_id = enqueue(session, run_queue, Run(
+            workspace_id=found.workspace_id,
+            api_key="", project_id=found.id, project_key=project,
+            plan_key=plan, run_key=f"run-{stamp}", trigger="scheduled",
+        ))
+
+    typer.secho(f"queued run {run_id}", bold=True)
+    typer.echo(f"  plan   {project}/{plan}")
+    typer.echo(f"  queue  {run_queue.describe()}")
+
+
+@queue_app.command("work")
+def queue_work(
+    once: bool = typer.Option(False, "--once", help="Drain what is there and stop."),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Claim queued runs and execute them.
+
+    Claiming is a conditional UPDATE, so two workers against one queue is safe:
+    the loser's statement matches no row and it moves on. Stranded runs — taken
+    by a worker that died — are swept back before each pass, which is the reason
+    the row is the record rather than the queue.
+    """
+    from lab.db.engine import session_scope
+    from lab.platform.cache import cache_for
+    from lab.platform.queue import queue_for
+    from lab.platform.worker import claim, describe, finish, requeue_stranded
+
+    base = _root(root)
+    engine = _database(base, url)
+    run_queue = queue_for(cache_for())
+    typer.secho(f"worker on {run_queue.describe()}", bold=True)
+
+    with session_scope(engine) as session:
+        recovered = requeue_stranded(session, run_queue)
+    if recovered:
+        typer.echo(f"  put back {recovered} stranded run(s)")
+
+    from lab.workbench.service import Workbench  # noqa: PLC0415
+
+    workbench = Workbench(base)
+    done = 0
+    while True:
+        with session_scope(engine) as session:
+            run = claim(session, run_queue)
+            if run is None:
+                break
+            typer.echo(f"  {describe(run)}")
+            try:
+                if not run.plan_key:
+                    raise RuntimeError(
+                        "this run names no plan, and a worker executes plans. "
+                        "Endpoint runs are still executed inline by the caller."
+                    )
+                workbench.run_plan(run.project_key, run.plan_key, mode="append")
+                finish(session, run)
+                typer.secho("    ok", fg=typer.colors.GREEN)
+            except Exception as exc:  # noqa: BLE001 - the failure is the record
+                finish(session, run, error=str(exc))
+                typer.secho(f"    failed: {exc}", fg=typer.colors.YELLOW)
+            done += 1
+        if not once and done > 1000:  # pragma: no cover - a long-running loop
+            break
+
+    typer.echo(f"  {done} run(s) this pass")
+
 
 def _database(root: Path, url: str | None):
     from lab.db.engine import DatabaseUnavailable, engine_for

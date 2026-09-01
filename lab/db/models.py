@@ -763,6 +763,11 @@ class Run(Row):
     )
     project_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
     saved_request_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    #: Which plan asked for it, when one did. A key rather than a foreign key,
+    #: for the same reason `saved_request_key` is: a run has to outlive the plan
+    #: that caused it. It is also what lets a *queued* run be executed later —
+    #: the queue carries an id, and the row has to say what to do with it.
+    plan_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
     user_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
     )
