@@ -2522,7 +2522,7 @@ async function showWorkspaceDestinations() {
             d.auth && d.auth.state === 'ok'
               ? credentialPill(d.auth.credential)
               : el('span', { class: 'unknown-val' },
-                (d.auth && d.auth.detail) || 'no profile')),
+                (d.auth && d.auth.detail) || 'no credential named')),
           el('td', { class: 'w-menu' }, rowMenu([
             { label: 'Edit', onclick: () => showDestinationForm(d) },
             d.type === 'snowflake'
@@ -3050,7 +3050,7 @@ function showProjectOverview() {
           d.auth && d.auth.state === 'ok'
             ? credentialPill(d.auth.credential)
             : el('span', { class: 'unknown-val' },
-              (d.auth && d.auth.detail) || 'no profile')),
+              (d.auth && d.auth.detail) || 'no credential named')),
         el('td', {},
           d.state !== 'missing' && d.type === 'snowflake'
             ? el('button', {
@@ -3479,37 +3479,19 @@ async function showDestinationForm(existing = null) {
   // Read from the workspace rather than the open project's payload: this form
   // is reachable with no project at all, and /api/profiles is the one source
   // either way.
-  let allProfiles = [];
-  let usableTypes = {};
-  try {
-    allProfiles = (await api('/api/profiles')).profiles;
-    usableTypes = (await api('/api/destinations')).usable_profile_types || {};
-  } catch (e) {
-    toast(e.message);
-  }
   S.destDraft = existing
     ? {
       name: existing.name || '', type: existing.type || 'snowflake',
-      auth_profile_id: existing.auth_profile_id || '',
+      secret_ref: existing.secret_ref || '',
       ...Object.fromEntries(SNOWFLAKE_FIELDS.map((f) => [f, (existing.config || {})[f] || ''])),
     }
     : {
-      name: '', type: 'snowflake', auth_profile_id: '',
+      name: '', type: 'snowflake', secret_ref: '',
       ...Object.fromEntries(SNOWFLAKE_FIELDS.map((f) => [f, ''])),
     };
 
   const render = () => {
     const d = S.destDraft;
-    // Two filters, and the second is the one that matters. A profile has to be
-    // for this side, AND its type has to be something the destination can
-    // actually present: Snowflake authenticates with a user and a password, so
-    // an api_key_query profile cannot serve it however it is categorised.
-    // Offering one invites somebody to pick a credential that cannot work and
-    // read the refusal as their password being wrong.
-    const fits = usableTypes[d.type] || null;
-    const usable = allProfiles
-      .filter((pr) => pr.category === 'destination' || pr.category === 'both')
-      .filter((pr) => !fits || fits.includes(pr.type));
 
     const grid = el('div', { class: 'grid' },
       el('label', { for: 'df-name' }, 'Name'),
@@ -3524,7 +3506,7 @@ async function showDestinationForm(existing = null) {
       el('div', {},
         el('select', {
           id: 'df-type', onchange: (e) => { d.type = e.target.value; render(); },
-        }, ['snowflake', 'http'].map((t) => el('option', {
+        }, ['snowflake'].map((t) => el('option', {
           value: t, selected: t === d.type ? '' : null,
         }, t))),
         el('div', { class: 'field-note' },
@@ -3544,24 +3526,18 @@ async function showDestinationForm(existing = null) {
       }
     }
 
-    grid.append(el('label', {}, 'Authentication profile'));
+    grid.append(el('label', { for: 'df-secret' }, 'Password reference'));
     grid.append(el('div', {},
-      el('select', {
-        id: 'df-profile',
-        onchange: (e) => { d.auth_profile_id = e.target.value; },
-      },
-      el('option', { value: '', selected: d.auth_profile_id ? null : '' }, '— none —'),
-      usable.map((pr) => el('option', {
-        value: pr.id, selected: pr.id === d.auth_profile_id ? '' : null,
-      }, `${pr.name} (${pr.type} · ${pr.category})`))),
+      el('input', {
+        type: 'text', id: 'df-secret', value: d.secret_ref || '',
+        placeholder: 'env:SNOWFLAKE_PASSWORD',
+        oninput: (e) => { d.secret_ref = e.target.value; },
+      }),
       el('div', { class: 'field-note' },
-        usable.length
-          ? `Destination-side profiles of type ${(fits || ['any']).join(' or ')}. `
-            + 'The password itself lives behind the profile\'s secret reference '
-            + 'and never in this destination.'
-          : `No profile fits yet. ${d.type} authenticates with `
-            + `${(fits || ['a credential']).join(' or ')}, so create one of that `
-            + 'type with category "destination" and it will appear here.')));
+        'Where the password lives — not the password. Same field a source '
+        + 'connection has, because a destination *is* a connection: one entity, '
+        + 'two directions. `env:NAME` reads it from the environment the server '
+        + 'was started with.')));
 
     ws.replaceChildren(el('div', { class: 'workspace' },
       el('div', { class: 'ws-head' },
@@ -3608,7 +3584,7 @@ async function saveDestination(existing, { thenTest = false } = {}) {
   }
   const body = {
     name: d.name, type: d.type, config,
-    auth_profile_id: d.auth_profile_id || null,
+    secret_ref: (d.secret_ref || '').trim() || null,
   };
   try {
     let saved;
