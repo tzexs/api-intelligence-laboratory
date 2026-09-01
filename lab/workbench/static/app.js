@@ -4262,12 +4262,33 @@ function previewResult(result) {
           + 'the whole result.'));
 }
 
-/** `FIXED` alone cannot tell an identifier from a currency amount; the scale
- *  can. Shown only when Snowflake reported one. */
+/** The type as somebody would write it in DDL.
+ *
+ *  `FIXED` alone cannot tell an identifier from a currency amount, so it carries
+ *  its precision and scale — that pair is the whole difference between
+ *  NUMBER(38,0) and NUMBER(12,2).
+ *
+ *  Every other type is where a blanket "show precision and scale" rule goes
+ *  wrong. Snowflake reports a timestamp as precision 0, scale 9 — the 9 being
+ *  fractional-second digits — and rendering that as `TIMESTAMP_NTZ(0,9)` reads
+ *  like a malformed type rather than the ordinary nanosecond timestamp it is.
+ *  So the temporal types show their scale alone, and everything else shows
+ *  nothing: a bare `TEXT` is the honest rendering of a type that has no
+ *  parameters worth printing. */
+const SCALED_ONLY = /^(TIME|TIMESTAMP)/;
+
 function columnType(c) {
-  if (c.precision === null || c.precision === undefined) return c.type;
-  if (c.scale === null || c.scale === undefined) return `${c.type}(${c.precision})`;
-  return `${c.type}(${c.precision},${c.scale})`;
+  const { type, precision, scale } = c;
+  if (type === 'FIXED' || type === 'REAL') {
+    if (precision === null || precision === undefined) return type;
+    return scale === null || scale === undefined
+      ? `${type}(${precision})`
+      : `${type}(${precision},${scale})`;
+  }
+  if (SCALED_ONLY.test(type || '') && scale !== null && scale !== undefined) {
+    return `${type}(${scale})`;
+  }
+  return type;
 }
 
 /* ---------------------------------------------------------------------------
