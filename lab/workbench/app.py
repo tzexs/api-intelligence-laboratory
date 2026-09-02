@@ -30,6 +30,7 @@ from lab.access import (
     accounts,
     authenticate,
     google,
+    invitations,
     mail,
     microsoft,
     tokens,
@@ -305,6 +306,14 @@ class LoginPayload(BaseModel):
 
     user: str
     password: str
+
+
+class AcceptInvitationPayload(BaseModel):
+    """What somebody arriving on an invitation link has to supply."""
+
+    password: str
+    confirmation: str
+    name: str | None = None
 
 
 class SignUpPayload(BaseModel):
@@ -1255,6 +1264,55 @@ def create_app(root: Path | None = None) -> FastAPI:
     def library(request: Request) -> dict[str, Any]:
         """My library, the Store, and what is waiting to be reviewed."""
         return workbench.library(signed_in(request))
+
+    # -- invitations --------------------------------------------------------
+    #
+    # Open, and they have to be: somebody arriving on an invitation link has no
+    # account yet, so requiring one would close the only door into a tenant that
+    # was just provisioned for them. The token is the credential, and it is
+    # matched against a digest — the raw value exists in one inbox and nowhere
+    # in this system.
+
+    @app.get("/api/invitations/{token}")
+    def read_invitation(token: str) -> dict[str, Any]:
+        """What this link is for, so the page can say so before asking anything."""
+        offer = invitations.describe(workbench.root, token)
+        if offer is None:
+            # Deliberately the same answer a spent link gets. Distinguishing
+            # "never existed" from "already used" helps somebody guessing more
+            # than it helps somebody holding a real link.
+            raise HTTPException(404, "this invitation link is not one we issued")
+        return offer.to_json()
+
+    @app.post("/api/invitations/{token}/accept")
+    def accept_invitation(token: str, payload: AcceptInvitationPayload) -> dict[str, Any]:
+        """Arrive as the person the invitation was addressed to.
+
+        The address is the invitation's, never the caller's choice: the token is
+        a bearer credential for one seat, and a forwarded link must not become a
+        second way into the organisation.
+        """
+        if not accounts.available(workbench.root):
+            raise HTTPException(
+                400,
+                "accepting an invitation needs the database extra: "
+                "pip install -e '.[db]', then restart.",
+            )
+        try:
+            account = invitations.accept(
+                workbench.root, token,
+                password=payload.password, confirmation=payload.confirmation,
+                name=payload.name,
+            )
+        except invitations.InvitationRefused as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except accounts.SignUpRefused as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+        return {
+            "email": account.email,
+            "detail": f"welcome, {account.name}. You can sign in now.",
+        }
 
     # -- the platform console ----------------------------------------------
     #

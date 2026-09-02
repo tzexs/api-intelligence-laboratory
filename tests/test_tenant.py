@@ -146,3 +146,132 @@ def test_the_same_slug_twice_is_refused(workspace_root):
     second = _create(workspace_root, "acme", "--owner", "b@acme.com")
     assert second.exit_code == 1
     assert "already exists" in second.output
+
+
+# ---------------------------------------------------------------------------
+# Redeeming it — the half that made provisioning a dead end without it
+# ---------------------------------------------------------------------------
+
+
+def _token(output: str) -> str:
+    return output.strip().splitlines()[-1].strip()
+
+
+def test_an_invitation_says_what_it_is_for_before_asking_anything(workspace_root):
+    """The page has to render before anybody has an account to render it with."""
+    from lab.access import invitations
+
+    result = _create(
+        workspace_root, "acme", "--name", "Acme Corporation", "--owner", "ana@acme.com"
+    )
+    offer = invitations.describe(workspace_root, _token(result.output))
+    assert offer is not None
+    assert offer.email == "ana@acme.com"
+    assert offer.role == OWNER
+    assert offer.organisation == "Acme Corporation"
+    assert offer.live is True
+
+
+def test_an_unknown_token_describes_nothing(workspace_root):
+    from lab.access import invitations
+
+    assert invitations.describe(workspace_root, "not-a-real-token") is None
+
+
+def test_accepting_creates_the_account_and_the_membership(workspace_root):
+    """The dead end, closed.
+
+    Before this, `tenant create` printed a token that nothing could redeem: a
+    customer could be provisioned and then could not get in.
+    """
+    from lab.access import invitations
+    from lab.db.models import AppUser
+
+    result = _create(workspace_root, "acme", "--owner", "ana@acme.com")
+    account = invitations.accept(
+        workspace_root, _token(result.output),
+        password="a-long-enough-password", confirmation="a-long-enough-password",
+        name="Ana",
+    )
+    # The returned account agrees with the row. `sign_up` builds one before the
+    # role is corrected, and returning that would say `admin` while the database
+    # says `owner`.
+    assert (account.email, account.role, account.confirmed) == (
+        "ana@acme.com", OWNER, True,
+    )
+
+    engine = engine_for(workspace_root)
+    with session_scope(engine) as session:
+        user = session.execute(
+            select(AppUser).filter_by(email="ana@acme.com")
+        ).scalar_one()
+        # Arriving with the token proves control of the address it was sent to.
+        # A second confirmation email would prove what the first one proved.
+        assert user.email_confirmed_at is not None
+        # `sign_up` makes the first account on an install an admin, which is
+        # right for an install and wrong for somebody joining a tenant.
+        assert user.role == OWNER
+        # She works for a customer, not for the platform.
+        assert user.platform_role is None
+
+        membership = session.execute(select(WorkspaceMember)).scalar_one()
+        assert membership.user_id == user.id
+        assert membership.role == OWNER
+
+
+def test_an_invitation_is_spent_once(workspace_root):
+    from lab.access import invitations
+
+    result = _create(workspace_root, "acme", "--owner", "ana@acme.com")
+    token = _token(result.output)
+    invitations.accept(
+        workspace_root, token, password="a-long-password", confirmation="a-long-password"
+    )
+    with pytest.raises(invitations.InvitationRefused, match="already been used"):
+        invitations.accept(
+            workspace_root, token,
+            password="another-long-password", confirmation="another-long-password",
+        )
+
+
+def test_an_expired_invitation_is_refused(workspace_root):
+    """A link that still worked a month later is a password with no way to change it."""
+    from lab.access import invitations
+
+    result = _create(workspace_root, "acme", "--owner", "ana@acme.com", "--days", "0")
+    with pytest.raises(invitations.InvitationRefused, match="expired"):
+        invitations.accept(
+            workspace_root, _token(result.output),
+            password="a-long-password", confirmation="a-long-password",
+        )
+
+
+def test_the_address_is_the_invitations_and_not_the_callers(workspace_root):
+    """A forwarded link must not become a second way into the organisation.
+
+    The token is a bearer credential, as every invitation link is — but for one
+    seat. Nothing in the accept path takes an address from the caller.
+    """
+    import inspect as inspect_mod
+
+    from lab.access import invitations
+
+    signature = inspect_mod.signature(invitations.accept)
+    assert "email" not in signature.parameters
+
+
+def test_accepting_is_recorded(workspace_root):
+    result = _create(workspace_root, "acme", "--owner", "ana@acme.com")
+    invitations_module = __import__("lab.access.invitations", fromlist=["accept"])
+    invitations_module.accept(
+        workspace_root, _token(result.output),
+        password="a-long-password", confirmation="a-long-password",
+    )
+    engine = engine_for(workspace_root)
+    with session_scope(engine) as session:
+        actions = {
+            (event.object_type, event.action)
+            for event in session.execute(select(ChangeEvent)).scalars()
+        }
+    assert ("organisation", "created") in actions
+    assert ("invitation", "updated") in actions

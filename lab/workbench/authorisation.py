@@ -69,6 +69,10 @@ RULES: tuple[Rule, ...] = (
     _rule(ANY, "health", None),
     _rule(ANY, "auth", None),
     _rule(ANY, "account", None),
+    # Somebody arriving on an invitation link has no account yet. Requiring one
+    # would close the only door into a tenant that was just provisioned for
+    # them; the token in the path is the credential, matched against a digest.
+    _rule(ANY, "invitations", None),
 
     # -- the console: metadata about customers, never customers' data ------
     #
