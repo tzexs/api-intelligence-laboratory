@@ -156,7 +156,70 @@ def require(capabilities: frozenset[Capability], capability: Capability) -> None
         raise NotAllowed(capability)
 
 
+
+
+# ---------------------------------------------------------------------------
+# The platform, which is not a workspace
+# ---------------------------------------------------------------------------
+
+
+class PlatformCapability(StrEnum):
+    """What somebody who works for the platform may do *to the platform*.
+
+    A separate enum from :class:`Capability` on purpose. They are two axes and
+    not two spellings: one is what a person may do inside a customer's
+    workspace, the other is what they may do to the estate of workspaces. A
+    single set would let a platform role accidentally satisfy a workspace check
+    — which is exactly the leak this whole arrangement exists to prevent.
+
+    **None of these reads customer data.** The console can say that Acme exists,
+    has two workspaces, an owner and a bill. It cannot say what Acme's APIs are.
+    That is deliberate and it is enforced twice: the routes never query a
+    workspace-scoped table, and the database role the console connects as has no
+    privilege on those tables at all — see `docker/postgres-console.sql`.
+    """
+
+    #: See the estate: organisations, workspaces, owners, invitations, grants.
+    #: Metadata about customers, never the customers' own data.
+    VIEW_ESTATE = "view_estate"
+    #: Create a customer organisation and invite its owner.
+    PROVISION_TENANT = "provision_tenant"
+    #: Let somebody read one customer workspace, for a while, with a reason.
+    GRANT_ACCESS = "grant_access"
+    #: Decide who works for the platform at all.
+    MANAGE_PLATFORM_PEOPLE = "manage_platform_people"
+
+
+_P = PlatformCapability
+
+#: `support` is the person who answers the customer. They can see the estate and
+#: hold a grant; they cannot provision, and they cannot grant themselves access
+#: — granting is what somebody else does for them, which is the whole point of
+#: it being recorded.
+PLATFORM_CAPABILITIES: dict[str, frozenset[PlatformCapability]] = {
+    "support": frozenset({_P.VIEW_ESTATE}),
+    "admin": frozenset({
+        _P.VIEW_ESTATE, _P.PROVISION_TENANT, _P.GRANT_ACCESS,
+        _P.MANAGE_PLATFORM_PEOPLE,
+    }),
+}
+
+
+def platform_capabilities_for(platform_role: str | None) -> frozenset[PlatformCapability]:
+    """What a platform role may do. NULL — a customer's person — may do nothing."""
+    if not platform_role:
+        return frozenset()
+    return PLATFORM_CAPABILITIES.get(str(platform_role), frozenset())
+
+
+def works_for_the_platform(platform_role: str | None) -> bool:
+    """Eligible to hold a staff grant. Not the same as holding one."""
+    return bool(platform_capabilities_for(platform_role))
+
+
 __all__ = [
-    "ROLE_CAPABILITIES", "STAFF_CAPABILITIES", "Capability", "NotAllowed",
-    "capabilities_for", "capabilities_in", "grant_is_live", "may", "require",
+    "PLATFORM_CAPABILITIES", "ROLE_CAPABILITIES", "STAFF_CAPABILITIES",
+    "Capability", "NotAllowed", "PlatformCapability", "capabilities_for",
+    "capabilities_in", "grant_is_live", "may", "platform_capabilities_for",
+    "require", "works_for_the_platform",
 ]

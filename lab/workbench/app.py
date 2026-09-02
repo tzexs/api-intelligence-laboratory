@@ -604,7 +604,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         here bypasses row-level security — a grant decides which workspace a
         session may be scoped to, and the policy still runs on every row.
         """
-        if not getattr(user, "is_staff", False):
+        if getattr(user, "platform_role", None) is None:
             return None
         engine = app.state.telemetry_engine
         workspace_id = _telemetry_workspace(app, workbench.root)
@@ -635,12 +635,34 @@ def create_app(root: Path | None = None) -> FastAPI:
         sends people in circles" is exactly the question `input_event.error`
         exists for, and a 403 nobody logged cannot answer it.
         """
-        from lab.access.permissions import Capability  # noqa: PLC0415
+        from lab.access.permissions import (  # noqa: PLC0415
+            Capability,
+            PlatformCapability,
+            platform_capabilities_for,
+        )
         from lab.workbench.authorisation import capability_for  # noqa: PLC0415
 
         needed = capability_for(request.method, request.url.path)
         if needed is None:
             return await call_next(request)
+
+        if isinstance(needed, PlatformCapability):
+            # Deliberately not `_caller_capabilities`. The "one local operator"
+            # door is about this workspace, not about the estate of them: an
+            # installation with no accounts is somebody on their own laptop, and
+            # there is no estate for them to administer. A platform route is
+            # answered by a platform role or by nobody.
+            user = signed_in(request)
+            if user is None:
+                return JSONResponse({"detail": "sign in first"}, status_code=401)
+            if needed in platform_capabilities_for(
+                getattr(user, "platform_role", None)
+            ):
+                return await call_next(request)
+            return JSONResponse(
+                {"detail": "this is the platform console, and you work for a customer."},
+                status_code=403,
+            )
 
         held = _caller_capabilities(request)
         if needed in held:
@@ -1233,6 +1255,91 @@ def create_app(root: Path | None = None) -> FastAPI:
     def library(request: Request) -> dict[str, Any]:
         """My library, the Store, and what is waiting to be reviewed."""
         return workbench.library(signed_in(request))
+
+    # -- the platform console ----------------------------------------------
+    #
+    # Metadata about customers, never customers' data. Enforced twice and the
+    # second one is the one that holds: these handlers query platform tables
+    # only, and the database role a console deployment connects as has no
+    # privilege on any workspace-scoped table at all — see
+    # `lab.db.engine.apply_console_grants` and `tests/test_console.py`.
+    #
+    # Read-only. Provisioning a tenant and granting somebody access are writes
+    # with consequences, and they stay on the CLI where a shell is the gate.
+    # When there is a reason to put them on a screen there will also be a
+    # confirmation flow worth designing.
+
+    def _platform_engine():
+        engine = app.state.telemetry_engine
+        if engine is None:
+            raise HTTPException(503, "the console needs a database; none is configured")
+        return engine
+
+    @app.get("/api/platform/organisations")
+    def platform_organisations() -> dict[str, Any]:
+        """Which customers exist, and how much of the estate each one is."""
+        from sqlalchemy import func, select
+
+        from lab.db.engine import session_scope
+        from lab.db.models import Organisation, Workspace, WorkspaceMember
+
+        with session_scope(_platform_engine()) as session:
+            rows = session.execute(
+                select(
+                    Organisation.slug, Organisation.name, Organisation.created_at,
+                    func.count(func.distinct(Workspace.id)),
+                    func.count(func.distinct(WorkspaceMember.id)),
+                )
+                .join(Workspace, Workspace.organisation_id == Organisation.id, isouter=True)
+                .join(
+                    WorkspaceMember,
+                    WorkspaceMember.workspace_id == Workspace.id,
+                    isouter=True,
+                )
+                .group_by(Organisation.slug, Organisation.name, Organisation.created_at)
+                .order_by(Organisation.slug)
+            ).all()
+
+        return {"organisations": [
+            {
+                "slug": slug, "name": name,
+                "created_at": created.isoformat() if created else None,
+                "workspaces": int(workspaces), "members": int(members),
+            }
+            for slug, name, created, workspaces, members in rows
+        ]}
+
+    @app.get("/api/platform/access")
+    def platform_access() -> dict[str, Any]:
+        """Who has been let into which customer, until when, and why.
+
+        The reason the grant carries a reason: this list is the thing somebody
+        reviews, and a grant nobody had to justify is a grant nobody will.
+        """
+        from sqlalchemy import select
+
+        from lab.access.permissions import grant_is_live
+        from lab.db.engine import session_scope
+        from lab.db.models import AppUser, StaffGrant, Workspace
+
+        with session_scope(_platform_engine()) as session:
+            rows = session.execute(
+                select(StaffGrant, AppUser.email, Workspace.slug)
+                .join(AppUser, AppUser.id == StaffGrant.user_id, isouter=True)
+                .join(Workspace, Workspace.id == StaffGrant.workspace_id, isouter=True)
+                .order_by(StaffGrant.expires_at.desc())
+            ).all()
+            grants = [
+                {
+                    "email": email, "workspace": workspace, "level": grant.level,
+                    "reason": grant.reason,
+                    "expires_at": grant.expires_at.isoformat(),
+                    "live": grant_is_live(grant),
+                }
+                for grant, email, workspace in rows
+            ]
+
+        return {"grants": grants, "live": sum(1 for g in grants if g["live"])}
 
     @app.post("/api/library/{api_id}/submit")
     def submit_api(api_id: str, request: Request, payload: ReviewPayload | None = None):

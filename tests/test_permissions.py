@@ -15,6 +15,7 @@ import pytest
 
 from lab.access import model as access_model
 from lab.access.permissions import (
+    PLATFORM_CAPABILITIES,
     ROLE_CAPABILITIES,
     STAFF_CAPABILITIES,
     Capability,
@@ -23,8 +24,11 @@ from lab.access.permissions import (
     capabilities_in,
     grant_is_live,
     may,
+    platform_capabilities_for,
     require,
+    works_for_the_platform,
 )
+from lab.access.permissions import PlatformCapability as P
 from lab.workbench.authorisation import RULES, WRITE_METHODS, capability_for
 
 pytest.importorskip("sqlalchemy")
@@ -227,3 +231,57 @@ def test_nothing_falls_through_to_allowed():
     for path in ("/api/something/nobody/wrote", "/api/x", "/api/"):
         for method in ("GET", "POST", "PUT", "DELETE"):
             assert capability_for(method, path) is not None, f"{method} {path}"
+
+
+# ---------------------------------------------------------------------------
+# The platform, which is not a workspace
+# ---------------------------------------------------------------------------
+
+
+def test_working_for_a_customer_is_the_common_case():
+    """NULL is almost every row, and it may do nothing to the platform."""
+    assert platform_capabilities_for(None) == frozenset()
+    assert works_for_the_platform(None) is False
+
+
+def test_support_can_look_at_the_estate_and_change_nothing():
+    """The person who answers the customer.
+
+    Notably cannot grant themselves access: granting is what somebody else does
+    for them, which is the whole reason it is worth recording.
+    """
+    held = platform_capabilities_for("support")
+    assert held == frozenset({P.VIEW_ESTATE})
+    assert P.GRANT_ACCESS not in held
+    assert P.PROVISION_TENANT not in held
+
+
+def test_platform_admin_provisions_and_grants():
+    held = platform_capabilities_for("admin")
+    assert {P.PROVISION_TENANT, P.GRANT_ACCESS, P.MANAGE_PLATFORM_PEOPLE} <= held
+
+
+def test_no_platform_role_can_read_customer_data():
+    """The property the whole arrangement exists for.
+
+    Platform capabilities and workspace capabilities are separate enums, so a
+    platform role cannot satisfy a workspace check even by accident. Reading a
+    customer's configuration goes through a staff grant — for `admin` too.
+    """
+    for role in PLATFORM_CAPABILITIES:
+        held = platform_capabilities_for(role)
+        assert not (set(held) & set(Capability)), (
+            f"{role} holds something from the workspace vocabulary"
+        )
+
+
+def test_the_two_vocabularies_do_not_overlap():
+    """If a value appeared in both, one check could satisfy the other."""
+    assert not ({c.value for c in Capability} & {p.value for p in P})
+
+
+def test_the_platform_namespace_is_gated_by_a_platform_capability():
+    """And never falls through to a workspace rule, whatever the method."""
+    for method in ("GET", "POST", "PUT", "DELETE"):
+        needed = capability_for(method, "/api/platform/organisations")
+        assert isinstance(needed, P), f"{method} fell through to {needed!r}"

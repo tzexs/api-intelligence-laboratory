@@ -100,6 +100,17 @@ OWNER = "owner"          #: Organisation level. The only one that may publish.
 
 WORKSPACE_ROLES: tuple[str, ...] = (VIEWER, MEMBER, OPERATOR, ADMIN, OWNER)
 
+#: What somebody who works for the platform may be. NULL is the third value and
+#: the common one: it means this person works for a customer.
+#:
+#: `support` gives away nothing on its own — it makes somebody *eligible* for a
+#: :class:`StaffGrant` and lets them read platform metadata. `admin` adds
+#: provisioning and granting. Neither reads customer data.
+SUPPORT = "support"
+PLATFORM_ADMIN = "admin"
+
+PLATFORM_ROLES: tuple[str, ...] = (SUPPORT, PLATFORM_ADMIN)
+
 
 def _role_check(column: str, name: str) -> CheckConstraint:
     """The closed vocabulary, enforced where it cannot be argued with.
@@ -190,11 +201,22 @@ class AppUser(Row):
     #: only one it can use: an account created by Google has no password to
     #: verify, and saying so beats a hash of empty string.
     auth_provider: Mapped[str] = mapped_column(String(16), default="local")
-    #: Works for the platform, as opposed to for a customer. On its own this
-    #: grants **nothing** — it only makes somebody eligible to hold a
-    #: :class:`StaffGrant`. A flag that granted access by itself would be the
-    #: "global staff role that sees everything" this design deliberately refused.
-    is_staff: Mapped[bool] = mapped_column(Boolean, default=False)
+    #: Which platform role this person holds, or NULL — and NULL is almost every
+    #: row, because it means "works for a customer".
+    #:
+    #: **A second axis, not a second spelling of `role`.** `role` above is what
+    #: somebody may do *inside a workspace*; this is what they may do to the
+    #: platform itself. They were confusing because they shared a vocabulary and
+    #: a column name, not because one was redundant.
+    #:
+    #: It grants **no access to customer data**. `support` is eligible to hold a
+    #: :class:`StaffGrant` and can read platform metadata; `admin` can also
+    #: provision tenants and grant that access. Reading a customer's
+    #: configuration still goes through a grant that expires and says why —
+    #: including for `admin`. A platform role that could read any tenant would
+    #: make the grant decoration, which is the same argument that keeps the
+    #: person who provisions a tenant out of it.
+    platform_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
     #: NULL until the person clicked the link in their email. Sign-in refuses
     #: while it is NULL — an unverified address is a claim, not an identity.
     email_confirmed_at: Mapped[datetime | None] = mapped_column(
@@ -207,6 +229,10 @@ class AppUser(Row):
     sessions: Mapped[list[Session]] = relationship(back_populates="user")
 
     __table_args__ = (
+        CheckConstraint(
+            "platform_role is null or platform_role in ('support', 'admin')",
+            name="ck_app_user_platform_role",
+        ),
         UniqueConstraint("organisation_id", "user_key", name="uq_user_key"),
         # Nullable, so several accounts may have no address; unique when set,
         # because Google sign-in matches on it and two matches would be a
@@ -938,6 +964,9 @@ class StaffGrant(Row):
     Deliberately **not** in :data:`WORKSPACE_SCOPED`. It is read in order to
     decide what a session may scope to, so a policy on it would have to be
     satisfied before the thing it decides had been decided.
+
+    Held only by somebody with a ``platform_role``. That role on its own grants
+    nothing here — it makes a person *eligible*, and this row is the access.
     """
 
     __tablename__ = "staff_grant"
@@ -1174,3 +1203,29 @@ WORKSPACE_SCOPED: tuple[str, ...] = (
 )
 # `dataset` is deliberately absent: it reaches its workspace through the
 # connection it belongs to, which is why `connection_id` is not nullable there.
+
+#: The only tables the platform console may read, and the whole list fits here
+#: because it is short on purpose.
+#:
+#: The console answers "which customers exist, who owns them, who has been given
+#: access to what". It does not answer "what are Acme's APIs", and the way it is
+#: stopped from answering that is **not** a rule in the console's code: the
+#: database role it connects as has no privilege on any other table. A bug in
+#: the console cannot leak a customer's configuration, because reading it is not
+#: something that role can do.
+#:
+#: Same move as ``FORCE ROW LEVEL SECURITY``: make the guarantee an absence of
+#: privilege rather than the presence of a check.
+#:
+#: Auth material is absent deliberately. ``session``, ``account_identity``,
+#: ``email_verification`` and ``app_setting`` are platform tables and the console
+#: still has no business in them — a console that could read a session table
+#: could impersonate anybody in it.
+CONSOLE_READABLE: tuple[str, ...] = (
+    "organisation",
+    "workspace",
+    "app_user",
+    "workspace_member",
+    "invitation",
+    "staff_grant",
+)

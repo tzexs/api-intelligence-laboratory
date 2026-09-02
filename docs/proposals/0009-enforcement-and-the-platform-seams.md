@@ -193,3 +193,83 @@ is the setting working as intended.
    trustworthy only for changes made through the interface — somebody editing a
    YAML by hand is still recorded as nobody. That is the thing that makes the
    audit trail worth having, and it is the next large piece.
+
+
+---
+
+## 8. The platform, which is not a workspace
+
+Added after the question *"how would I create a tenant for a customer, and what
+is my own role?"* — and the second half of that question was the more important
+one.
+
+### Two axes, not two spellings
+
+`app_user.role` and `workspace_member.role` shared a vocabulary and a name while
+meaning different things, which is probably why "what is my role" had no clean
+answer. The untangling is **not** deleting one: accounts declared as files have
+no `workspace_member` row at all, so removing `app_user.role` would break that
+path entirely. It is naming the second axis.
+
+| axis | column | says |
+|---|---|---|
+| tenant | `workspace_member.role`, defaulting to `app_user.role` | what somebody may do **inside a workspace** |
+| platform | `app_user.platform_role` — NULL, `support`, `admin` | what somebody may do **to the estate of workspaces** |
+
+NULL is almost every row, and it means "works for a customer". `is_staff` is
+gone: it meant "eligible for a staff grant", which is what a non-NULL
+`platform_role` means, and two columns for one idea is how they drift apart.
+
+`support` is the person who answers the customer: they see the estate and can
+hold a grant. They **cannot grant themselves access** — granting is what somebody
+else does for them, which is the whole reason it is worth recording. `admin`
+provisions tenants, grants access, and decides who works for the platform.
+
+### No platform role reads customer data
+
+Including `admin`. Reading a customer's configuration goes through a
+`staff_grant` that expires and says why, for everybody. A platform role that
+could read any tenant would make the grant decoration — the same argument that
+keeps the person who provisions a tenant out of it.
+
+It is enforced twice, and the second one is the one that holds.
+
+1. **Separate enums.** `PlatformCapability` and `Capability` share no values, so
+   a platform role cannot satisfy a workspace check even by accident.
+2. **No privilege.** A console deployment connects as a database role with
+   `SELECT` on six tables — organisation, workspace, app_user, workspace_member,
+   invitation, staff_grant — and **nothing at all** on any workspace-scoped
+   table. A bug in the console cannot leak Acme's configuration, because reading
+   it is not something that role can do.
+
+The second is the same move as `FORCE ROW LEVEL SECURITY`: make the guarantee an
+absence of privilege rather than the presence of a check.
+`tests/test_console.py` asserts both halves against a real PostgreSQL, and the
+refusal test is parametrised over `WORKSPACE_SCOPED` so a customer table added
+next year is covered the day it exists rather than the day somebody remembers.
+
+Auth material is excluded too. `session`, `account_identity` and
+`email_verification` are platform tables and still none of the console's
+business — a console that could read `session` could impersonate anybody in it.
+
+### Where the console lives is still open, and does not need deciding
+
+The question was framed as same-app-versus-separate-service, and that turned out
+to be a false fork: a separate console has to list tenants somehow, and every
+way it could — calling a platform API, reading the same database with a
+restricted role, consuming pushed events — needs the platform role and the
+platform surface first. So both are built and where the screen lives is a
+decision about a client of an API, which is cheap to change and expensive to
+guess at now.
+
+`/api/platform/organisations` and `/api/platform/access` are read-only.
+Provisioning a tenant and granting access are writes with consequences and stay
+on the CLI, where a shell is the gate.
+
+### One thing still crossing the line
+
+`change_event` is workspace-scoped, and platform acts write to it — provisioning
+Acme records an event inside Acme's workspace. So the audit of a platform action
+lives in the tenant it was performed on, and the console cannot read it. Either
+platform acts need their own log, or `change_event` needs to be readable
+platform-side without the rest. Small, and undecided.

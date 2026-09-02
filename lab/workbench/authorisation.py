@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from lab.access.permissions import Capability
+from lab.access.permissions import Capability, PlatformCapability
 
 _C = Capability
 
@@ -40,14 +40,25 @@ ANY: frozenset[str] = frozenset()
 
 @dataclass(frozen=True)
 class Rule:
-    """``capability is None`` means the route needs none — it is how you sign in."""
+    """``capability is None`` means the route needs none — it is how you sign in.
+
+    The capability may be a :class:`PlatformCapability` instead, and the two are
+    deliberately not interchangeable: one is what somebody may do inside a
+    customer's workspace, the other is what they may do to the estate of
+    workspaces. Keeping them in separate enums is what stops a workspace role
+    from accidentally satisfying a platform check.
+    """
 
     methods: frozenset[str]
     pattern: tuple[str, ...]
-    capability: Capability | None
+    capability: Capability | PlatformCapability | None
 
 
-def _rule(methods: frozenset[str], path: str, capability: Capability | None) -> Rule:
+def _rule(
+    methods: frozenset[str],
+    path: str,
+    capability: Capability | PlatformCapability | None,
+) -> Rule:
     return Rule(methods, tuple(s for s in path.strip("/").split("/") if s), capability)
 
 
@@ -58,6 +69,13 @@ RULES: tuple[Rule, ...] = (
     _rule(ANY, "health", None),
     _rule(ANY, "auth", None),
     _rule(ANY, "account", None),
+
+    # -- the console: metadata about customers, never customers' data ------
+    #
+    # Above everything else, because `/api/platform/...` must never fall through
+    # to a workspace rule. A platform route is answered by a platform role or by
+    # nobody.
+    _rule(ANY, "platform", PlatformCapability.VIEW_ESTATE),
 
     # -- the acts that reach somebody else's system ------------------------
     _rule(W, "apis/*/endpoints/*/execute", _C.EXECUTE),
@@ -94,7 +112,9 @@ def _matches(rule: Rule, method: str, segments: tuple[str, ...]) -> bool:
     return all(p in ("*", s) for p, s in zip(rule.pattern, segments, strict=False))
 
 
-def capability_for(method: str, path: str) -> Capability | None:
+def capability_for(
+    method: str, path: str
+) -> Capability | PlatformCapability | None:
     """What this request needs, or ``None`` for a route that needs nothing.
 
     ``path`` is the full request path; anything outside ``/api/`` is the static

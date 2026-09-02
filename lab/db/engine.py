@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from lab.db.models import WORKSPACE_SCOPED, Base
+from lab.db.models import CONSOLE_READABLE, WORKSPACE_SCOPED, Base
 
 #: SQLite file name, when no URL is configured. Beside the workspace it mirrors,
 #: because that is the thing it is a mirror *of*.
@@ -237,6 +237,27 @@ def apply_row_level_security(engine: Any) -> None:
                 f"(workspace_id = NULLIF(current_setting('app.workspace_id', true), '')"
                 f"::bigint)"
             ))
+
+
+def apply_console_grants(engine: Any, role: str = "console") -> None:
+    """Give the console role SELECT on the estate, and nothing anywhere else.
+
+    Revokes first, so running this after a table is added does not silently
+    leave a grant somebody got from ``ALL TABLES`` earlier. The revoke is the
+    important half: a console that gains read on a customer table by accident
+    is exactly the failure this is built to make impossible, and a grant that
+    only ever adds cannot prevent it.
+
+    PostgreSQL only. On SQLite there are no roles, and the CLI says so out loud
+    rather than letting anybody believe a laptop file is enforcing this.
+    """
+    from sqlalchemy import text  # noqa: PLC0415
+
+    with engine.begin() as connection:
+        connection.execute(text(f"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {role}"))
+        connection.execute(text(f"GRANT USAGE ON SCHEMA public TO {role}"))
+        for table in CONSOLE_READABLE:
+            connection.execute(text(f"GRANT SELECT ON {table} TO {role}"))
 
 
 @contextmanager

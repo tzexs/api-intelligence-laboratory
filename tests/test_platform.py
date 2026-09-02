@@ -107,7 +107,14 @@ def storage(request, tmp_path):
     if request.param == "s3":
         if not S3_ENDPOINT:
             pytest.skip("no LAB_TEST_S3_ENDPOINT; see compose.yaml")
-        return S3Storage(S3_BUCKET, prefix="tests", endpoint_url=S3_ENDPOINT)
+        store = S3Storage(S3_BUCKET, prefix="tests", endpoint_url=S3_ENDPOINT)
+        # The compose MinIO keeps its data on a tmpfs, so the bucket is gone
+        # after every `docker compose down`. Creating it here rather than in a
+        # setup step nobody remembers is what makes these tests runnable from a
+        # clean machine.
+        with __import__("contextlib").suppress(Exception):
+            store._client.create_bucket(Bucket=S3_BUCKET)  # noqa: SLF001
+        return store
     return LocalStorage(tmp_path / "uploads")
 
 

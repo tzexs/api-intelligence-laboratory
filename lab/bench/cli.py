@@ -1137,7 +1137,7 @@ def db_staff_grant(
     from sqlalchemy import select
 
     from lab.db.engine import session_scope
-    from lab.db.models import AppUser, StaffGrant, Workspace
+    from lab.db.models import SUPPORT, AppUser, StaffGrant, Workspace
 
     base = _root(root)
     engine = _database(base, url)
@@ -1157,10 +1157,12 @@ def db_staff_grant(
             typer.secho(f"no workspace {workspace!r}", fg=typer.colors.RED)
             raise typer.Exit(1)
 
-        # Being staff is what makes somebody *eligible* for a grant. On its own
-        # it grants nothing, which is why it is set here rather than being the
-        # thing that opens the door.
-        user.is_staff = True
+        # A platform role is what makes somebody *eligible* for a grant. On its
+        # own it grants nothing, which is why it is set here rather than being
+        # the thing that opens the door. `support` and not `admin`: granting
+        # somebody access is not the same as making them able to grant it.
+        if user.platform_role is None:
+            user.platform_role = SUPPORT
         expires = datetime.now(UTC) + timedelta(days=days)
         session.add(StaffGrant(
             user_id=user.id, workspace_id=target.id, level="read",
