@@ -873,6 +873,159 @@ def db_account(
     typer.echo("  password  stored as a PBKDF2 digest, never as itself")
 
 
+tenant = typer.Typer(help="Customer organisations. A platform act, not a workspace one.")
+db.add_typer(tenant, name="tenant")
+
+
+@tenant.command("create")
+def tenant_create(
+    slug: str = typer.Argument(..., help="Short name for the organisation."),
+    name: str = typer.Option(None, "--name", help="How it is written out."),
+    owner: str = typer.Option(..., "--owner", help="The customer's owner, by email."),
+    by: str = typer.Option(None, "--by", help="Who provisioned it. Recorded."),
+    days: int = typer.Option(14, "--days", help="How long the invitation is good for."),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Create a customer organisation, its first workspace, and invite its owner.
+
+    **You are not added to it, and that is the whole design.** `owner` means
+    owner *of a workspace*; if provisioning made the platform operator the
+    owner of every customer tenant, then reaching a customer's data would be a
+    matter of already being their owner, and `bench db staff-grant` — the
+    time-bounded, reasoned, revocable path — would be decoration. There are two
+    different owners here and only one of them is the customer's.
+
+    A shell on the machine is the gate. The dangerous platform acts are CLI and
+    not HTTP on purpose: it is a stronger gate than any role, and it is how the
+    first owner is bootstrapped too. When there is a reason for a provisioning
+    screen there will also be a reason for a platform role to put behind it.
+
+    The customer's owner is *invited* rather than created. An account somebody
+    never asked for has no identity behind it and no password anybody chose;
+    the invitation is what lets them arrive as themselves.
+    """
+    import hashlib
+    import secrets as secrets_mod
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import select
+
+    from lab.db.audit import CREATED, record_change
+    from lab.db.engine import session_scope
+    from lab.db.models import OWNER, Invitation, Organisation, Workspace
+
+    base = _root(root)
+    engine = _database(base, url)
+    address = owner.strip().lower()
+    actor = (by or "").strip().lower() or _shell_user()
+
+    with session_scope(engine) as session:
+        if session.execute(
+            select(Organisation).filter_by(slug=slug)
+        ).scalar_one_or_none() is not None:
+            typer.secho(f"organisation {slug!r} already exists", fg=typer.colors.RED)
+            raise typer.Exit(1)
+
+        org = Organisation(name=name or slug.replace("-", " ").title(), slug=slug)
+        session.add(org)
+        session.flush()
+        # One workspace to start. A customer who later wants prod and sandbox
+        # separated gets a second one; the isolation boundary is already the
+        # workspace, so that costs nothing structural.
+        workspace = Workspace(
+            organisation_id=org.id, name=org.name, slug=f"{slug}-default"
+        )
+        session.add(workspace)
+        session.flush()
+
+        token = secrets_mod.token_urlsafe(32)
+        session.add(Invitation(
+            organisation_id=org.id,
+            workspace_id=workspace.id,
+            email=address,
+            role=OWNER,
+            token_hash=hashlib.sha256(token.encode("utf-8")).digest(),
+            expires_at=datetime.now(UTC) + timedelta(days=days),
+        ))
+
+        record_change(
+            session, workspace_id=workspace.id, object_type="organisation",
+            object_id=org.id, object_key=slug, action=CREATED, actor_key=actor,
+            # Not the address. `classify` hashes an email as free text, which is
+            # the right policy and the wrong field: a column called
+            # `owner_invited` holding an unreadable digest looks like it answers
+            # "who" and does not. The `invitation` row is where the address
+            # lives, in the clear, and it outlives acceptance — so the change log
+            # records what changed structurally and points at it.
+            after={"slug": slug, "name": org.name, "invited_role": OWNER},
+        )
+
+    typer.secho(f"tenant {slug} created", bold=True)
+    typer.echo(f"  workspace   {workspace.slug}")
+    typer.echo(f"  owner       {address}, invited for {days} day(s)")
+    typer.echo(f"  provisioned by {actor}, recorded in change_event")
+    typer.secho(
+        "  you are NOT a member of it. Use `bench db staff-grant` to look "
+        "inside, which expires and says why.",
+        fg=typer.colors.YELLOW,
+    )
+    typer.echo("")
+    typer.secho("  invitation token (send it, do not store it):", bold=True)
+    typer.echo(f"  {token}")
+
+
+@tenant.command("list")
+def tenant_list(
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Every organisation, its workspaces, and who is in them."""
+    from sqlalchemy import func, select
+
+    from lab.db.engine import session_scope
+    from lab.db.models import Organisation, Workspace, WorkspaceMember
+
+    base = _root(root)
+    engine = _database(base, url)
+    with session_scope(engine) as session:
+        rows = session.execute(
+            select(
+                Organisation.slug, Workspace.slug, func.count(WorkspaceMember.id)
+            )
+            .join(Workspace, Workspace.organisation_id == Organisation.id, isouter=True)
+            .join(
+                WorkspaceMember,
+                WorkspaceMember.workspace_id == Workspace.id,
+                isouter=True,
+            )
+            .group_by(Organisation.slug, Workspace.slug)
+            .order_by(Organisation.slug, Workspace.slug)
+        ).all()
+
+    if not rows:
+        typer.echo("no organisations yet")
+        return
+    typer.secho(f"{'organisation':<24}{'workspace':<32}members", bold=True)
+    for org_slug, workspace_slug, members in rows:
+        typer.echo(f"{org_slug:<24}{workspace_slug or '(none)':<32}{members}")
+
+
+def _shell_user() -> str:
+    """Who is at the terminal, as far as the terminal can say.
+
+    Not an identity claim — a CLI has no session to check. It is recorded so the
+    change log says something rather than nothing, and `--by` is there for when
+    somebody wants it to say the right thing.
+    """
+    import getpass
+
+    try:
+        return getpass.getuser()
+    except Exception:  # pragma: no cover - depends on the environment
+        return "unknown"
+
+
 @db.command("owner")
 def db_owner(
     email: str = typer.Argument(..., help="The address that signs in, via Google."),
