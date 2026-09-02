@@ -285,3 +285,54 @@ def test_the_platform_namespace_is_gated_by_a_platform_capability():
     for method in ("GET", "POST", "PUT", "DELETE"):
         needed = capability_for(method, "/api/platform/organisations")
         assert isinstance(needed, P), f"{method} fell through to {needed!r}"
+
+
+# ---------------------------------------------------------------------------
+# The console route, refused before the database ever has to refuse
+# ---------------------------------------------------------------------------
+
+
+def test_the_console_routes_refuse_somebody_who_works_for_a_customer(tmp_path):
+    """Refused by the route, before the database role ever has to refuse.
+
+    Two layers, and this is the outer one. It exists so the answer is a sentence
+    rather than a driver error — the layer that *holds* is the grant, which is
+    the subject of every other test in this file.
+    """
+    from fastapi.testclient import TestClient
+
+    from lab.access import accounts
+    from lab.workbench.app import create_app
+
+    if not accounts.available(tmp_path):
+        pytest.skip("needs the db extra")
+
+    client = TestClient(create_app(tmp_path))
+    accounts.create_account(
+        tmp_path, "customer@acme.invalid", "a-long-enough-password", name="Ana"
+    )
+    client.post("/api/auth/login", json={
+        "user": "customer@acme.invalid", "password": "a-long-enough-password",
+    })
+
+    for path in ("/api/platform/organisations", "/api/platform/access"):
+        refused = client.get(path)
+        assert refused.status_code == 403, path
+        assert "work for a customer" in refused.json()["detail"]
+
+
+def test_the_console_is_not_open_to_the_local_operator(tmp_path):
+    """The "no accounts, one local operator" door is about a workspace.
+
+    An installation with nobody in it is somebody on their own laptop, and there
+    is no estate for them to administer. A platform route is answered by a
+    platform role or by nobody — never by the fallback that makes `bench serve`
+    usable without ceremony.
+    """
+    from fastapi.testclient import TestClient
+
+    from lab.workbench.app import create_app
+
+    client = TestClient(create_app(tmp_path))
+    assert client.get("/api/apis").status_code == 200, "the local door should be open"
+    assert client.get("/api/platform/organisations").status_code == 401

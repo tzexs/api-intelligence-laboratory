@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
+from lab.access.permissions import platform_capabilities_for
 from lab.access import (
     SESSION_COOKIE,
     SessionStore,
@@ -871,6 +872,19 @@ def create_app(root: Path | None = None) -> FastAPI:
             # With no accounts there is one local operator with every privilege.
             # Said explicitly so the interface does not have to infer it.
             "is_admin": user.is_admin if user else True,
+            # What this person may actually do, resolved once by the same
+            # function the middleware uses. The interface asks rather than
+            # deriving it from a role name: a button that is drawn and then
+            # refused is a worse answer than a button that says why it is off,
+            # and two implementations of "may they" would drift on the first
+            # role anybody adds.
+            "capabilities": sorted(_caller_capabilities(request)),
+            "platform_role": getattr(user, "platform_role", None) if user else None,
+            "platform_capabilities": sorted(
+                platform_capabilities_for(
+                    getattr(user, "platform_role", None) if user else None
+                )
+            ),
             # Which doors this build can offer. All of them are configuration of
             # the machine, not of the workspace, so the interface asks rather
             # than showing a button that cannot work.

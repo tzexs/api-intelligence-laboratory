@@ -648,7 +648,7 @@ const MEMBER_STATE = {
 const WORKSPACE_VIEWS = new Set(
   ['home', 'projects', 'library', 'workspace-profiles', 'workspace-destinations',
     'workspace-connections', 'workspace-datasets',
-    'workspace-secrets', 'workspace-access', 'account'],
+    'workspace-secrets', 'workspace-access', 'account', 'console'],
 );
 
 /* ── the profile menu ──────────────────────────────────────────
@@ -664,6 +664,53 @@ const initials = (name) => (name || '?')
 
 /** The role this session is working as. One place, so nothing can disagree. */
 const workingRole = () => (S.me.is_admin ? 'admin' : 'user');
+
+/* ── what this person may do ───────────────────────────────────
+ *
+ * Asked of the server, never derived from a role name here. `/api/auth/me`
+ * resolves it with the same function the middleware refuses with, so the
+ * interface and the guard cannot disagree — and they would, on the first role
+ * anybody adds, if this file worked it out for itself.
+ *
+ * Two different treatments, on purpose:
+ *
+ *   hide      what is not yours at all. Somebody who works for a customer has
+ *             no business seeing a console entry; drawing it and refusing it
+ *             tells them a thing exists that they will never reach.
+ *   disable   what is yours but not yet. A button that vanishes teaches
+ *             nothing. One that is dim and says "sending a request needs the
+ *             operator role" teaches exactly what to ask for, from whom.
+ */
+
+const can = (capability) => (S.me.capabilities || []).includes(capability);
+const canPlatform = (capability) =>
+  (S.me.platform_capabilities || []).includes(capability);
+
+/** Why a capability is missing, in the words somebody would use to ask for it. */
+const NEEDS = {
+  edit: 'changing this needs the member role or above.',
+  plan: 'previewing a request needs the member role or above.',
+  execute: 'sending a request needs the operator role. It spends the request '
+    + 'budget and reaches a third party.',
+  manage_secrets: 'naming a credential needs the admin role.',
+  manage_connections: 'connecting a system needs the admin role.',
+  manage_members: 'managing people needs the admin role.',
+  publish: 'publishing to the Store needs the admin role.',
+  manage_organisation: 'this needs the owner role.',
+};
+
+/** Props for a control the person may not use: dim, and honest about why.
+ *
+ *  Spread onto an element — `el('button', { ...gate('execute'), onclick }, 'Run')`
+ *  — so the reason travels with the control instead of living in a comment. */
+function gate(capability) {
+  if (can(capability)) return {};
+  return {
+    disabled: true,
+    'aria-disabled': 'true',
+    title: NEEDS[capability] || `this needs the ${capability} capability.`,
+  };
+}
 
 /** Switch role, and be honest about which kind of switch it was.
  *
@@ -801,6 +848,16 @@ function navHead() {
         'How you authenticate against an API.'),
       item('workspace-secrets', 'Secrets', () => showSecrets(),
         'Where credential values live, and whether this machine can reach them.'),
+
+      // Hidden rather than dimmed, and it is the one place in this column that
+      // is. The console is not a thing a customer's person may not do yet — it
+      // is not theirs, and an entry they will never reach is only a question
+      // they cannot get answered.
+      ...(canPlatform('view_estate') ? [
+        el('div', { class: 'nav-group' }, 'Platform'),
+        item('console', 'Console', () => showConsole(),
+          'Which customers exist, and who has been let into them.'),
+      ] : []),
       // Accounts are deliberately not an area. This column is the workspace —
       // the things the work is made of — and who may sign in is not one of
       // them. It lives behind the profile menu, with everything else about
@@ -2121,6 +2178,106 @@ function libraryCell(a) {
  *  credentials this workspace needs can this machine reach — which is a
  *  property of the machine and changes without the corpus changing at all.
  */
+/* ── the platform console ──────────────────────────────────────
+ *
+ * Metadata about customers, and never a customer's data. That is not a
+ * restraint this screen exercises — it is a boundary it could not cross if it
+ * tried: the two endpoints behind it read platform tables only, and a console
+ * deployment connects to PostgreSQL as a role with no privilege at all on
+ * anything workspace-scoped.
+ *
+ * So the honest thing for this page to do is say so. Somebody looking at a list
+ * of customers should know, without asking, that clicking a customer will not
+ * open their APIs — because the way in is a grant that expires and says why,
+ * and it is the same way in for everybody including whoever built this.
+ */
+
+async function showConsole() {
+  leaveForArea('console', '#/console');
+
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Reading the estate…')));
+
+  let estate; let access;
+  try {
+    [estate, access] = await Promise.all([
+      api('/api/platform/organisations'),
+      api('/api/platform/access'),
+    ]);
+  } catch (e) {
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'banner blocked' },
+        el('b', {}, 'Could not read the estate'), e.message)));
+    return;
+  }
+
+  const organisations = estate.organisations || [];
+  const grants = access.grants || [];
+
+  const customerRow = (o) => el('tr', {},
+    el('td', {}, el('b', {}, o.name || o.slug),
+      el('div', { class: 'muted small' }, o.slug)),
+    el('td', { class: 'num' }, String(o.workspaces)),
+    el('td', { class: 'num' }, String(o.members)),
+    el('td', { class: 'muted small' }, (o.created_at || '').slice(0, 10)));
+
+  const grantRow = (g) => el('tr', { class: g.live ? '' : 'dim' },
+    el('td', {}, g.email || '—'),
+    el('td', {}, el('code', {}, g.workspace || '—')),
+    el('td', {}, el('span', { class: `status ${g.live ? 'ok' : 'none'}` },
+      g.live ? 'live' : 'ended')),
+    el('td', { class: 'muted small' }, (g.expires_at || '').slice(0, 10)),
+    el('td', {}, g.reason || ''));
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'page-head' },
+      el('div', { class: 'page-head-text' },
+        el('h1', {}, 'Console'),
+        el('p', { class: 'page-sub' },
+          'Which customers exist, and who has been let into them. This screen '
+          + 'reads metadata about customers and never a customer\'s data — not '
+          + 'by restraint, but because the database role behind it has no '
+          + 'privilege on anything inside a workspace.'))),
+
+    el('div', { class: 'inventory' },
+      el('span', { class: `status ${organisations.length ? 'ok' : 'none'}` },
+        `${organisations.length} customer${organisations.length === 1 ? '' : 's'}`),
+      el('span', { class: `status ${access.live ? 'warn' : 'none'}` },
+        `${access.live} live access grant${access.live === 1 ? '' : 's'}`)),
+
+    el('h2', { class: 'section' }, 'Customers'),
+    organisations.length
+      ? el('table', { class: 'rows' },
+        el('thead', {}, el('tr', {},
+          el('th', {}, 'Organisation'), el('th', { class: 'num' }, 'Workspaces'),
+          el('th', { class: 'num' }, 'Members'), el('th', {}, 'Since'))),
+        el('tbody', {}, ...organisations.map(customerRow)))
+      : el('p', { class: 'muted' },
+        'None yet. `bench db tenant create <slug> --owner <email>` provisions one.'),
+
+    el('h2', { class: 'section' }, 'Access into customers'),
+    el('p', { class: 'page-sub' },
+      'Every time somebody from the platform was let into a customer workspace, '
+      + 'until when, and why. This list is the thing worth reviewing — a grant '
+      + 'nobody had to justify is a grant nobody will.'),
+    grants.length
+      ? el('table', { class: 'rows' },
+        el('thead', {}, el('tr', {},
+          el('th', {}, 'Who'), el('th', {}, 'Workspace'), el('th', {}, 'State'),
+          el('th', {}, 'Until'), el('th', {}, 'Why'))),
+        el('tbody', {}, ...grants.map(grantRow)))
+      : el('p', { class: 'muted' },
+        'Nobody has been let into a customer workspace.'),
+
+    el('div', { class: 'banner' },
+      el('b', {}, 'Reading a customer\'s data is not something this screen does.'),
+      'It goes through `bench db staff-grant`, which expires and records a '
+      + 'reason — for everybody, including whoever runs the platform. A console '
+      + 'that could open any tenant would make that grant decoration.')));
+}
+
 async function showSecrets() {
   leaveForArea('workspace-secrets', '#/secrets');
 
@@ -2158,8 +2315,10 @@ async function showSecrets() {
           'Every credential this workspace names, and whether this machine can '
           + 'reach it. Nothing here holds a value and nothing here accepts one.')),
       el('div', { class: 'page-actions' },
-        el('button', { class: 'btn primary', onclick: () => showDeclareSecret() },
-          'Add secret'))),
+        el('button', {
+          class: 'btn primary', ...gate('manage_secrets'),
+          onclick: () => showDeclareSecret(),
+        }, 'Add secret'))),
 
     el('div', { class: 'inventory credentials' },
       el('span', {
@@ -3909,7 +4068,7 @@ async function showWorkspaceConnections(direction = null) {
             + 'everything built on it.')),
         el('div', { class: 'page-actions' },
           el('button', {
-            class: 'btn primary',
+            class: 'btn primary', ...gate('manage_connections'),
             onclick: () => showConnectionForm(null, S.connFilter || 'source'),
           }, 'New connection'))),
 
@@ -6448,8 +6607,13 @@ function requestTab(d) {
 
   // -- actions -----------------------------------------------------------
   nodes.push(el('div', { class: 'actions' },
-    el('button', { class: 'btn', onclick: doPreview }, 'Preview request'),
-    el('button', { class: 'btn primary', onclick: doExecute }, 'Execute'),
+    el('button', { class: 'btn', ...gate('plan'), onclick: doPreview },
+      'Preview request'),
+    // The pair the member/operator split exists for, and the one place on this
+    // screen where a dimmed button says something worth reading: preview
+    // resolves the request and sends nothing, execute sends.
+    el('button', { class: 'btn primary', ...gate('execute'), onclick: doExecute },
+      'Execute'),
     // Only inside a project: a saved request belongs to one, and there is
     // nowhere to put it otherwise.
     S.projectId
@@ -7346,6 +7510,21 @@ async function loadHistory() {
 
     if (area === 'secrets') {
       await showSecrets();
+      return;
+    }
+
+    // `#/console` for somebody who does not work for the platform lands on the
+    // front door rather than on a 403. The URL is not secret and nothing is
+    // hidden by not routing it — the endpoints behind it refuse on their own,
+    // and the database role behind those refuses again. This only avoids
+    // answering a question with an error page when "that is not yours" is the
+    // whole of the answer.
+    if (area === 'console') {
+      if (canPlatform('view_estate')) {
+        await showConsole();
+        return;
+      }
+      await showHome();
       return;
     }
 

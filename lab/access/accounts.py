@@ -88,6 +88,13 @@ class Account:
     role: str
     provider: str
     confirmed: bool
+    #: NULL for everybody who works for a customer, which is almost everybody.
+    #: Carried here because the interface and the middleware both ask the
+    #: signed-in account what it may do, and a field this object does not have
+    #: reads as "no platform role" rather than as a bug — which is exactly what
+    #: happened: the Console entry never appeared, and nothing was wrong except
+    #: that the answer had nowhere to travel.
+    platform_role: str | None = None
 
     @property
     def is_admin(self) -> bool:
@@ -100,6 +107,7 @@ class Account:
             "email": self.email,
             "role": self.role,
             "is_admin": self.is_admin,
+            "platform_role": self.platform_role,
             "provider": self.provider,
             "confirmed": self.confirmed,
             # A database account has no reference to show: its verifier lives in
@@ -117,6 +125,7 @@ def _account(row: Any) -> Account:
         role=row.role,
         provider=row.auth_provider,
         confirmed=row.email_confirmed_at is not None,
+        platform_role=row.platform_role,
     )
 
 
