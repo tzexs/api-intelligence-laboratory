@@ -118,6 +118,19 @@ class RunManifest(BaseModel):
     experiments: list[str] = Field(default_factory=list)
     request_count: int = 0
     notes: str | None = None
+    #: Whether the run stopped early because the budget was exhausted.
+    #:
+    #: The runner has always known this — `RunOutcome.aborted` — and it stopped
+    #: there, so a run halted by the safety mechanism was indistinguishable on
+    #: disk from one that finished its work. That is the difference between "we
+    #: know what this API does" and "we ran out of requests before finding out",
+    #: and nothing could tell them apart.
+    #:
+    #: Deliberately not folded into an error: a budget stop is the design
+    #: working. Proposal 0005 makes the same distinction one level down, where
+    #: `observation.outcome` separates blocked from failed so a budget stop does
+    #: not read as an API error.
+    aborted: bool = False
 
 
 def git_revision(root: Path) -> tuple[str | None, bool]:
@@ -349,7 +362,13 @@ class Recorder:
             {"at": datetime.now(UTC).isoformat(), "event": event, **fields},
         )
 
-    def finalise(self, budget_snapshot: dict[str, Any], experiments: list[str]) -> None:
+    def finalise(
+        self,
+        budget_snapshot: dict[str, Any],
+        experiments: list[str],
+        *,
+        aborted: bool = False,
+    ) -> None:
         (self.dir / "interactions.jsonl").write_text(
             "\n".join(i.model_dump_json() for i in self.interactions) + "\n"
             if self.interactions
@@ -362,6 +381,7 @@ class Recorder:
                 "budget": budget_snapshot,
                 "experiments": experiments,
                 "request_count": len(self.interactions),
+                "aborted": bool(aborted),
             }
         )
         (self.dir / "manifest.json").write_text(

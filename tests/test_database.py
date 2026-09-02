@@ -44,7 +44,7 @@ from lab.db.models import (  # noqa: E402
     SourceDataset,
     Workspace,
 )
-from lab.db.sync import sync_workspace  # noqa: E402
+from lab.db.sync import _run_status, sync_workspace  # noqa: E402
 from lab.db.telemetry import classify, record_event  # noqa: E402
 
 BASE = "https://api.demo.invalid"
@@ -620,3 +620,70 @@ def test_a_removed_connection_takes_its_datasets_out_of_the_mirror(
             select(func.count()).select_from(Connection)).scalar_one() == 1
         assert session.execute(
             select(func.count()).select_from(SourceDataset)).scalar_one() == 0
+
+
+# ---------------------------------------------------------------------------
+# How a run ended
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("manifest", "expected"),
+    [
+        ({"finished_at": "2026-09-01T00:00:00Z"}, "succeeded"),
+        # `finished_at` is written last, so its absence means the process never
+        # reached the end.
+        ({}, "failed"),
+        ({"finished_at": None}, "failed"),
+        # The budget stopping a run is the safety mechanism working, not an
+        # error. Proposal 0005 makes the same distinction one level down.
+        ({"finished_at": "2026-09-01T00:00:00Z", "aborted": True}, "cancelled"),
+        # Written before `aborted` existed: the same answer it always had.
+        ({"finished_at": "2026-09-01T00:00:00Z", "aborted": False}, "succeeded"),
+    ],
+)
+def test_a_runs_status_comes_from_what_the_manifest_records(manifest, expected):
+    """Explicit, because the column default said `succeeded` for everything.
+
+    A run that crashed before writing its manifest and a run that finished
+    cleanly both arrived in the table as `succeeded`, which is a confident wrong
+    answer rather than a missing one.
+    """
+    assert _run_status(manifest) == expected
+
+
+def test_a_synced_run_does_not_take_the_column_default(workspace: Path, engine):
+    """The bug this closes, against a real sync of three different endings.
+
+    Before this, all three arrived as `succeeded` — the column default — so a
+    run that crashed before writing its manifest was recorded as having worked.
+    A confident wrong answer rather than a missing one.
+    """
+    endings = {
+        "run-20260101T000001Z": '"finished_at": "2026-01-01T00:00:02+00:00"',
+        "run-20260101T000002Z": '"notes": null',  # never finished
+        "run-20260101T000003Z": (
+            '"finished_at": "2026-01-01T00:00:04+00:00", "aborted": true'
+        ),
+    }
+    for run_key, ending in endings.items():
+        run_dir = workspace / "evidence" / "demo" / run_key
+        run_dir.mkdir(parents=True)
+        (run_dir / "manifest.json").write_text(
+            '{"started_at": "2026-01-01T00:00:00+00:00", "request_count": 1, '
+            f'{ending}, "bench": {{"dry_run": false}}}}',
+            encoding="utf-8",
+        )
+
+    sync_workspace(workspace, engine, organisation="acme")
+
+    with session_scope(engine) as session:
+        stored = {
+            run.run_key: (run.status, run.trigger)
+            for run in session.execute(select(Run)).scalars()
+        }
+    assert stored == {
+        "run-20260101T000001Z": ("succeeded", "manual"),
+        "run-20260101T000002Z": ("failed", "manual"),
+        "run-20260101T000003Z": ("cancelled", "manual"),
+    }

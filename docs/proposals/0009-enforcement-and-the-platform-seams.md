@@ -162,13 +162,26 @@ is the setting working as intended.
 
 ## 7. What is deliberately not done
 
-1. **No HTTP route enqueues.** The workbench executes inline and returns the
-   result, which is what the interface expects; changing that contract means
-   changing the UI with it, and that is a product decision rather than a line of
-   code. `bench queue enqueue` and `bench queue work` exercise the queued path
-   meanwhile, and are what a scheduler will use. **The interactive case may well
-   want to stay synchronous** — a person who clicked "execute" is watching — and
-   the distinction is already in the schema as `trigger`.
+1. **Interactive execution stays synchronous. Decided, not deferred.** A person
+   who clicked "execute" is watching, and handing them a run id to poll is worse
+   for the one case the interface exists to serve. The queue is for what nobody
+   is watching — scheduled work, and eventually an agent — and the schema
+   already separates the two as `trigger`. `bench queue enqueue` and
+   `bench queue work` are that path; no HTTP route enqueues, on purpose.
+
+   **That decision made a defect urgent**, and it is fixed here. If inline is the
+   main path then its recorded outcome has to be true, and it was not: `_sync_runs`
+   built every `Run` without a `status`, so all 227 took the column default and
+   were recorded as `succeeded` — including any that had crashed. Worse, there
+   was nothing to derive a better answer from: the manifest recorded no outcome
+   at all, though `RunOutcome.aborted` had always existed in the runner and
+   stopped there. So `aborted` now reaches the manifest, and `_run_status` reads
+   three endings out of it: no `finished_at` is `failed` (the field is written
+   last, so its absence means the process never got there), `aborted` is
+   `cancelled` rather than failed — a budget stop is the safety mechanism
+   working, the same distinction `observation.outcome` makes one level down —
+   and everything else is `succeeded`. Whether the API answered usefully is a
+   different question and a different column.
 
 2. **Staff cannot yet choose which workspace they are acting in.** The grant is
    resolved for the workspace the request is already in. A platform employee with
