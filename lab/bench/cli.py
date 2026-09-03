@@ -657,6 +657,113 @@ def experiments() -> None:
 db = typer.Typer(help="The database mirror. Files stay the record.")
 app.add_typer(db, name="db")
 
+queue_app = typer.Typer(help="The run queue. The rows are the record; Redis is a hint.")
+app.add_typer(queue_app, name="queue")
+
+
+@queue_app.command("enqueue")
+def queue_enqueue(
+    project: str = typer.Argument(..., help="Project key."),
+    plan: str = typer.Argument(..., help="Plan key."),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Write a queued run for one plan, and hand its id to the queue.
+
+    **No HTTP route enqueues yet.** The workbench still executes inline and
+    returns the result, which is what the interface expects; changing that is a
+    product decision with a UI attached to it. This command is how the queued
+    path is exercised in the meantime, and how a scheduler will do it later.
+    """
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from lab.db.engine import session_scope
+    from lab.db.models import Project, Run
+    from lab.platform.cache import cache_for
+    from lab.platform.queue import queue_for
+    from lab.platform.worker import enqueue
+
+    base = _root(root)
+    engine = _database(base, url)
+    run_queue = queue_for(cache_for())
+
+    with session_scope(engine) as session:
+        found = session.execute(
+            select(Project).filter_by(project_key=project)
+        ).scalar_one_or_none()
+        if found is None:
+            typer.secho(f"no project {project!r}", fg=typer.colors.RED)
+            raise typer.Exit(1)
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        run_id = enqueue(session, run_queue, Run(
+            workspace_id=found.workspace_id,
+            api_key="", project_id=found.id, project_key=project,
+            plan_key=plan, run_key=f"run-{stamp}", trigger="scheduled",
+        ))
+
+    typer.secho(f"queued run {run_id}", bold=True)
+    typer.echo(f"  plan   {project}/{plan}")
+    typer.echo(f"  queue  {run_queue.describe()}")
+
+
+@queue_app.command("work")
+def queue_work(
+    once: bool = typer.Option(False, "--once", help="Drain what is there and stop."),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Claim queued runs and execute them.
+
+    Claiming is a conditional UPDATE, so two workers against one queue is safe:
+    the loser's statement matches no row and it moves on. Stranded runs — taken
+    by a worker that died — are swept back before each pass, which is the reason
+    the row is the record rather than the queue.
+    """
+    from lab.db.engine import session_scope
+    from lab.platform.cache import cache_for
+    from lab.platform.queue import queue_for
+    from lab.platform.worker import claim, describe, finish, requeue_stranded
+
+    base = _root(root)
+    engine = _database(base, url)
+    run_queue = queue_for(cache_for())
+    typer.secho(f"worker on {run_queue.describe()}", bold=True)
+
+    with session_scope(engine) as session:
+        recovered = requeue_stranded(session, run_queue)
+    if recovered:
+        typer.echo(f"  put back {recovered} stranded run(s)")
+
+    from lab.workbench.service import Workbench  # noqa: PLC0415
+
+    workbench = Workbench(base)
+    done = 0
+    while True:
+        with session_scope(engine) as session:
+            run = claim(session, run_queue)
+            if run is None:
+                break
+            typer.echo(f"  {describe(run)}")
+            try:
+                if not run.plan_key:
+                    raise RuntimeError(
+                        "this run names no plan, and a worker executes plans. "
+                        "Endpoint runs are still executed inline by the caller."
+                    )
+                workbench.run_plan(run.project_key, run.plan_key, mode="append")
+                finish(session, run)
+                typer.secho("    ok", fg=typer.colors.GREEN)
+            except Exception as exc:  # noqa: BLE001 - the failure is the record
+                finish(session, run, error=str(exc))
+                typer.secho(f"    failed: {exc}", fg=typer.colors.YELLOW)
+            done += 1
+        if not once and done > 1000:  # pragma: no cover - a long-running loop
+            break
+
+    typer.echo(f"  {done} run(s) this pass")
+
 
 def _database(root: Path, url: str | None):
     from lab.db.engine import DatabaseUnavailable, engine_for
@@ -674,14 +781,30 @@ def db_init(
     url: str = typer.Option(None, "--url", help="Overrides LAB_DATABASE_URL."),
 ) -> None:
     """Create the tables, and on PostgreSQL the policies that isolate them."""
-    from lab.db.engine import create_all, database_url, supports_row_level_security
+    from lab.db.engine import (
+        bypasses_row_level_security,
+        create_all,
+        database_url,
+        supports_row_level_security,
+    )
 
     base = _root(root)
     engine = _database(base, url)
     create_all(engine)
     typer.secho(f"schema created at {url or database_url(base)}", bold=True)
     if supports_row_level_security(engine):
-        typer.echo("  row-level security enabled on the workspace-scoped tables")
+        typer.echo("  row-level security enabled and forced on the workspace-scoped tables")
+        if bypasses_row_level_security(engine):
+            # The policies exist and this connection ignores all of them. Said
+            # as loudly as the SQLite case below, because it is the same class
+            # of mistake and much harder to notice: everything works, and one
+            # customer can read another's rows.
+            typer.secho(
+                "  ! this role is a SUPERUSER or has BYPASSRLS, so those policies do "
+                "not apply to it. Connect the application as a role with neither — "
+                "FORCE cannot close this one.",
+                fg=typer.colors.RED,
+            )
     else:
         # Said plainly rather than left to be assumed. A SQLite file on a laptop
         # is not enforcing tenancy, and believing it does is worse than knowing
@@ -722,7 +845,9 @@ def db_account(
     password: str = typer.Option(..., "--password", help="Stored as a PBKDF2 digest."),
     name: str = typer.Option(None, "--name"),
     key: str = typer.Option(None, "--key", help="The short name typed at sign-in."),
-    role: str = typer.Option("admin", "--role", help="admin | user"),
+    role: str = typer.Option(
+        "admin", "--role", help="viewer | member | operator | admin | owner"
+    ),
     root: str = RootOpt,
 ) -> None:
     """Create (or reset) an account directly, already confirmed.
@@ -748,41 +873,375 @@ def db_account(
     typer.echo("  password  stored as a PBKDF2 digest, never as itself")
 
 
+tenant = typer.Typer(help="Customer organisations. A platform act, not a workspace one.")
+db.add_typer(tenant, name="tenant")
+
+
+@tenant.command("create")
+def tenant_create(
+    slug: str = typer.Argument(..., help="Short name for the organisation."),
+    name: str = typer.Option(None, "--name", help="How it is written out."),
+    owner: str = typer.Option(..., "--owner", help="The customer's owner, by email."),
+    by: str = typer.Option(None, "--by", help="Who provisioned it. Recorded."),
+    days: int = typer.Option(14, "--days", help="How long the invitation is good for."),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Create a customer organisation, its first workspace, and invite its owner.
+
+    **You are not added to it, and that is the whole design.** `owner` means
+    owner *of a workspace*; if provisioning made the platform operator the
+    owner of every customer tenant, then reaching a customer's data would be a
+    matter of already being their owner, and `bench db staff-grant` — the
+    time-bounded, reasoned, revocable path — would be decoration. There are two
+    different owners here and only one of them is the customer's.
+
+    A shell on the machine is the gate. The dangerous platform acts are CLI and
+    not HTTP on purpose: it is a stronger gate than any role, and it is how the
+    first owner is bootstrapped too. When there is a reason for a provisioning
+    screen there will also be a reason for a platform role to put behind it.
+
+    The customer's owner is *invited* rather than created. An account somebody
+    never asked for has no identity behind it and no password anybody chose;
+    the invitation is what lets them arrive as themselves.
+    """
+    import hashlib
+    import secrets as secrets_mod
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import select
+
+    from lab.db.audit import CREATED, record_change
+    from lab.db.engine import session_scope
+    from lab.db.models import OWNER, Invitation, Organisation, Workspace
+
+    base = _root(root)
+    engine = _database(base, url)
+    address = owner.strip().lower()
+    actor = (by or "").strip().lower() or _shell_user()
+
+    with session_scope(engine) as session:
+        if session.execute(
+            select(Organisation).filter_by(slug=slug)
+        ).scalar_one_or_none() is not None:
+            typer.secho(f"organisation {slug!r} already exists", fg=typer.colors.RED)
+            raise typer.Exit(1)
+
+        org = Organisation(name=name or slug.replace("-", " ").title(), slug=slug)
+        session.add(org)
+        session.flush()
+        # One workspace to start. A customer who later wants prod and sandbox
+        # separated gets a second one; the isolation boundary is already the
+        # workspace, so that costs nothing structural.
+        workspace = Workspace(
+            organisation_id=org.id, name=org.name, slug=f"{slug}-default"
+        )
+        session.add(workspace)
+        session.flush()
+
+        token = secrets_mod.token_urlsafe(32)
+        session.add(Invitation(
+            organisation_id=org.id,
+            workspace_id=workspace.id,
+            email=address,
+            role=OWNER,
+            token_hash=hashlib.sha256(token.encode("utf-8")).digest(),
+            expires_at=datetime.now(UTC) + timedelta(days=days),
+        ))
+
+        record_change(
+            session, workspace_id=workspace.id, object_type="organisation",
+            object_id=org.id, object_key=slug, action=CREATED, actor_key=actor,
+            # Not the address. `classify` hashes an email as free text, which is
+            # the right policy and the wrong field: a column called
+            # `owner_invited` holding an unreadable digest looks like it answers
+            # "who" and does not. The `invitation` row is where the address
+            # lives, in the clear, and it outlives acceptance — so the change log
+            # records what changed structurally and points at it.
+            after={"slug": slug, "name": org.name, "invited_role": OWNER},
+        )
+
+    typer.secho(f"tenant {slug} created", bold=True)
+    typer.echo(f"  workspace   {workspace.slug}")
+    typer.echo(f"  owner       {address}, invited for {days} day(s)")
+    typer.echo(f"  provisioned by {actor}, recorded in change_event")
+    typer.secho(
+        "  you are NOT a member of it. Use `bench db staff-grant` to look "
+        "inside, which expires and says why.",
+        fg=typer.colors.YELLOW,
+    )
+    typer.echo("")
+    typer.secho("  invitation token (send it, do not store it):", bold=True)
+    typer.echo(f"  {token}")
+
+
+@tenant.command("list")
+def tenant_list(
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Every organisation, its workspaces, and who is in them."""
+    from sqlalchemy import func, select
+
+    from lab.db.engine import session_scope
+    from lab.db.models import Organisation, Workspace, WorkspaceMember
+
+    base = _root(root)
+    engine = _database(base, url)
+    with session_scope(engine) as session:
+        rows = session.execute(
+            select(
+                Organisation.slug, Workspace.slug, func.count(WorkspaceMember.id)
+            )
+            .join(Workspace, Workspace.organisation_id == Organisation.id, isouter=True)
+            .join(
+                WorkspaceMember,
+                WorkspaceMember.workspace_id == Workspace.id,
+                isouter=True,
+            )
+            .group_by(Organisation.slug, Workspace.slug)
+            .order_by(Organisation.slug, Workspace.slug)
+        ).all()
+
+    if not rows:
+        typer.echo("no organisations yet")
+        return
+    typer.secho(f"{'organisation':<24}{'workspace':<32}members", bold=True)
+    for org_slug, workspace_slug, members in rows:
+        typer.echo(f"{org_slug:<24}{workspace_slug or '(none)':<32}{members}")
+
+
+def _shell_user() -> str:
+    """Who is at the terminal, as far as the terminal can say.
+
+    Not an identity claim — a CLI has no session to check. It is recorded so the
+    change log says something rather than nothing, and `--by` is there for when
+    somebody wants it to say the right thing.
+    """
+    import getpass
+
+    try:
+        return getpass.getuser()
+    except Exception:  # pragma: no cover - depends on the environment
+        return "unknown"
+
+
+@db.command("owner")
+def db_owner(
+    email: str = typer.Argument(..., help="The address that signs in, via Google."),
+    name: str = typer.Option(None, "--name"),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Make this address the owner of every workspace in the installation.
+
+    The bootstrap: somebody has to be the owner before anybody can be invited,
+    and the first account cannot invite itself. Takes an address rather than a
+    password because the account signs in through Google — there is no password
+    to set, and nothing here asks for one.
+
+    Idempotent. Running it twice is running it once, which is what makes it safe
+    to put in a deploy script.
+    """
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from lab.db.engine import session_scope
+    from lab.db.models import OWNER, AccountIdentity, AppUser, Workspace, WorkspaceMember
+
+    base = _root(root)
+    engine = _database(base, url)
+    address = email.strip().lower()
+    now = datetime.now(UTC)
+
+    with session_scope(engine) as session:
+        user = session.execute(
+            select(AppUser).filter_by(email=address)
+        ).scalar_one_or_none()
+        if user is None:
+            user = AppUser(
+                user_key=address.split("@")[0][:80],
+                name=name or address.split("@")[0].title(),
+                email=address,
+                # No password and no `password_ref`: this account has neither,
+                # and saying so beats a hash of empty string.
+                auth_provider="google",
+                # Google verified the address; asking the owner to confirm an
+                # address Google already confirmed is ceremony.
+                email_confirmed_at=now,
+            )
+            session.add(user)
+            session.flush()
+            created = True
+        else:
+            created = False
+        user.role = OWNER
+        user.updated_at = now
+
+        # The door the account is actually opened with, which is separate from
+        # how it was created. Without this row, "sign in with Google" has
+        # nothing to match on.
+        identity = session.execute(
+            select(AccountIdentity).filter_by(provider="google", email=address)
+        ).scalar_one_or_none()
+        if identity is None:
+            session.add(AccountIdentity(
+                user_id=user.id, provider="google", email=address
+            ))
+
+        workspaces = list(session.execute(select(Workspace)).scalars())
+        for workspace in workspaces:
+            membership = session.execute(
+                select(WorkspaceMember)
+                .filter_by(workspace_id=workspace.id, user_id=user.id)
+            ).scalar_one_or_none()
+            if membership is None:
+                session.add(WorkspaceMember(
+                    workspace_id=workspace.id, user_id=user.id, role=OWNER
+                ))
+            else:
+                membership.role = OWNER
+
+        typer.secho(
+            f"{address} is {'now' if created else 'still'} the owner", bold=True
+        )
+        typer.echo("  signs in  through Google, with no password to store")
+        typer.echo(f"  owner of  {len(workspaces)} workspace(s)")
+        if not workspaces:
+            typer.secho(
+                "  ! no workspaces yet — run `bench db sync` and then this again",
+                fg=typer.colors.YELLOW,
+            )
+
+
+@db.command("staff-grant")
+def db_staff_grant(
+    email: str = typer.Argument(..., help="The platform employee."),
+    workspace: str = typer.Option(..., "--workspace", help="Workspace slug."),
+    reason: str = typer.Option(..., "--reason", help="Why. Recorded, and required."),
+    days: int = typer.Option(7, "--days", help="How long. There is no forever."),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Let one platform employee read one customer workspace, until a date.
+
+    The single exception to the rule everything else enforces, so it is a row
+    rather than a role: who, which workspace, until when, why, and who allowed
+    it. **It grants no database privilege and does not weaken row-level
+    security** — it decides which workspace a session may be scoped to, and the
+    policy still runs on every row.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import select
+
+    from lab.db.engine import session_scope
+    from lab.db.models import SUPPORT, AppUser, StaffGrant, Workspace
+
+    base = _root(root)
+    engine = _database(base, url)
+    address = email.strip().lower()
+
+    with session_scope(engine) as session:
+        user = session.execute(
+            select(AppUser).filter_by(email=address)
+        ).scalar_one_or_none()
+        if user is None:
+            typer.secho(f"no account for {address}", fg=typer.colors.RED)
+            raise typer.Exit(1)
+        target = session.execute(
+            select(Workspace).filter_by(slug=workspace)
+        ).scalar_one_or_none()
+        if target is None:
+            typer.secho(f"no workspace {workspace!r}", fg=typer.colors.RED)
+            raise typer.Exit(1)
+
+        # A platform role is what makes somebody *eligible* for a grant. On its
+        # own it grants nothing, which is why it is set here rather than being
+        # the thing that opens the door. `support` and not `admin`: granting
+        # somebody access is not the same as making them able to grant it.
+        if user.platform_role is None:
+            user.platform_role = SUPPORT
+        expires = datetime.now(UTC) + timedelta(days=days)
+        session.add(StaffGrant(
+            user_id=user.id, workspace_id=target.id, level="read",
+            reason=reason, expires_at=expires,
+        ))
+
+    typer.secho(f"{address} may read {workspace}", bold=True)
+    typer.echo(f"  until   {expires.isoformat(timespec='seconds')}")
+    typer.echo(f"  reason  {reason}")
+    typer.echo("  level   read. Not executing, not editing, not secrets.")
+
+
 @db.command("stats")
 def db_stats(
     root: str = RootOpt,
     url: str = typer.Option(None, "--url"),
 ) -> None:
-    """What the mirror holds, and the two questions it exists to answer."""
+    """What the mirror holds, and the two questions it exists to answer.
+
+    The one operator question that legitimately spans tenants, which is why it
+    is the one command that has to walk the workspaces rather than ask once.
+    """
+    from collections import Counter
+
     from sqlalchemy import func, select
 
     from lab.db.engine import session_scope
-    from lab.db.models import Api, Endpoint, InputEvent, Run
+    from lab.db.models import Api, Endpoint, InputEvent, Run, Workspace
 
     engine = _database(_root(root), url)
+
+    # `endpoint` carries no `workspace_id` and therefore no policy: it is visible
+    # to an unscoped session and counting it once is right. `api`, `run` and
+    # `input_event` are policy tables — an unscoped session sees none of them —
+    # so those are summed across workspaces, with the `WHERE` written out rather
+    # than left to the policy, so the numbers are the same on SQLite.
     with session_scope(engine) as session:
-        def counted(column, model):
+        def by(column):
             return session.execute(
                 select(column, func.count()).group_by(column)
                 .order_by(func.count().desc())
             ).all()
 
-        typer.secho("protocols across every endpoint", bold=True)
-        for protocol, count in counted(Endpoint.protocol, Endpoint):
-            typer.echo(f"  {protocol:<18} {count}")
+        protocols, pagination = by(Endpoint.protocol), by(Endpoint.pagination_style)
+        workspaces = list(session.execute(select(Workspace.id)).scalars())
 
-        typer.secho("\nauthentication across every API", bold=True)
-        for mode, count in counted(Api.auth_mode, Api):
-            typer.echo(f"  {mode:<18} {count}")
+    auth: Counter = Counter()
+    runs = events = 0
+    for workspace_id in workspaces:
+        with session_scope(engine, workspace_id) as session:
+            rows = session.execute(
+                select(Api.auth_mode, func.count())
+                .where(Api.workspace_id == workspace_id).group_by(Api.auth_mode)
+            ).all()
+            for mode, count in rows:
+                auth[mode] += count
+            runs += session.execute(
+                select(func.count()).select_from(Run)
+                .where(Run.workspace_id == workspace_id)
+            ).scalar_one()
+            events += session.execute(
+                select(func.count()).select_from(InputEvent)
+                .where(InputEvent.workspace_id == workspace_id)
+            ).scalar_one()
 
-        typer.secho("\npagination, where a definition declares one", bold=True)
-        for style, count in counted(Endpoint.pagination_style, Endpoint):
-            label = style or "unknown — nobody has established it"
-            typer.echo(f"  {label:<40} {count}")
+    typer.secho("protocols across every endpoint", bold=True)
+    for protocol, count in protocols:
+        typer.echo(f"  {protocol:<18} {count}")
 
-        runs = session.execute(select(func.count()).select_from(Run)).scalar_one()
-        events = session.execute(select(func.count()).select_from(InputEvent)).scalar_one()
-        typer.echo(f"\n{runs} run(s) · {events} input event(s) recorded")
+    typer.secho("\nauthentication across every API", bold=True)
+    for mode, count in auth.most_common():
+        typer.echo(f"  {mode:<18} {count}")
+
+    typer.secho("\npagination, where a definition declares one", bold=True)
+    for style, count in pagination:
+        label = style or "unknown — nobody has established it"
+        typer.echo(f"  {label:<40} {count}")
+
+    typer.echo(f"\n{runs} run(s) · {events} input event(s) recorded")
 
 
 def main() -> None:  # pragma: no cover - console entry point

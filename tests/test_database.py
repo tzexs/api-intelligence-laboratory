@@ -20,7 +20,12 @@ from sqlalchemy import func, inspect, select
 
 pytest.importorskip("sqlalchemy")
 
-from lab.db.engine import create_all, engine_for, session_scope  # noqa: E402
+from lab.db.engine import (  # noqa: E402
+    UNATTRIBUTED_SLUG,
+    create_all,
+    engine_for,
+    session_scope,
+)
 from lab.db.models import (  # noqa: E402
     WORKSPACE_SCOPED,
     Api,
@@ -39,7 +44,7 @@ from lab.db.models import (  # noqa: E402
     SourceDataset,
     Workspace,
 )
-from lab.db.sync import sync_workspace  # noqa: E402
+from lab.db.sync import _run_status, sync_workspace  # noqa: E402
 from lab.db.telemetry import classify, record_event  # noqa: E402
 
 BASE = "https://api.demo.invalid"
@@ -191,9 +196,44 @@ def test_sqlite_is_made_to_behave_like_the_real_database(engine):
         assert connection.execute(text("PRAGMA busy_timeout")).scalar_one() >= 5000
 
 
+#: The only columns in the whole schema allowed to hold something a person
+#: typed, and every one of them passes `lab.db.telemetry.classify` first: enums,
+#: hosts, URLs, numbers and references verbatim; free text hashed rather than
+#: stored; anything credential-shaped refused outright and recorded as having
+#: been present.
+#:
+#: An allowlist rather than a name pattern, because a pattern is a rule about
+#: spelling. This is a rule about which columns exist, and a new one fails the
+#: test until somebody adds it here on purpose.
+CLASSIFIED_VALUE_COLUMNS: set[tuple[str, str]] = {
+    ("input_field", "value"),
+    ("change_field", "from_value"),
+    ("change_field", "to_value"),
+}
+
+#: The columns that hold a secret on purpose, and the case for each. There are
+#: two in the entire schema and both are *install* secrets with nowhere else to
+#: live — neither is a customer's credential, which is always named rather than
+#: copied.
+#:
+#: `app_setting.value` is the JWT signing secret: per install, shared by every
+#: process pointed at the database, never in the repository. The alternative
+#: people reach for when a secret regenerates on every restart is a hard-coded
+#: default.
+#:
+#: (`app_user.password_hash` belongs to the same category and is not listed here
+#: only because its name does not trip this test. It is a PBKDF2 verifier for a
+#: password somebody invented at a sign-up form — a value that exists nowhere
+#: else, so there is nothing to name.)
+DELIBERATE_SECRET_COLUMNS: set[tuple[str, str]] = {
+    ("app_setting", "value"),
+}
+
+
 def test_no_table_has_a_column_a_password_could_live_in(engine):
     """The negative claim all of Forge API rests on, checked mechanically."""
     inspector = inspect(engine)
+    seen = set()
     for table in inspector.get_table_names():
         for column in inspector.get_columns(table):
             name = column["name"]
@@ -201,8 +241,22 @@ def test_no_table_has_a_column_a_password_could_live_in(engine):
                 f"{table}.{name} is a place a credential could live"
             )
             # `password_ref`, `secret_ref_id`, `token_hash` are all fine: a
-            # reference, a foreign key and a digest.
-            assert not name.endswith("_value"), f"{table}.{name}"
+            # reference, a foreign key and a digest. A *value* is not, unless it
+            # is one of the classified ones.
+            if name == "value" or name.endswith("_value"):
+                allowed = CLASSIFIED_VALUE_COLUMNS | DELIBERATE_SECRET_COLUMNS
+                assert (table, name) in allowed, (
+                    f"{table}.{name} holds a value nothing classified. Either "
+                    f"run it through `classify` and add it to "
+                    f"CLASSIFIED_VALUE_COLUMNS, or write the case for it in "
+                    f"DELIBERATE_SECRET_COLUMNS, or do not store it."
+                )
+                seen.add((table, name))
+
+    assert seen == CLASSIFIED_VALUE_COLUMNS | DELIBERATE_SECRET_COLUMNS, (
+        f"the allowlist names columns that no longer exist: "
+        f"{CLASSIFIED_VALUE_COLUMNS | DELIBERATE_SECRET_COLUMNS - seen}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -243,8 +297,13 @@ def test_running_it_twice_changes_nothing(workspace: Path, engine):
         assert session.execute(
             select(func.count()).select_from(Endpoint)
         ).scalar_one() == 2
+        # Mirrored workspaces only. `create_all` also seeds the unattributed
+        # workspace — the one an event with nothing to attribute it to belongs
+        # to — and counting it here would make this assertion about the seed
+        # rather than about the sync not duplicating anything.
         assert session.execute(
             select(func.count()).select_from(Workspace)
+            .where(Workspace.slug != UNATTRIBUTED_SLUG)
         ).scalar_one() == 1
 
 
@@ -561,3 +620,70 @@ def test_a_removed_connection_takes_its_datasets_out_of_the_mirror(
             select(func.count()).select_from(Connection)).scalar_one() == 1
         assert session.execute(
             select(func.count()).select_from(SourceDataset)).scalar_one() == 0
+
+
+# ---------------------------------------------------------------------------
+# How a run ended
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("manifest", "expected"),
+    [
+        ({"finished_at": "2026-09-01T00:00:00Z"}, "succeeded"),
+        # `finished_at` is written last, so its absence means the process never
+        # reached the end.
+        ({}, "failed"),
+        ({"finished_at": None}, "failed"),
+        # The budget stopping a run is the safety mechanism working, not an
+        # error. Proposal 0005 makes the same distinction one level down.
+        ({"finished_at": "2026-09-01T00:00:00Z", "aborted": True}, "cancelled"),
+        # Written before `aborted` existed: the same answer it always had.
+        ({"finished_at": "2026-09-01T00:00:00Z", "aborted": False}, "succeeded"),
+    ],
+)
+def test_a_runs_status_comes_from_what_the_manifest_records(manifest, expected):
+    """Explicit, because the column default said `succeeded` for everything.
+
+    A run that crashed before writing its manifest and a run that finished
+    cleanly both arrived in the table as `succeeded`, which is a confident wrong
+    answer rather than a missing one.
+    """
+    assert _run_status(manifest) == expected
+
+
+def test_a_synced_run_does_not_take_the_column_default(workspace: Path, engine):
+    """The bug this closes, against a real sync of three different endings.
+
+    Before this, all three arrived as `succeeded` — the column default — so a
+    run that crashed before writing its manifest was recorded as having worked.
+    A confident wrong answer rather than a missing one.
+    """
+    endings = {
+        "run-20260101T000001Z": '"finished_at": "2026-01-01T00:00:02+00:00"',
+        "run-20260101T000002Z": '"notes": null',  # never finished
+        "run-20260101T000003Z": (
+            '"finished_at": "2026-01-01T00:00:04+00:00", "aborted": true'
+        ),
+    }
+    for run_key, ending in endings.items():
+        run_dir = workspace / "evidence" / "demo" / run_key
+        run_dir.mkdir(parents=True)
+        (run_dir / "manifest.json").write_text(
+            '{"started_at": "2026-01-01T00:00:00+00:00", "request_count": 1, '
+            f'{ending}, "bench": {{"dry_run": false}}}}',
+            encoding="utf-8",
+        )
+
+    sync_workspace(workspace, engine, organisation="acme")
+
+    with session_scope(engine) as session:
+        stored = {
+            run.run_key: (run.status, run.trigger)
+            for run in session.execute(select(Run)).scalars()
+        }
+    assert stored == {
+        "run-20260101T000001Z": ("succeeded", "manual"),
+        "run-20260101T000002Z": ("failed", "manual"),
+        "run-20260101T000003Z": ("cancelled", "manual"),
+    }

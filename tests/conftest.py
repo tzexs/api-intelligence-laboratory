@@ -14,6 +14,38 @@ from lab.runtime.secrets import set_default_resolver
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+#: Environment variables that silently redirect the whole suite somewhere real.
+#:
+#: `engine_for` prefers `LAB_DATABASE_URL` over the SQLite file beside the
+#: workspace, so a developer who has one exported — which anybody working on
+#: migrations does — runs every test against a shared PostgreSQL instead of a
+#: temporary file. It does not fail; it passes differently, and leaves rows
+#: behind. The same is true of Redis and of a configured bucket.
+#:
+#: The opt-in variables the integration tests use are deliberately different
+#: names (`LAB_TEST_POSTGRES_URL`, `LAB_TEST_REDIS_URL`, `LAB_TEST_S3_ENDPOINT`),
+#: so clearing these cannot switch those off.
+REDIRECTING_ENVIRONMENT = (
+    "LAB_DATABASE_URL",
+    "REDIS_URL",
+    "LAB_REDIS_URL",
+    "LAB_S3_BUCKET",
+    "LAB_S3_PREFIX",
+    "LAB_S3_ENDPOINT_URL",
+)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _hermetic_environment():
+    """Nothing in this suite talks to a service somebody configured elsewhere."""
+    import os
+
+    saved = {name: os.environ.pop(name, None) for name in REDIRECTING_ENVIRONMENT}
+    yield
+    for name, value in saved.items():
+        if value is not None:
+            os.environ[name] = value
+
 
 @pytest.fixture(autouse=True)
 def _fresh_secret_resolver():

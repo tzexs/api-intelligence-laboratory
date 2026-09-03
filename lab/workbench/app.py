@@ -30,6 +30,7 @@ from lab.access import (
     accounts,
     authenticate,
     google,
+    invitations,
     mail,
     microsoft,
     tokens,
@@ -37,6 +38,7 @@ from lab.access import (
 from lab.access import registry as access_mod
 from lab.access.mail import LinkStore
 from lab.access.oauth import OAuthUnavailable, StateStore
+from lab.access.permissions import platform_capabilities_for
 from lab.access.registry import AccessError
 from lab.access.session import AuthenticationFailed
 from lab.discover import MAX_SPEC_BYTES
@@ -307,6 +309,14 @@ class LoginPayload(BaseModel):
     password: str
 
 
+class AcceptInvitationPayload(BaseModel):
+    """What somebody arriving on an invitation link has to supply."""
+
+    password: str
+    confirmation: str
+    name: str | None = None
+
+
 class SignUpPayload(BaseModel):
     """Creating an account: an address, a password, and the same password again.
 
@@ -479,8 +489,37 @@ class SavedRequestPayload(BaseModel):
     request: RunPayload = Field(default_factory=RunPayload)
 
 
+def _require_a_database_driver() -> None:
+    """Refuse to build an application that cannot answer a request.
+
+    Everything else in ``lab`` imports SQLAlchemy inside the function that needs
+    it, so the pipeline runs on an install that has no database at all. The
+    workbench is the one place that cannot: every route reaches the database, so
+    "optional" is not true here and pretending otherwise produced the least
+    useful failure available — ``create_app`` succeeded, uvicorn bound the port,
+    the startup log looked clean, and then every request raised
+    ``ModuleNotFoundError``. Somebody reads that as the application being broken
+    rather than as an install being incomplete.
+
+    Checked when an application is built — which, because this module builds one
+    at import for ``uvicorn lab.workbench.app:app``, is also at import. That is
+    not a compromise: there is no way to use this module without an application,
+    so refusing early and by name beats a ``ModuleNotFoundError`` raised from
+    whichever route the reader happened to open first.
+    """
+    try:
+        import sqlalchemy  # noqa: F401, PLC0415
+    except ImportError as exc:  # pragma: no cover - depends on install
+        raise RuntimeError(
+            "the workbench needs SQLAlchemy and it is not installed. A plain "
+            "`uv sync` carries it (see the `app` dependency group); a narrower "
+            "install needs `uv sync --extra db`."
+        ) from exc
+
+
 def create_app(root: Path | None = None) -> FastAPI:
     """Build the Forge API application over one repository root."""
+    _require_a_database_driver()
     workbench = Workbench(root=Path(root).resolve() if root else Path.cwd())
 
     app = FastAPI(
@@ -573,6 +612,129 @@ def create_app(root: Path | None = None) -> FastAPI:
     #: else's document, and the auth routes are the one place a password exists.
     NO_BODY = ("/api/auth/", "/api/apis/analyze/upload")
     MAX_BODY = 64 * 1024
+
+    def _caller_capabilities(request: Request) -> frozenset[Any]:
+        """Everything the caller may do here, from every source there is.
+
+        With no account anywhere, this returns everything. That is not a
+        loophole left ajar: it is the same person who could edit the YAML by
+        hand, so refusing them in the browser protects nothing and would only
+        mean shipping a default password. The checks begin the moment the first
+        account exists.
+        """
+        from lab.access.permissions import capabilities_in  # noqa: PLC0415
+
+        if not authentication_required():
+            return capabilities_in(unauthenticated_operator=True)
+
+        user = signed_in(request)
+        if user is None:
+            return frozenset()
+        return capabilities_in(
+            role=getattr(user, "role", None),
+            staff_grant=_staff_grant_for(user, request),
+        )
+
+    def _staff_grant_for(user: Any, request: Request) -> Any:
+        """A live grant letting this platform employee read this workspace.
+
+        Returns None for everybody who is not staff, which is everybody, so the
+        cost of the exception is one attribute check on the common path. Nothing
+        here bypasses row-level security — a grant decides which workspace a
+        session may be scoped to, and the policy still runs on every row.
+        """
+        if getattr(user, "platform_role", None) is None:
+            return None
+        engine = app.state.telemetry_engine
+        workspace_id = _telemetry_workspace(app, workbench.root)
+        if engine is None or workspace_id is None:
+            return None
+        try:
+            from sqlalchemy import select  # noqa: PLC0415
+
+            from lab.db.engine import session_scope  # noqa: PLC0415
+            from lab.db.models import StaffGrant  # noqa: PLC0415
+
+            with session_scope(engine) as session:
+                return session.execute(
+                    select(StaffGrant)
+                    .filter_by(user_id=int(getattr(user, "db_id", 0) or 0),
+                               workspace_id=workspace_id)
+                    .order_by(StaffGrant.expires_at.desc())
+                ).scalars().first()
+        except Exception:  # pragma: no cover - a lookup failure grants nothing
+            return None
+
+    @app.middleware("http")
+    async def _authorisation(request: Request, call_next):
+        """One check, before the route, from the table in `authorisation.py`.
+
+        Registered before the telemetry middleware so telemetry wraps it and a
+        refusal is recorded like any other event. "Which of our own sentences
+        sends people in circles" is exactly the question `input_event.error`
+        exists for, and a 403 nobody logged cannot answer it.
+        """
+        from lab.access.permissions import (  # noqa: PLC0415
+            Capability,
+            PlatformCapability,
+            platform_capabilities_for,
+        )
+        from lab.workbench.authorisation import capability_for  # noqa: PLC0415
+
+        needed = capability_for(request.method, request.url.path)
+        if needed is None:
+            return await call_next(request)
+
+        if isinstance(needed, PlatformCapability):
+            # Deliberately not `_caller_capabilities`. The "one local operator"
+            # door is about this workspace, not about the estate of them: an
+            # installation with no accounts is somebody on their own laptop, and
+            # there is no estate for them to administer. A platform route is
+            # answered by a platform role or by nobody.
+            user = signed_in(request)
+            if user is None:
+                return JSONResponse({"detail": "sign in first"}, status_code=401)
+            if needed in platform_capabilities_for(
+                getattr(user, "platform_role", None)
+            ):
+                return await call_next(request)
+            return JSONResponse(
+                {"detail": "this is the platform console, and you work for a customer."},
+                status_code=403,
+            )
+
+        held = _caller_capabilities(request)
+        if needed in held:
+            return await call_next(request)
+
+        if not held and authentication_required():
+            return JSONResponse({"detail": "sign in first"}, status_code=401)
+
+        # Named by capability rather than by role, because the role is our word
+        # for it and the capability is the thing they were trying to do.
+        detail = {
+            Capability.EXECUTE: (
+                "sending this request is an operator action. It spends the "
+                "request budget and reaches a third party's production system."
+            ),
+            Capability.MANAGE_SECRETS: (
+                "declaring a credential reference is an admin action."
+            ),
+            Capability.MANAGE_CONNECTIONS: (
+                "connecting a warehouse or a destination is an admin action."
+            ),
+            Capability.MANAGE_MEMBERS: "managing members is an admin action.",
+            Capability.PUBLISH: (
+                "credentialing an API into the Store is an admin action. "
+                "Publishing is the team saying this configuration is what it "
+                "claims to be, and a word anybody can give is not worth anything."
+            ),
+            Capability.MANAGE_ORGANISATION: (
+                "this is an owner action: it changes who has access to the "
+                "organisation itself, not what is inside it."
+            ),
+        }.get(needed, f"this action requires {needed}.")
+        return JSONResponse({"detail": detail}, status_code=403)
 
     @app.middleware("http")
     async def _telemetry(request: Request, call_next):
@@ -739,6 +901,19 @@ def create_app(root: Path | None = None) -> FastAPI:
             # With no accounts there is one local operator with every privilege.
             # Said explicitly so the interface does not have to infer it.
             "is_admin": user.is_admin if user else True,
+            # What this person may actually do, resolved once by the same
+            # function the middleware uses. The interface asks rather than
+            # deriving it from a role name: a button that is drawn and then
+            # refused is a worse answer than a button that says why it is off,
+            # and two implementations of "may they" would drift on the first
+            # role anybody adds.
+            "capabilities": sorted(_caller_capabilities(request)),
+            "platform_role": getattr(user, "platform_role", None) if user else None,
+            "platform_capabilities": sorted(
+                platform_capabilities_for(
+                    getattr(user, "platform_role", None) if user else None
+                )
+            ),
             # Which doors this build can offer. All of them are configuration of
             # the machine, not of the workspace, so the interface asks rather
             # than showing a button that cannot work.
@@ -1132,6 +1307,140 @@ def create_app(root: Path | None = None) -> FastAPI:
     def library(request: Request) -> dict[str, Any]:
         """My library, the Store, and what is waiting to be reviewed."""
         return workbench.library(signed_in(request))
+
+    # -- invitations --------------------------------------------------------
+    #
+    # Open, and they have to be: somebody arriving on an invitation link has no
+    # account yet, so requiring one would close the only door into a tenant that
+    # was just provisioned for them. The token is the credential, and it is
+    # matched against a digest — the raw value exists in one inbox and nowhere
+    # in this system.
+
+    @app.get("/api/invitations/{token}")
+    def read_invitation(token: str) -> dict[str, Any]:
+        """What this link is for, so the page can say so before asking anything."""
+        offer = invitations.describe(workbench.root, token)
+        if offer is None:
+            # Deliberately the same answer a spent link gets. Distinguishing
+            # "never existed" from "already used" helps somebody guessing more
+            # than it helps somebody holding a real link.
+            raise HTTPException(404, "this invitation link is not one we issued")
+        return offer.to_json()
+
+    @app.post("/api/invitations/{token}/accept")
+    def accept_invitation(token: str, payload: AcceptInvitationPayload) -> dict[str, Any]:
+        """Arrive as the person the invitation was addressed to.
+
+        The address is the invitation's, never the caller's choice: the token is
+        a bearer credential for one seat, and a forwarded link must not become a
+        second way into the organisation.
+        """
+        if not accounts.available(workbench.root):
+            raise HTTPException(
+                400,
+                "accepting an invitation needs the database extra: "
+                "pip install -e '.[db]', then restart.",
+            )
+        try:
+            account = invitations.accept(
+                workbench.root, token,
+                password=payload.password, confirmation=payload.confirmation,
+                name=payload.name,
+            )
+        except invitations.InvitationRefused as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except accounts.SignUpRefused as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+        return {
+            "email": account.email,
+            "detail": f"welcome, {account.name}. You can sign in now.",
+        }
+
+    # -- the platform console ----------------------------------------------
+    #
+    # Metadata about customers, never customers' data. Enforced twice and the
+    # second one is the one that holds: these handlers query platform tables
+    # only, and the database role a console deployment connects as has no
+    # privilege on any workspace-scoped table at all — see
+    # `lab.db.engine.apply_console_grants` and `tests/test_console.py`.
+    #
+    # Read-only. Provisioning a tenant and granting somebody access are writes
+    # with consequences, and they stay on the CLI where a shell is the gate.
+    # When there is a reason to put them on a screen there will also be a
+    # confirmation flow worth designing.
+
+    def _platform_engine():
+        engine = app.state.telemetry_engine
+        if engine is None:
+            raise HTTPException(503, "the console needs a database; none is configured")
+        return engine
+
+    @app.get("/api/platform/organisations")
+    def platform_organisations() -> dict[str, Any]:
+        """Which customers exist, and how much of the estate each one is."""
+        from sqlalchemy import func, select
+
+        from lab.db.engine import session_scope
+        from lab.db.models import Organisation, Workspace, WorkspaceMember
+
+        with session_scope(_platform_engine()) as session:
+            rows = session.execute(
+                select(
+                    Organisation.slug, Organisation.name, Organisation.created_at,
+                    func.count(func.distinct(Workspace.id)),
+                    func.count(func.distinct(WorkspaceMember.id)),
+                )
+                .join(Workspace, Workspace.organisation_id == Organisation.id, isouter=True)
+                .join(
+                    WorkspaceMember,
+                    WorkspaceMember.workspace_id == Workspace.id,
+                    isouter=True,
+                )
+                .group_by(Organisation.slug, Organisation.name, Organisation.created_at)
+                .order_by(Organisation.slug)
+            ).all()
+
+        return {"organisations": [
+            {
+                "slug": slug, "name": name,
+                "created_at": created.isoformat() if created else None,
+                "workspaces": int(workspaces), "members": int(members),
+            }
+            for slug, name, created, workspaces, members in rows
+        ]}
+
+    @app.get("/api/platform/access")
+    def platform_access() -> dict[str, Any]:
+        """Who has been let into which customer, until when, and why.
+
+        The reason the grant carries a reason: this list is the thing somebody
+        reviews, and a grant nobody had to justify is a grant nobody will.
+        """
+        from sqlalchemy import select
+
+        from lab.access.permissions import grant_is_live
+        from lab.db.engine import session_scope
+        from lab.db.models import AppUser, StaffGrant, Workspace
+
+        with session_scope(_platform_engine()) as session:
+            rows = session.execute(
+                select(StaffGrant, AppUser.email, Workspace.slug)
+                .join(AppUser, AppUser.id == StaffGrant.user_id, isouter=True)
+                .join(Workspace, Workspace.id == StaffGrant.workspace_id, isouter=True)
+                .order_by(StaffGrant.expires_at.desc())
+            ).all()
+            grants = [
+                {
+                    "email": email, "workspace": workspace, "level": grant.level,
+                    "reason": grant.reason,
+                    "expires_at": grant.expires_at.isoformat(),
+                    "live": grant_is_live(grant),
+                }
+                for grant, email, workspace in rows
+            ]
+
+        return {"grants": grants, "live": sum(1 for g in grants if g["live"])}
 
     @app.post("/api/library/{api_id}/submit")
     def submit_api(api_id: str, request: Request, payload: ReviewPayload | None = None):

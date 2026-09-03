@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from lab.db.models import WORKSPACE_SCOPED, Base
+from lab.db.models import CONSOLE_READABLE, WORKSPACE_SCOPED, Base
 
 #: SQLite file name, when no URL is configured. Beside the workspace it mirrors,
 #: because that is the thing it is a mirror *of*.
@@ -106,6 +106,82 @@ def supports_row_level_security(engine: Any) -> bool:
     return engine.dialect.name == "postgresql"
 
 
+def bypasses_row_level_security(engine: Any) -> bool:
+    """Whether the connecting role ignores row security no matter what we write.
+
+    There are three exemptions from row-level security and ``FORCE`` only closes
+    one of them:
+
+    ``owner``
+        Closed by ``FORCE ROW LEVEL SECURITY``, which
+        :func:`apply_row_level_security` sets.
+    ``SUPERUSER``
+        **Not closeable.** A superuser ignores every policy on every table.
+    ``BYPASSRLS``
+        **Not closeable.** Same.
+
+    So the most careless connection string possible — the cluster's bootstrap
+    superuser, which is what most quick-start instructions hand you — has no
+    isolation at all, however carefully the policies were written. Nothing in
+    the schema can detect that; only asking the database can, which is what this
+    does. Callers are expected to say so out loud rather than assume.
+    """
+    if not supports_row_level_security(engine):
+        return False
+    from sqlalchemy import text  # noqa: PLC0415
+
+    with engine.connect() as connection:
+        row = connection.execute(text(
+            "select rolsuper or rolbypassrls from pg_roles "
+            "where rolname = current_user"
+        )).scalar()
+    return bool(row)
+
+
+#: The workspace an event belongs to when nothing else does.
+#:
+#: ``input_event.workspace_id`` is the column row-level security filters on, and
+#: an isolation column cannot be NULL: ``NULL = 42`` is NULL rather than false,
+#: so a NULL-workspace row is invisible to every scoped query and — once the
+#: policy is enforced — rejected on insert too. The alternative, a policy branch
+#: for ``workspace_id IS NULL``, makes those rows visible to *every* tenant,
+#: which is only safe if they can never carry tenant data. They can: an event
+#: recorded before ``bench db sync`` has run still holds the URL somebody typed.
+#:
+#: So "unattributed" is a workspace rather than an absence. That is deliberately
+#: a different idiom from ``run.project_id``, where NULL does mean unattributed —
+#: the difference is that this column is the one tenancy is enforced on.
+UNATTRIBUTED_SLUG = "system-unattributed"
+
+#: Looked up once per engine. Every recorded event would otherwise pay a SELECT.
+_unattributed: dict[str, int] = {}
+
+
+def ensure_unattributed_workspace(engine: Any) -> int:
+    """Create the unattributed workspace if it is not there, and return its id."""
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from lab.db.models import Workspace  # noqa: PLC0415
+
+    with session_scope(engine) as session:
+        found = session.execute(
+            select(Workspace.id).filter_by(slug=UNATTRIBUTED_SLUG)
+        ).scalar_one_or_none()
+        if found is not None:
+            return int(found)
+        row = Workspace(name="Unattributed", slug=UNATTRIBUTED_SLUG)
+        session.add(row)
+        session.flush()
+        return int(row.id)
+
+
+def unattributed_workspace_id(engine: Any) -> int:
+    key = str(engine.url)
+    if key not in _unattributed:
+        _unattributed[key] = ensure_unattributed_workspace(engine)
+    return _unattributed[key]
+
+
 def create_all(engine: Any) -> None:
     """Create the tables, and on PostgreSQL the policies that isolate them.
 
@@ -115,6 +191,7 @@ def create_all(engine: Any) -> None:
     that nobody has run twice.
     """
     Base.metadata.create_all(engine)
+    ensure_unattributed_workspace(engine)
     if supports_row_level_security(engine):
         apply_row_level_security(engine)
 
@@ -125,18 +202,62 @@ def apply_row_level_security(engine: Any) -> None:
     ``app.workspace_id`` is set per transaction by :func:`session_scope`. A
     session that never sets it sees nothing at all, which is the correct
     behaviour for a query that has not said whose data it wants.
+
+    **``FORCE``, not just ``ENABLE``, and that word is the whole thing.**
+    ``ENABLE ROW LEVEL SECURITY`` exempts the table's *owner* from its own
+    policies. An installation whose application connects with the role that ran
+    ``bench db init`` — which is the obvious way to deploy this, and what a
+    single ``LAB_DATABASE_URL`` invites — would therefore have every policy
+    silently do nothing, and one customer would read another's rows. ``FORCE``
+    removes the exemption, so a deployment that gets the roles wrong still fails
+    closed.
+
+    **``FORCE`` is necessary and not sufficient.** It closes the owner exemption
+    and cannot touch the other two: a ``SUPERUSER`` or a ``BYPASSRLS`` role
+    ignores every policy here, and no DDL can prevent that. The application must
+    therefore connect as a role with neither — see
+    :func:`bypasses_row_level_security`, which asks, and ``bench db init``, which
+    says so in red when the answer is yes.
+
+    The policy has no ``WITH CHECK`` of its own, so PostgreSQL uses ``USING`` for
+    writes too: a session may only insert rows into the workspace it is scoped
+    to. That is why :func:`~lab.db.sync.sync_workspace` opens a scoped
+    transaction and why telemetry resolves :data:`UNATTRIBUTED_SLUG` before
+    writing — both would otherwise be refused rather than leak.
     """
     from sqlalchemy import text  # noqa: PLC0415
 
     with engine.begin() as connection:
         for table in WORKSPACE_SCOPED:
             connection.execute(text(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"))
+            connection.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
             connection.execute(text(f"DROP POLICY IF EXISTS {table}_isolation ON {table}"))
             connection.execute(text(
                 f"CREATE POLICY {table}_isolation ON {table} USING "
                 f"(workspace_id = NULLIF(current_setting('app.workspace_id', true), '')"
                 f"::bigint)"
             ))
+
+
+def apply_console_grants(engine: Any, role: str = "console") -> None:
+    """Give the console role SELECT on the estate, and nothing anywhere else.
+
+    Revokes first, so running this after a table is added does not silently
+    leave a grant somebody got from ``ALL TABLES`` earlier. The revoke is the
+    important half: a console that gains read on a customer table by accident
+    is exactly the failure this is built to make impossible, and a grant that
+    only ever adds cannot prevent it.
+
+    PostgreSQL only. On SQLite there are no roles, and the CLI says so out loud
+    rather than letting anybody believe a laptop file is enforcing this.
+    """
+    from sqlalchemy import text  # noqa: PLC0415
+
+    with engine.begin() as connection:
+        connection.execute(text(f"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {role}"))
+        connection.execute(text(f"GRANT USAGE ON SCHEMA public TO {role}"))
+        for table in CONSOLE_READABLE:
+            connection.execute(text(f"GRANT SELECT ON {table} TO {role}"))
 
 
 @contextmanager

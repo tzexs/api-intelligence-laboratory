@@ -177,7 +177,7 @@ def run_api(
                 break
 
         store.commit()
-        recorder.finalise(budget.snapshot(), selected)
+        recorder.finalise(budget.snapshot(), selected, aborted=aborted)
 
     return RunOutcome(
         api_id=spec.id,

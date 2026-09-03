@@ -33,6 +33,27 @@ snowflake = [
 ]
 db = [
     "sqlalchemy>=2.0",
+    # Migrations. `create_all` adds missing tables and silently ignores changed
+    # columns, which is fine for a schema nobody has deployed and a data-loss
+    # bug the moment one exists. See Proposal 0007, R4.
+    "alembic>=1.14",
+]
+# The PostgreSQL driver, separate from `db` because most installs point
+# LAB_DATABASE_URL at nothing and use the SQLite file beside the workspace.
+# Needed for `tests/test_tenancy.py`, which is the only place row-level security
+# can actually be exercised — see compose.yaml.
+postgres = [
+    "psycopg[binary]>=3.2",
+]
+# Cache, the revocation denylist, and the run queue. Optional because every one
+# of those has a correct single-process fallback — see lab/platform/.
+redis = [
+    "redis>=5.0",
+]
+# Object storage for uploaded documents. `boto3` is already an optional
+# dependency for AWS Secrets Manager; this names the second reason to want it.
+s3 = [
+    "boto3>=1.35",
 ]
 
 [project.scripts]
@@ -44,6 +65,16 @@ lab = "lab.cli:app"
 bench = "lab.bench.cli:app"
 
 [dependency-groups]
+# What `bench serve` needs to answer a request, as opposed to what a developer
+# needs. A *group* rather than an extra, and the distinction is not cosmetic:
+# `uv sync` installs default groups and no extras, so anything the running
+# application needs has to live here. It did not, and the failure was the worst
+# available shape — `create_app` succeeded, the port opened, and every request
+# after that raised `ModuleNotFoundError: sqlalchemy`. A startup log does not
+# show that.
+#
+# Self-referential so the version constraints stay declared once, in the extras.
+app = ["api-intelligence-laboratory[db,workbench]"]
 dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
@@ -52,6 +83,13 @@ dev = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
 ]
+
+[tool.uv]
+# `dev` is uv's default; `app` is here so a plain `uv sync` produces an install
+# that can actually serve. The database drivers stay extras — `postgres`,
+# `redis` and `s3` are deployment choices with working fallbacks, and none of
+# them is needed to answer a request.
+default-groups = ["dev", "app"]
 
 [build-system]
 requires = ["hatchling"]
@@ -83,3 +121,10 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 "lab/workbench/app.py" = ["B008"]
 # Test data and assertion messages read better unwrapped.
 "tests/*" = ["E501"]
+# Alembic writes the body of a revision, and it does not wrap. A `batch_op`
+# call carrying a column definition and a check constraint is one long line
+# because autogenerate emitted it that way, and rewrapping it by hand makes the
+# next `alembic revision --autogenerate` produce a diff against our formatting
+# rather than against the schema. Only the line length is forgiven —
+# `script.py.mako` was fixed so everything else in a new revision starts clean.
+"lab/db/migrations/versions/*" = ["E501"]

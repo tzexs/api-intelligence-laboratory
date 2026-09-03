@@ -241,7 +241,9 @@ def run_endpoints(
             if outcome.aborted:
                 break
 
-        recorder.finalise(budget.snapshot(), [e.id for e in experiments])
+        recorder.finalise(
+            budget.snapshot(), [e.id for e in experiments], aborted=outcome.aborted
+        )
 
     # The manifest the recorder writes describes the run; this adds what the
     # bench specifically needs to reproduce it.

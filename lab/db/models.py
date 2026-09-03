@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -37,7 +38,14 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    declared_attr,
+    mapped_column,
+    relationship,
+)
 from sqlalchemy.types import JSON
 
 #: SQLite has one integer type and calls it INTEGER; only an INTEGER PRIMARY KEY
@@ -45,15 +53,23 @@ from sqlalchemy.types import JSON
 #: BIGINT and mean INTEGER on SQLite -- one machine and a product, same code.
 BigId = BigInteger().with_variant(Integer, "sqlite")
 
+#: The same trick for documents. Generic ``JSON`` renders as PostgreSQL's ``json``
+#: type, which stores the source text and supports no index -- so a query over
+#: ``api_shape.protocols`` or ``observation.findings`` is a sequential scan and a
+#: reparse per row. ``jsonb`` is the one that can be GIN-indexed and asked
+#: ``@>``, and those columns exist to be asked. SQLite keeps plain ``JSON``,
+#: which it stores as TEXT either way.
+Json = JSON().with_variant(JSONB(), "postgresql")
+
 
 def now() -> datetime:
     return datetime.now(UTC)
 
 
 class Base(DeclarativeBase):
-    """Shared metadata. JSON is portable: JSONB on PostgreSQL, TEXT on SQLite."""
+    """Shared metadata. Documents are portable: JSONB on PostgreSQL, TEXT on SQLite."""
 
-    type_annotation_map = {dict: JSON, list: JSON}
+    type_annotation_map = {dict: Json, list: Json}
 
 
 class Row(Base):
@@ -62,6 +78,72 @@ class Row(Base):
     __abstract__ = True
 
     id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+
+
+#: What a person may be in a workspace. Closed and ordered by capability, the
+#: same discipline the predicate vocabulary follows: adding a member requires a
+#: case that cannot be expressed without it.
+#:
+#: The split that earns its place is ``member`` / ``operator``, and it is
+#: specific to this product rather than borrowed: ``bench plan`` builds the exact
+#: request and **sends nothing**; ``bench run`` sends. That boundary is already
+#: in the code, and these roles make it a permission as well.
+#:
+#: Kept in step with :mod:`lab.access.model` by ``tests/test_permissions.py``
+#: rather than imported from it — that module pulls in the whole runtime secrets
+#: stack, and the schema should not need it to describe a column.
+VIEWER = "viewer"        #: Reads. Runs nothing.
+MEMBER = "member"        #: Edits configuration. Dry-run only.
+OPERATOR = "operator"    #: Executes against real APIs, and writes to destinations.
+ADMIN = "admin"          #: Also secrets, connections and members.
+OWNER = "owner"          #: Organisation level. The only one that may publish.
+
+WORKSPACE_ROLES: tuple[str, ...] = (VIEWER, MEMBER, OPERATOR, ADMIN, OWNER)
+
+#: What somebody who works for the platform may be. NULL is the third value and
+#: the common one: it means this person works for a customer.
+#:
+#: `support` gives away nothing on its own — it makes somebody *eligible* for a
+#: :class:`StaffGrant` and lets them read platform metadata. `admin` adds
+#: provisioning and granting. Neither reads customer data.
+SUPPORT = "support"
+PLATFORM_ADMIN = "admin"
+
+PLATFORM_ROLES: tuple[str, ...] = (SUPPORT, PLATFORM_ADMIN)
+
+
+def _role_check(column: str, name: str) -> CheckConstraint:
+    """The closed vocabulary, enforced where it cannot be argued with.
+
+    A free-string role column is a permission system arrived at by typo.
+    """
+    members = ", ".join(f"'{role}'" for role in WORKSPACE_ROLES)
+    return CheckConstraint(f"{column} in ({members})", name=name)
+
+
+class Attributed:
+    """``created_by`` and ``updated_by``, for the rows a person makes.
+
+    Nullable and ``SET NULL`` for the reason everything else here is: people
+    leave, and "created by somebody who is gone" is a state to render rather
+    than an error to raise. It also covers every row that already existed before
+    anybody was being recorded.
+
+    Denormalised on purpose. "Who configured this API" is drawn next to the API,
+    and it should not be a scan of the change log to find out.
+    """
+
+    @declared_attr
+    def created_by_id(cls) -> Mapped[int | None]:  # noqa: N805
+        return mapped_column(
+            BigId, ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
+        )
+
+    @declared_attr
+    def updated_by_id(cls) -> Mapped[int | None]:  # noqa: N805
+        return mapped_column(
+            BigId, ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -99,7 +181,7 @@ class AppUser(Row):
     user_key: Mapped[str] = mapped_column(String(80))
     name: Mapped[str] = mapped_column(Text)
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)
-    role: Mapped[str] = mapped_column(String(16), default="user")
+    role: Mapped[str] = mapped_column(String(16), default=OPERATOR)
     #: Where a *declared* account's password lives — the file-based accounts the
     #: workbench started with, whose value is in a shell or a vault. Empty for an
     #: account somebody signed up for, which has no reference to name.
@@ -119,6 +201,22 @@ class AppUser(Row):
     #: only one it can use: an account created by Google has no password to
     #: verify, and saying so beats a hash of empty string.
     auth_provider: Mapped[str] = mapped_column(String(16), default="local")
+    #: Which platform role this person holds, or NULL — and NULL is almost every
+    #: row, because it means "works for a customer".
+    #:
+    #: **A second axis, not a second spelling of `role`.** `role` above is what
+    #: somebody may do *inside a workspace*; this is what they may do to the
+    #: platform itself. They were confusing because they shared a vocabulary and
+    #: a column name, not because one was redundant.
+    #:
+    #: It grants **no access to customer data**. `support` is eligible to hold a
+    #: :class:`StaffGrant` and can read platform metadata; `admin` can also
+    #: provision tenants and grant that access. Reading a customer's
+    #: configuration still goes through a grant that expires and says why —
+    #: including for `admin`. A platform role that could read any tenant would
+    #: make the grant decoration, which is the same argument that keeps the
+    #: person who provisions a tenant out of it.
+    platform_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
     #: NULL until the person clicked the link in their email. Sign-in refuses
     #: while it is NULL — an unverified address is a claim, not an identity.
     email_confirmed_at: Mapped[datetime | None] = mapped_column(
@@ -131,6 +229,10 @@ class AppUser(Row):
     sessions: Mapped[list[Session]] = relationship(back_populates="user")
 
     __table_args__ = (
+        CheckConstraint(
+            "platform_role is null or platform_role in ('support', 'admin')",
+            name="ck_app_user_platform_role",
+        ),
         UniqueConstraint("organisation_id", "user_key", name="uq_user_key"),
         # Nullable, so several accounts may have no address; unique when set,
         # because Google sign-in matches on it and two matches would be a
@@ -253,10 +355,11 @@ class WorkspaceMember(Row):
     user_id: Mapped[int] = mapped_column(
         BigId, ForeignKey("app_user.id", ondelete="CASCADE")
     )
-    role: Mapped[str] = mapped_column(String(16), default="user")
+    role: Mapped[str] = mapped_column(String(16), default=OPERATOR)
 
     __table_args__ = (
         UniqueConstraint("workspace_id", "user_id", name="uq_workspace_member"),
+        _role_check("role", "ck_workspace_member_role"),
     )
 
 
@@ -265,7 +368,7 @@ class WorkspaceMember(Row):
 # ---------------------------------------------------------------------------
 
 
-class SecretRef(Row):
+class SecretRef(Attributed, Row):
     """A credential reference. Never a credential."""
 
     __tablename__ = "secret_ref"
@@ -283,7 +386,7 @@ class SecretRef(Row):
     )
 
 
-class Api(Row):
+class Api(Attributed, Row):
     """One API's configuration. The corpus entry, mirrored."""
 
     __tablename__ = "api"
@@ -364,7 +467,7 @@ class Endpoint(Row):
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     pagination_style: Mapped[str | None] = mapped_column(String(32), nullable=True)
     pagination_basis: Mapped[str | None] = mapped_column(String(24), nullable=True)
-    response_formats: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    response_formats: Mapped[list | None] = mapped_column(Json, nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
@@ -410,9 +513,9 @@ class ApiShape(Row):
         BigId, ForeignKey("api.id", ondelete="CASCADE"), unique=True
     )
     endpoint_count: Mapped[int] = mapped_column(Integer, default=0)
-    protocols: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    pagination: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    response_formats: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    protocols: Mapped[dict | None] = mapped_column(Json, nullable=True)
+    pagination: Mapped[dict | None] = mapped_column(Json, nullable=True)
+    response_formats: Mapped[dict | None] = mapped_column(Json, nullable=True)
     refreshed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
     api: Mapped[Api] = relationship(back_populates="shape")
@@ -435,7 +538,7 @@ class Specification(Row):
     api: Mapped[Api] = relationship(back_populates="specifications")
 
 
-class Profile(Row):
+class Profile(Attributed, Row):
     """An authentication profile: what we can present, by reference."""
 
     __tablename__ = "auth_profile"
@@ -461,7 +564,7 @@ class Profile(Row):
 
 
 
-class Connection(Row):
+class Connection(Attributed, Row):
     """How a system data is read *out* of is reached. Never a credential.
 
     One table for both directions, because they were the same shape: an
@@ -485,7 +588,7 @@ class Connection(Row):
     #: source | destination. One entity, two directions.
     direction: Mapped[str] = mapped_column(String(16), default="source")
     type: Mapped[str] = mapped_column(String(32), default="snowflake")
-    config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    config: Mapped[dict | None] = mapped_column(Json, nullable=True)
     #: A reference, never a value — the same property the file has. There is no
     #: FK to auth_profile any more: a connection names its own credential.
     secret_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -500,7 +603,7 @@ class Connection(Row):
     )
 
 
-class SourceDataset(Row):
+class SourceDataset(Attributed, Row):
     """One saved query, and the connection it runs on.
 
     Named ``SourceDataset`` in Python and ``dataset`` in SQL. The class name
@@ -540,7 +643,7 @@ class SourceDataset(Row):
 # ---------------------------------------------------------------------------
 
 
-class Project(Row):
+class Project(Attributed, Row):
     """An investigation. ``status`` carries the pause lock."""
 
     __tablename__ = "project"
@@ -552,7 +655,7 @@ class Project(Row):
     name: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(16), default="active")
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    tags: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    tags: Mapped[list | None] = mapped_column(Json, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
@@ -608,7 +711,7 @@ class ProjectDestination(Row):
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
-class SavedRequest(Row):
+class SavedRequest(Attributed, Row):
     """The caller layer, persisted. Never a snapshot of the endpoint."""
 
     __tablename__ = "saved_request"
@@ -626,8 +729,8 @@ class SavedRequest(Row):
     auth_profile_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("auth_profile.id", ondelete="SET NULL"), nullable=True
     )
-    parameters: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    headers: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    parameters: Mapped[dict | None] = mapped_column(Json, nullable=True)
+    headers: Mapped[dict | None] = mapped_column(Json, nullable=True)
     accept: Mapped[str | None] = mapped_column(String(120), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -639,7 +742,7 @@ class SavedRequest(Row):
     )
 
 
-class Plan(Row):
+class Plan(Attributed, Row):
     """A source, a destination, and the decision a person confirmed."""
 
     __tablename__ = "plan"
@@ -686,11 +789,33 @@ class Run(Row):
     )
     project_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
     saved_request_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    #: Which plan asked for it, when one did. A key rather than a foreign key,
+    #: for the same reason `saved_request_key` is: a run has to outlive the plan
+    #: that caused it. It is also what lets a *queued* run be executed later —
+    #: the queue carries an id, and the row has to say what to do with it.
+    plan_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
     user_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
     )
     run_key: Mapped[str] = mapped_column(String(64))
     dry_run: Mapped[bool] = mapped_column(Boolean, default=False)
+    #: queued | running | succeeded | failed | cancelled.
+    #:
+    #: Every run recorded so far was executed inline and was therefore already
+    #: over by the time anybody could read the row, so the column would have been
+    #: derivable from `finished_at`. It stops being derivable the moment a run is
+    #: queued: `queued` and `running` are different facts, and a run that failed
+    #: to start never gets a `finished_at` at all.
+    status: Mapped[str] = mapped_column(String(16), default="succeeded")
+    #: manual | scheduled | api | agent. Who or what asked for it. The reason
+    #: this is not inferable from `user_id` is that a scheduled run has no user
+    #: and is not the same thing as an unattributed one.
+    trigger: Mapped[str] = mapped_column(String(16), default="manual")
+    #: Set when a queued run failed before it could record anything else.
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    queued_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     request_count: Mapped[int] = mapped_column(Integer, default=0)
     started_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -706,6 +831,9 @@ class Run(Row):
     __table_args__ = (
         UniqueConstraint("workspace_id", "api_key", "run_key", name="uq_run_key"),
         Index("ix_run_started", "started_at"),
+        # The queue's own query: "what is waiting". Partial would be tighter,
+        # but this stays one index that works on SQLite too.
+        Index("ix_run_status", "status", "queued_at"),
     )
 
 
@@ -739,7 +867,7 @@ class Observation(Row):
     endpoint_key: Mapped[str | None] = mapped_column(String(160), nullable=True)
     experiment: Mapped[str | None] = mapped_column(String(40), nullable=True)
     outcome: Mapped[str | None] = mapped_column(String(24), nullable=True)
-    findings: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    findings: Mapped[dict | None] = mapped_column(Json, nullable=True)
 
     run: Mapped[Run] = relationship(back_populates="observations")
 
@@ -762,6 +890,239 @@ class Load(Row):
 
 
 # ---------------------------------------------------------------------------
+# The exceptions — invitations, and platform access into a customer's workspace
+# ---------------------------------------------------------------------------
+
+
+class Invitation(Row):
+    """Somebody asked to join, by email, before they have an account.
+
+    The owner is whoever created the organisation and is not expected to do the
+    work; electing somebody of nearly equal standing has to be possible with an
+    email address and nothing else. That is what this table is.
+
+    The token is a digest, like a session's and like an email verification's: the
+    value that lands in somebody's inbox is a credential, and a table of live
+    invitations is a table worth stealing.
+    """
+
+    __tablename__ = "invitation"
+
+    organisation_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("organisation.id", ondelete="CASCADE")
+    )
+    #: NULL means "into the organisation"; set means "into this one workspace".
+    workspace_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("workspace.id", ondelete="CASCADE"), nullable=True
+    )
+    email: Mapped[str] = mapped_column(String(320))
+    #: What they become on accepting. Constrained to the closed vocabulary, so an
+    #: invitation cannot smuggle in a role that does not exist.
+    role: Mapped[str] = mapped_column(String(16), default=MEMBER)
+    invited_by_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
+    )
+    token_hash: Mapped[bytes] = mapped_column(LargeBinary(32), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    accepted_user_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
+    )
+
+    __table_args__ = (
+        _role_check("role", "ck_invitation_role"),
+        Index("ix_invitation_email", "email"),
+    )
+
+
+class StaffGrant(Row):
+    """One platform employee, one customer workspace, until a date.
+
+    **The most dangerous row in this schema, and the design is what makes it
+    survivable.** Reading somebody else's workspace is the single exception to
+    the rule everything else enforces, so it is a row rather than a role: it
+    names who, which workspace, until when, why, and who allowed it.
+
+    Three properties, and each is load-bearing:
+
+    ``expires_at`` is NOT NULL
+        There are no permanent grants. Access that never expires becomes, within
+        a year, the sum of everything anybody ever needed once.
+    ``reason`` is NOT NULL
+        A grant nobody had to justify is a grant nobody will review.
+    ``level`` is ``read`` and nothing else, today
+        Diagnosing covers nearly all real support, and it is the only version
+        that is easy to defend to the customer whose data it is.
+
+    **This does not weaken row-level security.** It is not a bypass and grants no
+    database privilege: it decides which ``workspace_id`` a session may be
+    scoped to. The policy still runs, unchanged, on every row.
+
+    Deliberately **not** in :data:`WORKSPACE_SCOPED`. It is read in order to
+    decide what a session may scope to, so a policy on it would have to be
+    satisfied before the thing it decides had been decided.
+
+    Held only by somebody with a ``platform_role``. That role on its own grants
+    nothing here — it makes a person *eligible*, and this row is the access.
+    """
+
+    __tablename__ = "staff_grant"
+
+    user_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("app_user.id", ondelete="CASCADE")
+    )
+    workspace_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("workspace.id", ondelete="CASCADE")
+    )
+    granted_by_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
+    )
+    #: `read` today, and the column exists so widening it later is a value rather
+    #: than a migration. Anything above read has to be in the customer contract.
+    level: Mapped[str] = mapped_column(String(16), default="read")
+    reason: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        CheckConstraint("level in ('read')", name="ck_staff_grant_level"),
+        Index("ix_staff_grant_user", "user_id", "workspace_id"),
+    )
+
+
+class Document(Row):
+    """A file somebody uploaded — API documentation, most of the time.
+
+    Its own table rather than a ``specification`` row, because the useful case is
+    the one where the API does not exist yet: somebody uploads what they have,
+    something reads it, and the API comes out of that. ``specification.api_id``
+    is not nullable and should not become so — it describes a document acquired
+    *for* an API that is already in the corpus, which is a different thing.
+
+    **The bytes are not here.** ``storage_key`` names where they are, the same
+    way every credential in this schema is named rather than copied, and
+    ``sha256`` is what makes the reference verifiable.
+    """
+
+    __tablename__ = "document"
+
+    workspace_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("workspace.id", ondelete="CASCADE")
+    )
+    #: Nullable, and that is the point: attach it later, or never.
+    api_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("api.id", ondelete="SET NULL"), nullable=True
+    )
+    filename: Mapped[str] = mapped_column(Text)
+    content_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    byte_length: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sha256: Mapped[str] = mapped_column(String(64))
+    #: Where the bytes live, in whichever backend is configured — an S3 key or a
+    #: path under the workspace. Content-addressed, so the same file uploaded
+    #: twice is stored once.
+    storage_key: Mapped[str] = mapped_column(Text)
+    uploaded_by_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "sha256", name="uq_document_sha"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Audit — what changed, and who changed it
+# ---------------------------------------------------------------------------
+
+
+class ChangeEvent(Row):
+    """One change somebody made, and the identity behind it.
+
+    **Not** :class:`InputEvent`. The two look alike and carry opposite
+    guarantees, which is why they are two tables:
+
+    ``input_event``
+        what somebody *tried*, abandoned attempts included; a failed write is
+        swallowed, because telemetry that breaks a create flow is worse than no
+        telemetry; kept for twelve months and then aggregated.
+    ``change_event``
+        what actually *changed*; a failed write **fails the operation**, because
+        an audit trail with holes in it is not an audit trail; kept as long as
+        the account it belongs to.
+
+    One table cannot hold both, and merging them means either the audit trail is
+    deleted at twelve months or the research table is kept forever.
+    """
+
+    __tablename__ = "change_event"
+
+    workspace_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("workspace.id", ondelete="CASCADE")
+    )
+    #: Nullable and SET NULL: a person can be deleted and their changes stay.
+    #: That is the entire point of an audit trail.
+    actor_user_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
+    )
+    #: Reserved for the day an agent acts inside the product — Proposal 0006.
+    #: A plain id rather than a foreign key, because the `agent` table does not
+    #: exist yet and should not be created for a caller that does not exist.
+    actor_agent_id: Mapped[int | None] = mapped_column(BigId, nullable=True)
+    #: Kept beside the id, the way every other reference in this schema is, so
+    #: the trail survives the person's row being deleted.
+    actor_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    object_type: Mapped[str] = mapped_column(String(32))
+    object_id: Mapped[int | None] = mapped_column(BigId, nullable=True)
+    object_key: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    #: created | updated | deleted | member_added | member_removed | role_changed
+    action: Mapped[str] = mapped_column(String(24))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    fields: Mapped[list[ChangeField]] = relationship(
+        back_populates="event", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        Index("ix_change_event_object", "object_type", "object_key"),
+        Index("ix_change_event_at", "at"),
+        Index("ix_change_event_actor", "actor_user_id"),
+    )
+
+
+class ChangeField(Row):
+    """One field that changed, before and after.
+
+    Values pass the same :func:`lab.db.telemetry.classify` as telemetry does:
+    enums, hosts, URLs, numbers and references verbatim, free text hashed, and
+    anything credential-shaped refused. **An audit trail is not a reason to
+    start storing secrets** — "who changed the API key reference, and when" is
+    answerable without ever holding a value, and two digests differing is proof
+    that something changed without saying what it became.
+    """
+
+    __tablename__ = "change_field"
+
+    event_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("change_event.id", ondelete="CASCADE")
+    )
+    field: Mapped[str] = mapped_column(String(80))
+    value_class: Mapped[str] = mapped_column(String(16))
+    from_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    to_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    from_hash: Mapped[bytes | None] = mapped_column(LargeBinary(32), nullable=True)
+    to_hash: Mapped[bytes | None] = mapped_column(LargeBinary(32), nullable=True)
+
+    event: Mapped[ChangeEvent] = relationship(back_populates="fields")
+
+
+# ---------------------------------------------------------------------------
 # Telemetry — what somebody typed on the way there
 # ---------------------------------------------------------------------------
 
@@ -776,8 +1137,15 @@ class InputEvent(Row):
 
     __tablename__ = "input_event"
 
-    workspace_id: Mapped[int | None] = mapped_column(
-        BigId, ForeignKey("workspace.id", ondelete="CASCADE"), nullable=True
+    #: NOT NULL, unlike every other "we do not know" column in this schema, and
+    #: the exception is on purpose: this is the column row-level security
+    #: filters on. ``NULL = 42`` is NULL rather than false, so a NULL here is a
+    #: row no scoped query can ever see and no enforced policy will accept. An
+    #: event nobody can attribute goes to the workspace named by
+    #: ``lab.db.engine.UNATTRIBUTED_SLUG`` — "unattributed" is a workspace here,
+    #: not an absence.
+    workspace_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("workspace.id", ondelete="CASCADE")
     )
     user_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
@@ -831,7 +1199,33 @@ class InputField(Row):
 #: applied to. Everything else reaches its workspace through a parent.
 WORKSPACE_SCOPED: tuple[str, ...] = (
     "api", "project", "secret_ref", "auth_profile", "connection", "run",
-    "input_event",
+    "input_event", "change_event", "document",
 )
 # `dataset` is deliberately absent: it reaches its workspace through the
 # connection it belongs to, which is why `connection_id` is not nullable there.
+
+#: The only tables the platform console may read, and the whole list fits here
+#: because it is short on purpose.
+#:
+#: The console answers "which customers exist, who owns them, who has been given
+#: access to what". It does not answer "what are Acme's APIs", and the way it is
+#: stopped from answering that is **not** a rule in the console's code: the
+#: database role it connects as has no privilege on any other table. A bug in
+#: the console cannot leak a customer's configuration, because reading it is not
+#: something that role can do.
+#:
+#: Same move as ``FORCE ROW LEVEL SECURITY``: make the guarantee an absence of
+#: privilege rather than the presence of a check.
+#:
+#: Auth material is absent deliberately. ``session``, ``account_identity``,
+#: ``email_verification`` and ``app_setting`` are platform tables and the console
+#: still has no business in them — a console that could read a session table
+#: could impersonate anybody in it.
+CONSOLE_READABLE: tuple[str, ...] = (
+    "organisation",
+    "workspace",
+    "app_user",
+    "workspace_member",
+    "invitation",
+    "staff_grant",
+)

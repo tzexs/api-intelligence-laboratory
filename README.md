@@ -77,6 +77,43 @@ Run the tests:
 uv run pytest
 ```
 
+That suite is hermetic — every seam has an in-process fallback, so it needs no
+network, no database and no containers. The tests that check the real thing
+instead of the fallback (row-level security on PostgreSQL, Redis, S3) skip
+unless you start the services and name them:
+
+```bash
+docker compose up -d
+LAB_TEST_POSTGRES_URL='postgresql+psycopg://lab:lab@localhost:55432/lab_test' \
+LAB_TEST_REDIS_URL='redis://localhost:56379/0' \
+LAB_TEST_S3_ENDPOINT='http://localhost:59000' \
+AWS_ACCESS_KEY_ID=forge AWS_SECRET_ACCESS_KEY=forge-secret \
+  uv run --extra db --extra postgres --extra redis --extra s3 pytest
+```
+
+[compose.yaml](compose.yaml) is a test fixture, not a deployment artifact, and
+says so at the top. Skipping is deliberate: a suite that fails because Docker is
+not running teaches people to ignore it.
+
+Note the extras. Every driver here is optional — a plain `uv sync` carries
+neither SQLAlchemy nor Alembic, because most of `lab` never touches a database —
+so name what you need or `uv run --extra` it per command.
+
+The workbench needs a schema. There are two ways to build one and they are not
+interchangeable:
+
+```bash
+uv sync --extra db
+uv run bench db init            # create_all — a laptop, from nothing
+uv run alembic upgrade head     # migrations — anything with rows in it
+```
+
+`create_all` adds missing tables and silently ignores changed columns, which is
+fine for a database nobody has deployed and a data-loss bug the moment one
+exists. [tests/test_tenancy.py](tests/test_tenancy.py) asserts the two paths
+produce the same isolation, because autogenerate compares tables and columns and
+cannot see a row-security policy.
+
 ---
 
 ## Two subsystems
@@ -166,6 +203,12 @@ lab/bench/          The experimental bench: endpoint definitions, planning,
                     structural inspection, experiments, evidence
 lab/workbench/      The browser interface over it. No HTTP client of its own.
 
+lab/db/             The platform schema, migrations, sync and audit
+lab/access/         Accounts, sessions, invitations, permissions
+lab/platform/       Cache, object storage, run queue, worker — each one a seam
+                    with a correct single-process fallback
+compose.yaml        PostgreSQL, Redis and MinIO for the tests. Not a deployment
+
 corpus/<api>/       INPUTS: api.yaml, statements.yaml, content-addressed sources
 corpus/<api>/endpoints/   The documented surface, one YAML per operation
 corpus/<api>/bench.yaml   Per-API investigation defaults (optional)
@@ -244,7 +287,18 @@ abstraction, no ingestion plan schema, no orchestration. Those are open
 questions, and Discovery 01 §46 is explicit that modelling everything before
 knowing what execution needs is the main way this project could fail.
 
-Storage is JSONL on the filesystem, git-tracked. If querying becomes painful,
-DuckDB reads JSONL directly — an additive read-only index over the same files,
-no migration. The database decision is therefore genuinely deferred rather than
-implicitly made.
+Storage for the **research record** is JSONL on the filesystem, git-tracked. If
+querying becomes painful, DuckDB reads JSONL directly — an additive read-only
+index over the same files, no migration.
+
+There is now a database, and it answers a different question. It holds the
+*platform*: who signed in, which workspace they belong to, who changed what, and
+what a queued run was asked to do — things a browser interface needs and a file
+tree cannot give ([Proposal 0007](docs/proposals/0007-tenancy-and-company-operations.md)).
+It holds no claim, no artifact and no piece of evidence, so the invariant above
+still stands: `corpus/` and `runs/` are facts, on the filesystem.
+
+Whether the record itself should move is
+[Proposal 0010](docs/proposals/0010-where-the-record-lives.md) — design, for
+review, nothing implemented. So the database decision is no longer deferred for
+the platform, and still genuinely deferred for the record.
