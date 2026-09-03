@@ -60,8 +60,11 @@ terms on someone's behalf, which is not ours to do.
 
 ## 2. The DCS brief, checked against primary sources
 
-The brief is preserved at `corpus/_dcs_brief/` (sha256
-`47d4b391b34adcad…`) and treated as a `customer_provided` statement. Checking it
+The brief is preserved at
+[docs/dcs-api-protocol-brief.md](../dcs-api-protocol-brief.md) (sha256
+`47d4b391b34adcad…`) and treated as a `customer_provided` statement. It was
+written to `corpus/_dcs_brief/` when this finding was first published; it moved
+out when `corpus/` was narrowed to research material. Checking it
 was worthwhile:
 
 | Brief says | Primary source says | Verdict |
