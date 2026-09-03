@@ -65,6 +65,16 @@ lab = "lab.cli:app"
 bench = "lab.bench.cli:app"
 
 [dependency-groups]
+# What `bench serve` needs to answer a request, as opposed to what a developer
+# needs. A *group* rather than an extra, and the distinction is not cosmetic:
+# `uv sync` installs default groups and no extras, so anything the running
+# application needs has to live here. It did not, and the failure was the worst
+# available shape — `create_app` succeeded, the port opened, and every request
+# after that raised `ModuleNotFoundError: sqlalchemy`. A startup log does not
+# show that.
+#
+# Self-referential so the version constraints stay declared once, in the extras.
+app = ["api-intelligence-laboratory[db,workbench]"]
 dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
@@ -73,6 +83,13 @@ dev = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
 ]
+
+[tool.uv]
+# `dev` is uv's default; `app` is here so a plain `uv sync` produces an install
+# that can actually serve. The database drivers stay extras — `postgres`,
+# `redis` and `s3` are deployment choices with working fallbacks, and none of
+# them is needed to answer a request.
+default-groups = ["dev", "app"]
 
 [build-system]
 requires = ["hatchling"]

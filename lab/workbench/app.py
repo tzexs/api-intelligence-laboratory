@@ -489,8 +489,37 @@ class SavedRequestPayload(BaseModel):
     request: RunPayload = Field(default_factory=RunPayload)
 
 
+def _require_a_database_driver() -> None:
+    """Refuse to build an application that cannot answer a request.
+
+    Everything else in ``lab`` imports SQLAlchemy inside the function that needs
+    it, so the pipeline runs on an install that has no database at all. The
+    workbench is the one place that cannot: every route reaches the database, so
+    "optional" is not true here and pretending otherwise produced the least
+    useful failure available — ``create_app`` succeeded, uvicorn bound the port,
+    the startup log looked clean, and then every request raised
+    ``ModuleNotFoundError``. Somebody reads that as the application being broken
+    rather than as an install being incomplete.
+
+    Checked when an application is built — which, because this module builds one
+    at import for ``uvicorn lab.workbench.app:app``, is also at import. That is
+    not a compromise: there is no way to use this module without an application,
+    so refusing early and by name beats a ``ModuleNotFoundError`` raised from
+    whichever route the reader happened to open first.
+    """
+    try:
+        import sqlalchemy  # noqa: F401, PLC0415
+    except ImportError as exc:  # pragma: no cover - depends on install
+        raise RuntimeError(
+            "the workbench needs SQLAlchemy and it is not installed. A plain "
+            "`uv sync` carries it (see the `app` dependency group); a narrower "
+            "install needs `uv sync --extra db`."
+        ) from exc
+
+
 def create_app(root: Path | None = None) -> FastAPI:
     """Build the Forge API application over one repository root."""
+    _require_a_database_driver()
     workbench = Workbench(root=Path(root).resolve() if root else Path.cwd())
 
     app = FastAPI(

@@ -86,6 +86,9 @@ workbench = [
 ]
 
 [package.dev-dependencies]
+app = [
+    { name = "api-intelligence-laboratory", extra = ["db", "workbench"] },
+]
 dev = [
     { name = "fastapi" },
     { name = "pytest" },
@@ -117,6 +120,7 @@ requires-dist = [
 provides-extras = ["mock", "workbench", "snowflake", "db", "postgres", "redis", "s3"]
 
 [package.metadata.requires-dev]
+app = [{ name = "api-intelligence-laboratory", extras = ["db", "workbench"] }]
 dev = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "pytest", specifier = ">=8.3" },

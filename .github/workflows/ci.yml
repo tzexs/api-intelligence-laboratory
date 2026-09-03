@@ -1,0 +1,101 @@
+# The gates this repository already had, and nothing enforcing them.
+#
+# Everything below was runnable by hand before this file existed, which is
+# exactly the problem: a branch arrived with 131 lint errors and an install that
+# could not serve a request, and both were true for days because checking was
+# somebody remembering to. Nothing here is new policy. It is the same four
+# commands, run by something that does not forget.
+
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+# A second push supersedes the first. Reviewing a run for a commit that is no
+# longer the tip wastes the reviewer more than the runner.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The job that would have caught the one defect that stopped the application
+  # from working. Deliberately not part of `gates`: it needs an install that is
+  # *narrower* than the one the tests want, so it cannot share an environment
+  # with them.
+  plain-install:
+    name: a plain install can serve
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # No extras, no flags. Whatever somebody gets by following the README is
+      # what gets tested here, and if that stops being able to answer a request
+      # this job is the only thing that will say so.
+      - run: uv sync
+
+      - name: boot the workbench and get one answer out of it
+        run: uv run pytest -q tests/test_smoke.py
+
+  gates:
+    name: lint, tests, migrations
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # `--locked` rather than a bare sync: a pyproject edited without
+      # re-locking is a lockfile that describes something else, and finding that
+      # out here beats finding it out on somebody's laptop.
+      - name: install, with every driver
+        run: uv sync --locked --all-extras
+
+      - run: uv run ruff check .
+
+      # First without services, because that is the claim the suite makes about
+      # itself: every seam has a fallback and the whole thing runs on nothing.
+      # If this passes only because containers happen to be up, the fallbacks
+      # are untested and nobody knows.
+      - name: the hermetic suite
+        run: uv run pytest -q
+
+      # compose.yaml rather than `services:` blocks. It is the repository's own
+      # fixture, health checks included, and duplicating it in YAML here means
+      # two definitions of the test environment that drift apart.
+      - name: PostgreSQL, Redis and MinIO
+        run: docker compose up -d --wait
+
+      - name: the suite again, against the real thing
+        env:
+          LAB_TEST_POSTGRES_URL: postgresql+psycopg://lab:lab@localhost:55432/lab_test
+          LAB_TEST_REDIS_URL: redis://localhost:56379/0
+          LAB_TEST_S3_ENDPOINT: http://localhost:59000
+          AWS_ACCESS_KEY_ID: forge
+          AWS_SECRET_ACCESS_KEY: forge-secret
+          AWS_DEFAULT_REGION: us-east-1
+        run: uv run pytest -q
+
+      # Two failures this catches that the suite does not. The suite asserts
+      # migrations and `create_all` agree about row-level security; it never
+      # runs `alembic check`, so a model changed without a revision passes
+      # green. And a second head is invisible until somebody upgrades.
+      - name: migrations apply to an empty database, and match the models
+        env:
+          LAB_DATABASE_URL: postgresql+psycopg://lab:lab@localhost:55432/lab_ci
+        run: |
+          docker compose exec -T postgres psql -U lab -d lab_test \
+            -c 'CREATE DATABASE lab_ci OWNER lab'
+          uv run alembic upgrade head
+          uv run alembic check
+          test "$(uv run alembic heads | wc -l)" -eq 1 \
+            || { echo "more than one head; the migration chain has branched"; exit 1; }
