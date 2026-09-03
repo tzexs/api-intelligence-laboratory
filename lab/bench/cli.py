@@ -1106,7 +1106,7 @@ def db_owner(
         typer.secho(
             f"{address} is {'now' if created else 'still'} the owner", bold=True
         )
-        typer.echo(f"  signs in  through Google, with no password to store")
+        typer.echo("  signs in  through Google, with no password to store")
         typer.echo(f"  owner of  {len(workspaces)} workspace(s)")
         if not workspaces:
             typer.secho(

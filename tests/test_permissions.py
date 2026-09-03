@@ -35,7 +35,6 @@ pytest.importorskip("sqlalchemy")
 
 from lab.db import models as db_models  # noqa: E402
 
-
 # ---------------------------------------------------------------------------
 # The vocabulary, in its two homes
 # ---------------------------------------------------------------------------

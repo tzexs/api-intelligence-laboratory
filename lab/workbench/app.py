@@ -24,7 +24,6 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from lab.access.permissions import platform_capabilities_for
 from lab.access import (
     SESSION_COOKIE,
     SessionStore,
@@ -39,6 +38,7 @@ from lab.access import (
 from lab.access import registry as access_mod
 from lab.access.mail import LinkStore
 from lab.access.oauth import OAuthUnavailable, StateStore
+from lab.access.permissions import platform_capabilities_for
 from lab.access.registry import AccessError
 from lab.access.session import AuthenticationFailed
 from lab.discover import MAX_SPEC_BYTES

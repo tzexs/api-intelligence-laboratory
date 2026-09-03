@@ -104,3 +104,10 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 "lab/workbench/app.py" = ["B008"]
 # Test data and assertion messages read better unwrapped.
 "tests/*" = ["E501"]
+# Alembic writes the body of a revision, and it does not wrap. A `batch_op`
+# call carrying a column definition and a check constraint is one long line
+# because autogenerate emitted it that way, and rewrapping it by hand makes the
+# next `alembic revision --autogenerate` produce a diff against our formatting
+# rather than against the schema. Only the line length is forgiven —
+# `script.py.mako` was fixed so everything else in a new revision starts clean.
+"lab/db/migrations/versions/*" = ["E501"]

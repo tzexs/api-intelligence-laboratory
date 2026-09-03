@@ -110,9 +110,8 @@ def test_the_console_is_refused_on_every_customer_table(estate, table):
     """
     from sqlalchemy.exc import ProgrammingError
 
-    with pytest.raises(ProgrammingError, match="permission denied"):
-        with estate.connect() as connection:
-            connection.execute(text(f"select count(*) from {table}"))
+    with pytest.raises(ProgrammingError, match="permission denied"), estate.connect() as connection:
+        connection.execute(text(f"select count(*) from {table}"))
 
 
 def test_the_console_cannot_read_auth_material(estate):
@@ -123,21 +122,19 @@ def test_the_console_cannot_read_auth_material(estate):
     from sqlalchemy.exc import ProgrammingError
 
     for table in ("session", "account_identity", "email_verification", "app_setting"):
-        with pytest.raises(ProgrammingError, match="permission denied"):
-            with estate.connect() as connection:
-                connection.execute(text(f"select count(*) from {table}"))
+        with pytest.raises(ProgrammingError, match="permission denied"), estate.connect() as connection:
+            connection.execute(text(f"select count(*) from {table}"))
 
 
 def test_the_console_cannot_write_even_what_it_can_read(estate):
     """SELECT and nothing else. Provisioning is not something it does."""
     from sqlalchemy.exc import ProgrammingError
 
-    with pytest.raises(ProgrammingError, match="permission denied"):
-        with estate.begin() as connection:
-            connection.execute(text(
-                "insert into organisation (name, slug, created_at) "
-                "values ('Sneaky', 'sneaky', now())"
-            ))
+    with pytest.raises(ProgrammingError, match="permission denied"), estate.begin() as connection:
+        connection.execute(text(
+            "insert into organisation (name, slug, created_at) "
+            "values ('Sneaky', 'sneaky', now())"
+        ))
 
 
 def test_every_table_is_classified(estate):

@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Any
 
 #: Revoked tokens are kept at least as long as a token can live, so the entry
 #: outlives the thing it is refusing. Anything shorter re-admits a signed-out

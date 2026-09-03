@@ -127,12 +127,11 @@ def test_an_enum_is_kept_in_both_directions(workspace_id):
 def test_the_action_vocabulary_is_closed(workspace_id):
     """A free-string action space grows one verb per call site."""
     engine, wid = workspace_id
-    with session_scope(engine, wid) as session:
-        with pytest.raises(ValueError, match="closed"):
-            record_change(
-                session, workspace_id=wid, object_type="api",
-                action="frobnicated", actor_key="ana",
-            )
+    with session_scope(engine, wid) as session, pytest.raises(ValueError, match="closed"):
+        record_change(
+            session, workspace_id=wid, object_type="api",
+            action="frobnicated", actor_key="ana",
+        )
 
 
 def test_a_failed_audit_row_takes_the_transaction_down_with_it(workspace_id):
@@ -144,14 +143,13 @@ def test_a_failed_audit_row_takes_the_transaction_down_with_it(workspace_id):
     nothing at all is left behind.
     """
     engine, wid = workspace_id
-    with pytest.raises(Exception):  # noqa: B017 - any failure, never silence
-        with session_scope(engine, wid) as session:
-            record_change(
-                session, workspace_id=wid, object_type="api", action=CREATED,
-                # No such person. The foreign key is what has to stop this, and
-                # it has to surface rather than be swallowed.
-                actor_user_id=999_999_999,
-            )
+    with pytest.raises(Exception), session_scope(engine, wid) as session:  # noqa: B017 - any failure, never silence
+        record_change(
+            session, workspace_id=wid, object_type="api", action=CREATED,
+            # No such person. The foreign key is what has to stop this, and it
+            # has to surface rather than be swallowed.
+            actor_user_id=999_999_999,
+        )
 
     with session_scope(engine, wid) as session:
         assert session.execute(select(ChangeEvent)).scalars().all() == []

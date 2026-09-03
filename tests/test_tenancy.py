@@ -157,12 +157,11 @@ def test_a_row_cannot_be_written_into_another_workspace(two_tenants):
     from sqlalchemy.exc import DatabaseError
 
     engine, ids = two_tenants
-    with pytest.raises(DatabaseError):
-        with session_scope(engine, ids["acme"]) as session:
-            session.add(Api(
-                workspace_id=ids["globex"], api_key="planted",
-                name="planted", base_url="https://api.invalid",
-            ))
+    with pytest.raises(DatabaseError), session_scope(engine, ids["acme"]) as session:
+        session.add(Api(
+            workspace_id=ids["globex"], api_key="planted",
+            name="planted", base_url="https://api.invalid",
+        ))
 
 
 def test_unattributed_telemetry_still_lands(two_tenants):

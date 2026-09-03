@@ -5,17 +5,16 @@ Revises: c1720939f464
 Create Date: 2026-09-02 00:28:45.221169
 
 """
-from typing import Sequence, Union
+from collections.abc import Sequence
 
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = '21e3a8a986e6'
-down_revision: Union[str, Sequence[str], None] = 'c1720939f464'
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | Sequence[str] | None = 'c1720939f464'
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
