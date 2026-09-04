@@ -101,26 +101,25 @@ and nothing a deployment chooses: the PostgreSQL driver, Redis and S3 are extras
 with working fallbacks, so name the ones you want or `uv run --extra` them per
 command.
 
-The workbench keeps a database, and on a laptop builds its own: the first start
-runs `create_all` against the SQLite file beside the workspace, so nothing has
-to happen before `bench serve`. A database that already holds rows is the case
-that matters, and there the two ways of bringing a schema up to date are not
-interchangeable:
+The workbench keeps a database, and settles its schema at start: an empty one
+is migrated to head, a laptop file that is behind is brought forward in place,
+and a deployment that is behind is refused with the command that fixes it. So
+nothing has to happen before `bench serve` on a laptop, and nothing happens to
+a deployment's schema except by an operator, on purpose:
 
 ```bash
-uv run bench db init            # create_all — from nothing, on a laptop
-uv run bench db upgrade         # migrations — anything with rows in it
+uv run bench db init            # an empty database, to head
+uv run bench db upgrade         # a database with a revision, to head
+uv run bench db stamp head      # a database built before the migrations existed
 ```
 
-`create_all` adds missing tables and silently ignores changed columns, which is
-fine for a database nobody has deployed and a data-loss bug the moment one
-exists. `bench db upgrade` is Alembic, pointed at the repository's revisions and
-at whatever `LAB_DATABASE_URL` names; a database that `db init` built before
-there were migrations is refused and told to `bench db stamp` first, because
-Alembic cannot tell "empty" from "built another way" on its own.
-[tests/test_tenancy.py](tests/test_tenancy.py) asserts the two paths produce
-the same isolation, because autogenerate compares tables and columns and cannot
-see a row-security policy.
+All three are Alembic, pointed at the repository's revisions and at whatever
+`LAB_DATABASE_URL` names. `create_all` — which `db init` and the first start
+used to be, and which adds missing tables while silently ignoring changed
+columns — is a test fixture now;
+[tests/test_tenancy.py](tests/test_tenancy.py) asserts it and the migrations
+still produce the same isolation, because autogenerate compares tables and
+columns and cannot see a row-security policy.
 
 ---
 

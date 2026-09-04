@@ -185,10 +185,12 @@ def unattributed_workspace_id(engine: Any) -> int:
 def create_all(engine: Any) -> None:
     """Create the tables, and on PostgreSQL the policies that isolate them.
 
-    Deliberately not a migration tool. The schema is still moving; the moment it
-    stops, this becomes the first Alembic revision and this function becomes a
-    test fixture. Saying that here is better than shipping a migration directory
-    that nobody has run twice.
+    A test fixture now, and the thing the baseline revision was taken from. It
+    was ``bench db init`` and the workbench's first start until the migration
+    chain existed; both go through :func:`lab.db.migrate.ensure_schema` today,
+    because this adds a missing table and says nothing about a changed column.
+    Kept so tests/test_tenancy.py can assert the two paths still agree about
+    isolation, which autogenerate cannot see.
     """
     Base.metadata.create_all(engine)
     ensure_unattributed_workspace(engine)

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -34,17 +36,34 @@ REDIRECTING_ENVIRONMENT = (
     "LAB_S3_ENDPOINT_URL",
 )
 
+#: Where the import-time application lives while the suite runs.
+#:
+#: `lab.workbench.app` builds an application at import, for `uvicorn
+#: lab.workbench.app:app`, over `LAB_WORKBENCH_ROOT` or else the working
+#: directory. Importing it from a test therefore booted an application over
+#: the repository root — and settled a `workbench.db` there, beside the
+#: sources, which nobody asked for and .gitignore hid. Now that settling
+#: refuses a file from before the migrations, that stray file would fail the
+#: whole collection. Set at import rather than in a fixture because collection
+#: imports the test modules before any fixture runs.
+_IMPORT_ROOT = tempfile.TemporaryDirectory(prefix="lab-import-root-")
+_PREVIOUS_IMPORT_ROOT = os.environ.get("LAB_WORKBENCH_ROOT")
+os.environ["LAB_WORKBENCH_ROOT"] = _IMPORT_ROOT.name
+
 
 @pytest.fixture(autouse=True, scope="session")
 def _hermetic_environment():
     """Nothing in this suite talks to a service somebody configured elsewhere."""
-    import os
-
     saved = {name: os.environ.pop(name, None) for name in REDIRECTING_ENVIRONMENT}
     yield
     for name, value in saved.items():
         if value is not None:
             os.environ[name] = value
+    if _PREVIOUS_IMPORT_ROOT is None:
+        os.environ.pop("LAB_WORKBENCH_ROOT", None)
+    else:
+        os.environ["LAB_WORKBENCH_ROOT"] = _PREVIOUS_IMPORT_ROOT
+    _IMPORT_ROOT.cleanup()
 
 
 @pytest.fixture(autouse=True)

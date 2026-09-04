@@ -638,10 +638,11 @@ exactly as it did before any of this existed.
 | `lab/db/telemetry.py` | `record_event`, and `classify` — the retention policy, in one function |
 | `tests/test_database.py` | the schema claims, the sync claims, and what telemetry may keep |
 
-`bench db init` is deliberately **not** a migration tool: it is `create_all`,
-for a database from nothing. The migrations live in
-[lab/db/migrations](../lab/db/migrations), baselined from what `db init`
-produced, and `bench db upgrade` applies them — resolving the database exactly
-as every other command does. A database `db init` built before the chain
-existed has tables and no revision, so `upgrade` refuses it and says to
-`bench db stamp head` first (only if it was built with the current models).
+`bench db init` is Alembic too: it migrates an empty database to head and
+refuses anything else, so a database starts life at a revision and
+`bench db upgrade` knows where it is. The revisions live in
+[lab/db/migrations](../lab/db/migrations), baselined from what `create_all`
+produced the day the chain began. The workbench's first start runs the same
+path, and a deployment that is behind is refused at start rather than migrated
+by whichever process noticed. A database from before the chain has tables and
+no revision; `bench db stamp` is how it is told which one.

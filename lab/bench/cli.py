@@ -597,10 +597,22 @@ def serve(
             )
             raise typer.Exit(1)
 
+    # The same check the application makes at import, made here first so a
+    # refused schema is one red line rather than a uvicorn traceback.
+    from lab.db.engine import DatabaseUnavailable, database_url, engine_for
+    from lab.db.migrate import settle
+
+    try:
+        schema = settle(engine_for(base), database_url(base))
+    except DatabaseUnavailable as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+
     apis = load_all(base)
     configured = [a for a in apis.values() if a.endpoints]
     typer.secho(f"Forge API  ->  http://{host}:{port}", bold=True)
     typer.echo(f"  root          {base}")
+    typer.echo(f"  schema        {schema.describe()}, {_shown(database_url(base))}")
     typer.echo(f"  corpus        {len(apis)} API(s), {len(configured)} with endpoint definitions")
     typer.echo(
         f"  endpoints     {sum(len(a.endpoints) for a in apis.values())} across the corpus"
@@ -783,21 +795,40 @@ def db_init(
     root: str = RootOpt,
     url: str = typer.Option(None, "--url", help="Overrides LAB_DATABASE_URL."),
 ) -> None:
-    """Create the tables, and on PostgreSQL the policies that isolate them."""
-    from lab.db.engine import (
-        bypasses_row_level_security,
-        create_all,
-        database_url,
-        supports_row_level_security,
-    )
+    """Create the schema, from nothing — and refuse anything else.
+
+    Migrations, to head, so a database starts life at a revision and `db
+    upgrade` knows where it is. This was `create_all` until the chain existed,
+    which is why a database built then has tables and no revision: `db stamp`
+    records which one, `db upgrade` moves it, and this command is only for the
+    empty case. On PostgreSQL the policies that isolate workspaces come with
+    the revisions, and the connecting role is checked for the one thing FORCE
+    cannot close.
+    """
+    from lab.db.engine import DatabaseUnavailable, database_url, supports_row_level_security
+    from lab.db.migrate import EMPTY, inspect_schema, upgrade
 
     base = _root(root)
+    target = url or database_url(base)
     engine = _database(base, url)
-    create_all(engine)
-    typer.secho(f"schema created at {_shown(url or database_url(base))}", bold=True)
+    try:
+        state = inspect_schema(engine)
+        if state.status != EMPTY:
+            typer.secho(f"{_shown(target)} is not empty: {state.describe()}.", fg=typer.colors.RED)
+            typer.echo(
+                "  `bench db upgrade` moves a database that has a revision; `bench db stamp` "
+                "records the revision of one that has none."
+            )
+            raise typer.Exit(1)
+        upgrade(target)
+    except DatabaseUnavailable as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+
+    typer.secho(f"schema created at {_shown(target)}, head {state.head}", bold=True)
     if supports_row_level_security(engine):
         typer.echo("  row-level security enabled and forced on the workspace-scoped tables")
-        if bypasses_row_level_security(engine):
+        if state.bypasses_isolation:
             # The policies exist and this connection ignores all of them. Said
             # as loudly as the SQLite case below, because it is the same class
             # of mistake and much harder to notice: everything works, and one
@@ -836,41 +867,39 @@ def db_upgrade(
 ) -> None:
     """Apply the migrations — the path for a database that already has rows.
 
-    `db init` is `create_all`: right for a laptop, from nothing, and a data-loss
-    bug for a database somebody has deployed, because it adds missing tables and
-    silently ignores changed columns. This is the other path, and until it
-    existed the product shipped migrations with no supported way to apply them:
-    an operator had to know to run `alembic upgrade head` from the repository
-    root with `LAB_DATABASE_URL` in hand. Same revisions, same database
-    resolution as every other command here.
+    `db init` is for an empty database; this is for one with a revision that
+    is behind. Until it existed the product shipped migrations with no
+    supported way to apply them: an operator had to know to run `alembic
+    upgrade head` from the repository root with `LAB_DATABASE_URL` in hand.
+    Same revisions, same database resolution as every other command here.
 
-    A database `db init` built has tables and no revision, and Alembic would
-    try to create what already exists. That is refused by name: see `db stamp`.
+    A database built by `create_all` — what `db init` and the workbench's first
+    start were before the chain existed — has tables and no revision, and
+    Alembic would try to create what already exists. That is refused by name:
+    see `db stamp`.
     """
     from lab.db.engine import DatabaseUnavailable, database_url
-    from lab.db.migrate import current_revision, has_tables, head_revision, upgrade
+    from lab.db.migrate import (
+        UNVERSIONED,
+        current_revision,
+        inspect_schema,
+        unversioned_advice,
+        upgrade,
+    )
 
     base = _root(root)
     target = url or database_url(base)
     engine = _database(base, url)
     try:
-        before = current_revision(engine)
-        if before is None and has_tables(engine):
-            typer.secho(
-                f"{_shown(target)} has tables and no migration revision: it was built "
-                "by `bench db init`, or by the workbench, which does the same at start.",
-                fg=typer.colors.RED,
-            )
-            typer.echo(
-                "  Alembic would try to create tables that already exist. If this schema "
-                "matches the current models — it was built with this version of the code —\n"
-                "  record that with `bench db stamp head`, then run this again. If it was "
-                "built by an older version, find the revision it matches and stamp that."
-            )
+        state = inspect_schema(engine)
+        if state.status == UNVERSIONED:
+            # Alembic would read this as empty and try to create what exists.
+            typer.secho(unversioned_advice(state, target), fg=typer.colors.RED)
             raise typer.Exit(1)
+        before = state.revision
         upgrade(target, revision)
         after = current_revision(engine)
-        head = head_revision()
+        head = state.head
     except DatabaseUnavailable as exc:
         typer.secho(str(exc), fg=typer.colors.RED)
         raise typer.Exit(1) from exc

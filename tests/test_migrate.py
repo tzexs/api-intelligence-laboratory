@@ -15,6 +15,7 @@ revision for both; this file is what holds it to that.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,21 @@ from sqlalchemy import inspect  # noqa: E402
 
 from lab.bench.cli import app  # noqa: E402
 from lab.db.engine import create_all, engine_for  # noqa: E402
-from lab.db.migrate import MIGRATIONS, alembic_config, current_revision, head_revision  # noqa: E402
+from lab.db.migrate import (  # noqa: E402
+    BASELINE,
+    MIGRATIONS,
+    SchemaOutOfDate,
+    alembic_config,
+    current_revision,
+    downgrade,
+    ensure_schema,
+    has_tables,
+    head_revision,
+    upgrade,
+)
+from lab.workbench.app import create_app  # noqa: E402
+
+POSTGRES = os.environ.get("LAB_TEST_POSTGRES_URL")
 
 
 def _db(*args: str):
@@ -68,12 +83,14 @@ def test_upgrade_resolves_the_database_like_every_other_command(tmp_path: Path, 
     assert not (tmp_path / "workbench.db").exists()
 
 
-def test_a_database_that_init_built_is_refused_and_told_to_stamp(tmp_path: Path):
-    """Every database that exists today was built by `create_all`.
+def test_a_database_that_create_all_built_is_refused_and_told_to_stamp(tmp_path: Path):
+    """Every database that existed before the chain was built by `create_all`.
 
     It has the tables and no revision, and a bare `upgrade` would try to create
     what is there. Refusing by name, with the next step in the message, is the
-    difference between a supported path and an Alembic traceback.
+    difference between a supported path and an Alembic traceback — and the
+    message says whether `stamp head` would be the truth, because autogenerate
+    can count the differences.
     """
     create_all(engine_for(tmp_path))
 
@@ -81,6 +98,7 @@ def test_a_database_that_init_built_is_refused_and_told_to_stamp(tmp_path: Path)
 
     assert refused.exit_code == 1
     assert "bench db stamp head" in refused.output
+    assert "matches the current models" in refused.output
     assert current_revision(engine_for(tmp_path)) is None  # nothing was touched
 
     stamped = _db("stamp", "head", "--root", str(tmp_path))
@@ -97,3 +115,132 @@ def test_the_revisions_travel_with_the_package():
     assert MIGRATIONS.is_dir()
     assert alembic_config().get_main_option("script_location") == str(MIGRATIONS)
     assert len(head_revision()) == 12
+
+
+def test_downgrade_walks_all_the_way_back_and_up_again(tmp_path: Path):
+    """A downgrade nobody runs is one that does not work.
+
+    The first one in this chain dropped foreign keys by a name it had never
+    given them, on every dialect, and nothing noticed because nothing ran it.
+    CI does the same round trip on PostgreSQL.
+    """
+    url = f"sqlite:///{tmp_path / 'round.db'}"
+    upgrade(url)
+    engine = engine_for(url=url)
+
+    downgrade(url)
+
+    assert current_revision(engine) is None
+    assert not has_tables(engine)
+    upgrade(url)
+    assert current_revision(engine) == head_revision()
+
+
+def test_init_creates_from_nothing_and_refuses_anything_else(tmp_path: Path):
+    first = _db("init", "--root", str(tmp_path))
+
+    assert first.exit_code == 0, first.output
+    assert "head" in first.output
+    assert current_revision(engine_for(tmp_path)) == head_revision()
+
+    again = _db("init", "--root", str(tmp_path))
+    assert again.exit_code == 1
+    assert "not empty" in again.output
+
+
+# ---------------------------------------------------------------------------
+# One path to a schema: what the application does at start
+# ---------------------------------------------------------------------------
+
+
+def test_the_application_migrates_an_empty_database_at_start(tmp_path: Path):
+    """`create_all` used to run here. Now the first start is a migration."""
+    create_app(tmp_path)
+
+    assert current_revision(engine_for(tmp_path)) == head_revision()
+
+
+def test_the_application_brings_a_laptop_file_forward(tmp_path: Path):
+    """A SQLite file is a mirror: being behind is corrected, not refused."""
+    upgrade(f"sqlite:///{tmp_path / 'workbench.db'}", BASELINE)
+
+    create_app(tmp_path)
+
+    assert current_revision(engine_for(tmp_path)) == head_revision()
+
+
+def test_the_application_stamps_a_laptop_file_that_matches_the_models(tmp_path: Path):
+    """Tables, no revision, and nothing between the schema and the models.
+
+    Every laptop file from before the chain that was kept current by
+    `create_all` looks like this. Stamping it head records a fact autogenerate
+    just verified, so the first start after this change is not a refusal.
+    """
+    create_all(engine_for(tmp_path))
+
+    app = create_app(tmp_path)
+
+    assert app.state.schema.action == "stamped"
+    assert current_revision(engine_for(tmp_path)) == head_revision()
+
+
+def test_the_application_refuses_a_laptop_file_that_does_not_match(tmp_path: Path):
+    """Tables, no revision, and a schema from some other day.
+
+    Stamping this head would be a guess dressed as a fact, and every later
+    migration would then skip a change the file never received. The message
+    counts the differences so nobody has to take that on trust.
+    """
+    from sqlalchemy import text
+
+    url = f"sqlite:///{tmp_path / 'workbench.db'}"
+    upgrade(url, BASELINE)
+    engine = engine_for(url=url)
+    with engine.begin() as connection:
+        connection.execute(text("DROP TABLE alembic_version"))
+
+    with pytest.raises(SchemaOutOfDate) as refused:
+        create_app(tmp_path)
+
+    message = str(refused.value)
+    assert "differs from the current models" in message
+    assert "stamping it head would be a lie" in message
+    assert "move the file aside" in message
+    assert current_revision(engine) is None
+
+
+@pytest.mark.skipif(not POSTGRES, reason="needs a PostgreSQL; see compose.yaml")
+def test_a_deployment_that_is_behind_is_refused_rather_than_migrated():
+    """The process that notices the gap is not the one that should close it."""
+    from sqlalchemy import text
+
+    owner = engine_for(url=POSTGRES)
+    with owner.begin() as connection:
+        connection.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
+    upgrade(POSTGRES, BASELINE)
+
+    with pytest.raises(SchemaOutOfDate) as refused:
+        ensure_schema(owner, POSTGRES)
+
+    assert "bench db upgrade" in str(refused.value)
+    assert current_revision(owner) == BASELINE
+    assert "lab:***@" in str(refused.value) or "***" in str(refused.value)
+
+
+@pytest.mark.skipif(not POSTGRES, reason="needs a PostgreSQL; see compose.yaml")
+def test_a_deployment_without_a_revision_is_told_whether_head_is_the_truth():
+    """`create_all` on PostgreSQL, yesterday. Refused — and told the stamp is safe."""
+    from sqlalchemy import text
+
+    owner = engine_for(url=POSTGRES)
+    with owner.begin() as connection:
+        connection.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
+    create_all(owner)
+
+    with pytest.raises(SchemaOutOfDate) as refused:
+        ensure_schema(owner, POSTGRES)
+
+    message = str(refused.value)
+    assert "matches the current models" in message
+    assert "bench db stamp head" in message
+    assert current_revision(owner) is None

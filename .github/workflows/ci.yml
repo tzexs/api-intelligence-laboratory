@@ -85,11 +85,14 @@ jobs:
           AWS_DEFAULT_REGION: us-east-1
         run: uv run pytest -q
 
-      # Two failures this catches that the suite does not. The suite asserts
+      # Three failures this catches that the suite does not. The suite asserts
       # migrations and `create_all` agree about row-level security; it never
       # runs `alembic check`, so a model changed without a revision passes
-      # green. And a second head is invisible until somebody upgrades.
-      - name: migrations apply to an empty database, and match the models
+      # green. A second head is invisible until somebody upgrades. And a
+      # downgrade nobody has run is one that does not work: the first in this
+      # chain dropped constraints by names it had never given them, and only
+      # running it backwards said so.
+      - name: migrations apply to an empty database, match the models, and come back
         env:
           LAB_DATABASE_URL: postgresql+psycopg://lab:lab@localhost:55432/lab_ci
         run: |
@@ -99,3 +102,6 @@ jobs:
           uv run alembic check
           test "$(uv run alembic heads | wc -l)" -eq 1 \
             || { echo "more than one head; the migration chain has branched"; exit 1; }
+          uv run alembic downgrade base
+          uv run alembic upgrade head
+          uv run alembic check

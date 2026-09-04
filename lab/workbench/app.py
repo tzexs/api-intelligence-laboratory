@@ -523,6 +523,21 @@ def create_app(root: Path | None = None) -> FastAPI:
     _require_a_database_driver()
     workbench = Workbench(root=Path(root).resolve() if root else Path.cwd())
 
+    # The schema, settled before anything reads it. An empty database is
+    # migrated to head; a laptop file that is behind is brought forward in
+    # place; a deployment that is behind is refused here, by name, rather than
+    # on whichever route first touches the missing column. Deliberately outside
+    # `secret_for`'s fallback: that one turns any database error into a
+    # per-process secret, and a refused schema must not become one.
+    from lab.db.engine import database_url, engine_for  # noqa: PLC0415
+    from lab.db.migrate import settle  # noqa: PLC0415
+
+    settling = engine_for(workbench.root)
+    try:
+        schema = settle(settling, database_url(workbench.root))
+    finally:
+        settling.dispose()
+
     app = FastAPI(
         title="Forge API",
         version=__version__,
@@ -530,6 +545,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         openapi_url="/api/openapi.json",
     )
     app.state.workbench = workbench
+    app.state.schema = schema
     #: Sessions live in this application, not in a module global: two instances
     #: in one process -- which is what the test suite is -- must not be able to
     #: see each other's.
