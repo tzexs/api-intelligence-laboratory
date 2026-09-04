@@ -42,6 +42,7 @@ from lab.access.permissions import platform_capabilities_for
 from lab.access.registry import AccessError
 from lab.access.session import AuthenticationFailed
 from lab.discover import MAX_SPEC_BYTES
+from lab.platform.cache import cache_for
 from lab.workbench import __version__
 from lab.workbench.service import (
     EXPERIMENT_SETTINGS,
@@ -538,13 +539,15 @@ def create_app(root: Path | None = None) -> FastAPI:
     #: life, and neither should survive the process that issued it.
     app.state.oauth_states = StateStore()
     app.state.links = LinkStore()
-    #: The JWT signing secret for this install, and the sign-outs that have
-    #: happened since this process started. A token is valid until it expires —
-    #: the trade a stateless session makes — so signing out has to be recorded
-    #: somewhere, and in memory is honest: the list dies with the process, and
-    #: so do the tokens it was refusing.
+    #: The JWT signing secret for this install, and where sign-outs are written.
+    #: A token is valid until it expires — the trade a stateless session makes —
+    #: so signing out has to be recorded somewhere every process that verifies
+    #: tokens can read. That is the cache seam: Redis where one is configured,
+    #: so a sign-out survives a restart and is seen by the other process behind
+    #: the load balancer; memory where not, which loses the list with the
+    #: process and is only honest for one process on one laptop.
     app.state.jwt_secret = tokens.secret_for(workbench.root)
-    app.state.revoked: set[str] = set()
+    app.state.cache = cache_for()
 
     @app.exception_handler(WorkbenchError)
     async def _workbench_error(request: Request, exc: WorkbenchError) -> JSONResponse:
@@ -824,7 +827,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             claims = tokens.verify(
                 request.cookies.get(SESSION_COOKIE),
                 secret=app.state.jwt_secret,
-                revoked=app.state.revoked,
+                is_revoked=app.state.cache.is_revoked,
             )
         except tokens.TokenInvalid:
             return None
@@ -969,7 +972,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             claims = tokens.verify(
                 request.cookies.get(SESSION_COOKIE), secret=app.state.jwt_secret
             )
-            app.state.revoked.add(claims["jti"])
+            app.state.cache.revoke(claims["jti"])
         except tokens.TokenInvalid:
             pass
         response.delete_cookie(SESSION_COOKIE, path="/")

@@ -576,6 +576,8 @@ def serve(
 
     import socket
 
+    from lab.platform.cache import cache_for
+
     base = _root(root)
 
     # Fail loudly on a taken port rather than letting uvicorn exit with a
@@ -604,6 +606,7 @@ def serve(
         f"  endpoints     {sum(len(a.endpoints) for a in apis.values())} across the corpus"
     )
     typer.echo("  requests      planned, budgeted and recorded by lab/bench — as the CLI does")
+    typer.echo(f"  sign-outs     {cache_for().describe()}")
     typer.echo("")
 
     if host not in ("127.0.0.1", "localhost", "::1"):
@@ -791,7 +794,7 @@ def db_init(
     base = _root(root)
     engine = _database(base, url)
     create_all(engine)
-    typer.secho(f"schema created at {url or database_url(base)}", bold=True)
+    typer.secho(f"schema created at {_shown(url or database_url(base))}", bold=True)
     if supports_row_level_security(engine):
         typer.echo("  row-level security enabled and forced on the workspace-scoped tables")
         if bypasses_row_level_security(engine):
@@ -814,6 +817,104 @@ def db_init(
             "enforced by the queries only.",
             fg=typer.colors.YELLOW,
         )
+
+
+def _shown(url: str) -> str:
+    """The URL without its password. A terminal is a log line too."""
+    from sqlalchemy.engine import make_url
+
+    return make_url(url).render_as_string(hide_password=True)
+
+
+@db.command("upgrade")
+def db_upgrade(
+    revision: str = typer.Argument(
+        "head", help="Alembic's target syntax: `head`, a revision id, `+1`."
+    ),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url", help="Overrides LAB_DATABASE_URL."),
+) -> None:
+    """Apply the migrations — the path for a database that already has rows.
+
+    `db init` is `create_all`: right for a laptop, from nothing, and a data-loss
+    bug for a database somebody has deployed, because it adds missing tables and
+    silently ignores changed columns. This is the other path, and until it
+    existed the product shipped migrations with no supported way to apply them:
+    an operator had to know to run `alembic upgrade head` from the repository
+    root with `LAB_DATABASE_URL` in hand. Same revisions, same database
+    resolution as every other command here.
+
+    A database `db init` built has tables and no revision, and Alembic would
+    try to create what already exists. That is refused by name: see `db stamp`.
+    """
+    from lab.db.engine import DatabaseUnavailable, database_url
+    from lab.db.migrate import current_revision, has_tables, head_revision, upgrade
+
+    base = _root(root)
+    target = url or database_url(base)
+    engine = _database(base, url)
+    try:
+        before = current_revision(engine)
+        if before is None and has_tables(engine):
+            typer.secho(
+                f"{_shown(target)} has tables and no migration revision: it was built "
+                "by `bench db init`, or by the workbench, which does the same at start.",
+                fg=typer.colors.RED,
+            )
+            typer.echo(
+                "  Alembic would try to create tables that already exist. If this schema "
+                "matches the current models — it was built with this version of the code —\n"
+                "  record that with `bench db stamp head`, then run this again. If it was "
+                "built by an older version, find the revision it matches and stamp that."
+            )
+            raise typer.Exit(1)
+        upgrade(target, revision)
+        after = current_revision(engine)
+        head = head_revision()
+    except DatabaseUnavailable as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+
+    typer.secho(f"migrations applied at {_shown(target)}", bold=True)
+    typer.echo(f"  from   {before or 'nothing — an empty database'}")
+    typer.echo(f"  to     {after}{'  (head)' if after == head else ''}")
+    if after == before:
+        typer.echo("  already there; nothing was run")
+
+
+@db.command("stamp")
+def db_stamp(
+    revision: str = typer.Argument("head", help="The revision this schema already matches."),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url", help="Overrides LAB_DATABASE_URL."),
+) -> None:
+    """Record which revision a database is at, without running anything.
+
+    For the database `db init` built before there were migrations: its tables
+    exist, Alembic does not know that, and `db upgrade` would try to create
+    them. Stamping says "this schema is revision X" and nothing else — one row
+    in `alembic_version` — so the next `db upgrade` starts from there. Say
+    `head` only if the schema was built with this version of the code: a stamp
+    that overstates what is there makes every later migration skip a change
+    the database never received.
+    """
+    from lab.db.engine import DatabaseUnavailable, database_url
+    from lab.db.migrate import current_revision, stamp
+
+    base = _root(root)
+    target = url or database_url(base)
+    engine = _database(base, url)
+    try:
+        before = current_revision(engine)
+        stamp(target, revision)
+        after = current_revision(engine)
+    except DatabaseUnavailable as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+
+    typer.secho(f"{_shown(target)} stamped", bold=True)
+    typer.echo(f"  from   {before or 'nothing — no revision recorded'}")
+    typer.echo(f"  to     {after}")
 
 
 @db.command("sync")

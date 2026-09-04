@@ -88,31 +88,39 @@ LAB_TEST_POSTGRES_URL='postgresql+psycopg://lab:lab@localhost:55432/lab_test' \
 LAB_TEST_REDIS_URL='redis://localhost:56379/0' \
 LAB_TEST_S3_ENDPOINT='http://localhost:59000' \
 AWS_ACCESS_KEY_ID=forge AWS_SECRET_ACCESS_KEY=forge-secret \
-  uv run --extra db --extra postgres --extra redis --extra s3 pytest
+  uv run --extra postgres --extra redis --extra s3 pytest
 ```
 
 [compose.yaml](compose.yaml) is a test fixture, not a deployment artifact, and
 says so at the top. Skipping is deliberate: a suite that fails because Docker is
 not running teaches people to ignore it.
 
-Note the extras. Every driver here is optional — a plain `uv sync` carries
-neither SQLAlchemy nor Alembic, because most of `lab` never touches a database —
-so name what you need or `uv run --extra` it per command.
+Note the extras. A plain `uv sync` carries what the workbench needs to answer a
+request — SQLAlchemy and Alembic included, through the `app` dependency group —
+and nothing a deployment chooses: the PostgreSQL driver, Redis and S3 are extras
+with working fallbacks, so name the ones you want or `uv run --extra` them per
+command.
 
-The workbench needs a schema. There are two ways to build one and they are not
+The workbench keeps a database, and on a laptop builds its own: the first start
+runs `create_all` against the SQLite file beside the workspace, so nothing has
+to happen before `bench serve`. A database that already holds rows is the case
+that matters, and there the two ways of bringing a schema up to date are not
 interchangeable:
 
 ```bash
-uv sync --extra db
-uv run bench db init            # create_all — a laptop, from nothing
-uv run alembic upgrade head     # migrations — anything with rows in it
+uv run bench db init            # create_all — from nothing, on a laptop
+uv run bench db upgrade         # migrations — anything with rows in it
 ```
 
 `create_all` adds missing tables and silently ignores changed columns, which is
 fine for a database nobody has deployed and a data-loss bug the moment one
-exists. [tests/test_tenancy.py](tests/test_tenancy.py) asserts the two paths
-produce the same isolation, because autogenerate compares tables and columns and
-cannot see a row-security policy.
+exists. `bench db upgrade` is Alembic, pointed at the repository's revisions and
+at whatever `LAB_DATABASE_URL` names; a database that `db init` built before
+there were migrations is refused and told to `bench db stamp` first, because
+Alembic cannot tell "empty" from "built another way" on its own.
+[tests/test_tenancy.py](tests/test_tenancy.py) asserts the two paths produce
+the same isolation, because autogenerate compares tables and columns and cannot
+see a row-security policy.
 
 ---
 
@@ -269,14 +277,22 @@ conclusion on its own.
 
 ## Corpus
 
+Fourteen APIs. `lab corpus` is the authoritative list — it validates every
+`corpus/*/api.yaml` and prints tier, role, environment and what has been
+acquired — and this table is the three that founded it, with what each was
+chosen to fill:
+
 | API | Tier | Fills |
 |---|---|---|
 | GitHub REST | A | Link-header pagination its own OpenAPI does not describe; `since` filter; rate-limit headers; strong specification |
 | PokéAPI | A | Next-URL pagination, **no specification**, **no modification timestamp** — the negative case |
 | mock provider | simulated | Constructed contradictions and the mission's edge cases, none of which can be provoked ethically on a third party |
 
-`lab coverage` reports which behavioural cells remain empty. An API earns its
-place by filling one — behavioural diversity, not vendor count.
+The other eleven — Elexon, ENTSO-E, Frankfurter, Nager.Date, Open Charge Map
+and its live mirror, OCPI, OCPP, Open-Meteo, Overpass, SMARD — arrived with the
+experimental bench, and each is a `corpus/<api>/` directory reviewed like any
+other file here. `lab coverage` reports which behavioural cells remain empty. An
+API earns its place by filling one — behavioural diversity, not vendor count.
 
 ---
 

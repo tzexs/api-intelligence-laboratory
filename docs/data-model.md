@@ -612,10 +612,11 @@ hand-maintained.** That is the cheapest way to stop this recurring.
 ## 13. Running it
 
 ```bash
-uv sync --extra db                      # SQLAlchemy 2, nothing else
+uv sync                                 # the `app` group carries SQLAlchemy and Alembic
 bench db init                           # create the tables (SQLite beside the workspace)
 bench db sync                           # mirror this workspace into them
 bench db stats                          # what is in there
+bench db upgrade                        # later: apply the migrations to a database with rows in it
 ```
 
 For PostgreSQL — which is also what turns row-level security on:
@@ -637,5 +638,10 @@ exactly as it did before any of this existed.
 | `lab/db/telemetry.py` | `record_event`, and `classify` — the retention policy, in one function |
 | `tests/test_database.py` | the schema claims, the sync claims, and what telemetry may keep |
 
-`bench db init` is deliberately **not** a migration tool. The schema is still
-moving; the moment it stops, that function becomes the first Alembic revision.
+`bench db init` is deliberately **not** a migration tool: it is `create_all`,
+for a database from nothing. The migrations live in
+[lab/db/migrations](../lab/db/migrations), baselined from what `db init`
+produced, and `bench db upgrade` applies them — resolving the database exactly
+as every other command does. A database `db init` built before the chain
+existed has tables and no revision, so `upgrade` refuses it and says to
+`bench db stamp head` first (only if it was built with the current models).

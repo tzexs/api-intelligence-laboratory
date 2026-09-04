@@ -17,10 +17,13 @@ processes against the same database agree about who is signed in.
 ``LAB_JWT_SECRET`` overrides it for a deployment that would rather keep it in a
 vault.
 
-**Revocation is a denylist of ``jti``, in memory.** A JWT is valid until it
-expires, which is the trade it makes for being stateless; signing out has to
-say so somewhere. In memory is honest for this: the list dies with the process,
-and so do the sessions it was refusing.
+**Revocation is a denylist of ``jti``, and this module does not own it.** A JWT
+is valid until it expires, which is the trade it makes for being stateless;
+signing out has to say so somewhere, and :func:`verify` asks rather than keeps:
+it takes a predicate. The workbench answers it from :mod:`lab.platform.cache` —
+Redis where one is configured, so a sign-out outlives the process and is seen by
+every process behind the load balancer; memory where not, which loses the list
+with the process and says so.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ import json
 import os
 import secrets
 import time
+from collections.abc import Callable
 from typing import Any
 
 from lab.access.registry import AccessError
@@ -94,7 +98,7 @@ def issue(
 
 def verify(
     token: str | None, *, secret: str, now: float | None = None,
-    revoked: set[str] | None = None,
+    is_revoked: Callable[[str], bool] | None = None,
 ) -> dict[str, Any]:
     """The claims, or a refusal. Never returns a partially checked token.
 
@@ -102,6 +106,11 @@ def verify(
     signature, the signature before the expiry, and the expiry before anything
     in the payload is believed. A token whose ``alg`` says ``none`` is refused
     at the first step and never reaches a comparison it could win.
+
+    ``is_revoked`` is asked about the ``jti`` only after the signature and the
+    expiry have passed, so the denylist is never consulted about a token we
+    would not have accepted anyway — and never learns a ``jti`` from somebody
+    who could not sign one.
     """
     if not token:
         raise TokenInvalid("no token")
@@ -137,7 +146,7 @@ def verify(
     moment = now if now is not None else time.time()
     if int(claims.get("exp", 0)) <= moment:
         raise TokenInvalid("that session has expired")
-    if revoked and claims.get("jti") in revoked:
+    if is_revoked is not None and is_revoked(str(claims.get("jti") or "")):
         raise TokenInvalid("that session was signed out")
     if not claims.get("sub"):
         raise TokenInvalid("the token names nobody")

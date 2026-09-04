@@ -5,13 +5,14 @@ Two jobs, and the second is the one that fixes a real defect.
 **Cache.** Query results, dataset previews, API shape — things that are
 expensive to compute and safe to be slightly stale.
 
-**The revocation denylist.** Signing out revokes a JWT's ``jti``, and until now
-that list lived in ``app.state.revoked`` — a Python set, in one process. Two
-consequences nobody would want: a restart un-revoked every token somebody had
-signed out, and with two processes behind a load balancer, signing out of one
-left the other still accepting the token. Redis makes the list outlive the
-process and be shared by all of them, which is the whole reason it is worth a
-dependency.
+**The revocation denylist.** Signing out revokes a JWT's ``jti``. That list was
+a Python set on ``app.state``, in one process, with two consequences nobody
+would want: a restart un-revoked every token somebody had signed out, and with
+two processes behind a load balancer, signing out of one left the other still
+accepting the token. The workbench writes a sign-out here (:meth:`Cache.revoke`)
+and verifies every token against here (:meth:`Cache.is_revoked`); Redis makes
+the list outlive the process and be shared by all of them, which is the whole
+reason it is worth a dependency.
 
 **Nothing here is the record.** A cold cache is slower, never wrong. The one
 asymmetry is revocation: losing that list fails *open*, so

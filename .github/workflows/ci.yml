@@ -28,7 +28,7 @@ jobs:
     name: a plain install can serve
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: install uv
         run: |
@@ -47,7 +47,7 @@ jobs:
     name: lint, tests, migrations
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: install uv
         run: |

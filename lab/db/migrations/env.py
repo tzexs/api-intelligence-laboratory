@@ -19,12 +19,19 @@ target_metadata = Base.metadata
 
 
 def _url() -> str:
-    url = context.get_x_argument(as_dictionary=True).get("url")
+    """One database, named in one place — and three ways of handing it in.
+
+    ``config.attributes`` is how :mod:`lab.db.migrate` passes it, which is what
+    ``bench db upgrade`` runs; ``-x url=`` is the shell override; and
+    ``LAB_DATABASE_URL`` is what every other command reads. Never the ini file.
+    """
+    url = config.attributes.get("url")
+    url = url or context.get_x_argument(as_dictionary=True).get("url")
     url = url or os.environ.get("LAB_DATABASE_URL")
     if not url:
         raise RuntimeError(
-            "no database configured. Set LAB_DATABASE_URL, or pass one with "
-            "`alembic -x url=... upgrade head`."
+            "no database configured. Set LAB_DATABASE_URL, pass one with "
+            "`alembic -x url=... upgrade head`, or run `bench db upgrade`."
         )
     return url
 

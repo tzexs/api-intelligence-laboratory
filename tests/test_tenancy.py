@@ -197,18 +197,15 @@ def test_the_migrations_produce_the_same_isolation_as_create_all():
     here means the database nobody builds locally is the one with no isolation,
     and everything would look right until it was a breach.
     """
-    from alembic import command
-    from alembic.config import Config
     from sqlalchemy import text
+
+    from lab.db.migrate import upgrade
 
     owner = engine_for(url=URL)
     with owner.begin() as connection:
         connection.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
 
-    config = Config("alembic.ini")
-    config.set_main_option("script_location", "lab/db/migrations")
-    config.cmd_opts = type("O", (), {"x": [f"url={URL}"]})()
-    command.upgrade(config, "head")
+    upgrade(URL)
 
     with owner.connect() as connection:
         forced = set(connection.execute(text(
