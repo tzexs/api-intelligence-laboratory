@@ -26,7 +26,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from lab.access import (
     SESSION_COOKIE,
-    SessionStore,
     accounts,
     authenticate,
     google,
@@ -546,13 +545,11 @@ def create_app(root: Path | None = None) -> FastAPI:
     )
     app.state.workbench = workbench
     app.state.schema = schema
-    #: Sessions live in this application, not in a module global: two instances
-    #: in one process -- which is what the test suite is -- must not be able to
-    #: see each other's.
-    app.state.sessions = SessionStore()
-    #: Pending Google sign-ins and outstanding sign-in links. In memory beside
-    #: the sessions, and for the same reason: both are credentials with a short
-    #: life, and neither should survive the process that issued it.
+    #: Pending Google sign-ins and outstanding sign-in links. On this application
+    #: rather than in a module global, so two instances in one process -- which
+    #: is what the test suite is -- cannot see each other's; and in memory,
+    #: because both are credentials with a short life that should not survive
+    #: the process that issued them.
     app.state.oauth_states = StateStore()
     app.state.links = LinkStore()
     #: The JWT signing secret for this install, and where sign-outs are written.

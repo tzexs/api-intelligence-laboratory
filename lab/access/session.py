@@ -22,9 +22,10 @@ is the same exposure as every other credential Forge API reads from the
 environment. Both comparisons are constant-time; :func:`hash_password` exists so
 an operator can put the stronger form in their vault.
 
-**Sessions are in memory.** They die with the process, which for a local
-instrument is a feature: there is no session file to steal, and restarting is a
-complete logout.
+**Sessions are not here.** A signed-in browser carries a signed token
+(:mod:`lab.access.tokens`), and signing out is a denylist entry in
+:mod:`lab.platform.cache`. What this module keeps is the cookie's name, so the
+routes and the tests agree on one string, and the password check itself.
 """
 
 from __future__ import annotations
@@ -33,9 +34,7 @@ import base64
 import hashlib
 import hmac
 import secrets
-import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 
 from lab.access.model import User
@@ -43,11 +42,8 @@ from lab.access.registry import AccessError, load_user, load_users
 
 #: The cookie a signed-in browser carries. HttpOnly and SameSite=Lax are set at
 #: the route; the name is here so the app and the tests agree on one string.
+#: How long it lasts is the token's business: ``tokens.DEFAULT_TTL_SECONDS``.
 SESSION_COOKIE = "lab_session"
-
-#: How long a session lasts without being used. Twelve hours: a working day,
-#: after which an unattended browser on a shared machine stops being a way in.
-SESSION_TTL_SECONDS = 12 * 60 * 60
 
 #: PBKDF2 cost. Deliberately not a tunable in a file somebody might lower.
 _ITERATIONS = 480_000
@@ -132,81 +128,6 @@ def authenticate(
     if not verify_password(stored, password):
         raise AuthenticationFailed("that password does not match.")
     return user
-
-
-@dataclass(frozen=True)
-class Session:
-    """A signed-in browser. Holds an id and two timestamps, and nothing else."""
-
-    token: str
-    user_id: str
-    created_at: float
-    seen_at: float
-
-
-class SessionStore:
-    """In-process sessions, with a sliding expiry.
-
-    Scoped to one application rather than module-global, so two instances in
-    one process -- which is what the test suite is -- cannot see each other's
-    sessions.
-    """
-
-    def __init__(
-        self, *, ttl_seconds: float = SESSION_TTL_SECONDS,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self.ttl_seconds = ttl_seconds
-        self._clock = clock
-        self._sessions: dict[str, Session] = {}
-
-    def create(self, user_id: str) -> Session:
-        now = self._clock()
-        # 32 bytes from the OS CSPRNG. Nothing about it is derived from the
-        # password, the user id or the clock.
-        token = secrets.token_urlsafe(32)
-        session = Session(token=token, user_id=user_id, created_at=now, seen_at=now)
-        self._sessions[token] = session
-        return session
-
-    def get(self, token: str | None) -> Session | None:
-        """The live session for this token, sliding its expiry forward."""
-        if not token:
-            return None
-        session = self._sessions.get(token)
-        if session is None:
-            return None
-        now = self._clock()
-        if now - session.seen_at > self.ttl_seconds:
-            self._sessions.pop(token, None)
-            return None
-        refreshed = Session(
-            token=session.token, user_id=session.user_id,
-            created_at=session.created_at, seen_at=now,
-        )
-        self._sessions[token] = refreshed
-        return refreshed
-
-    def drop(self, token: str | None) -> None:
-        if token:
-            self._sessions.pop(token, None)
-
-    def drop_user(self, user_id: str) -> None:
-        """Every session for one account. Deleting an account signs it out."""
-        for token, session in list(self._sessions.items()):
-            if session.user_id == user_id:
-                self._sessions.pop(token, None)
-
-    def user_for(self, root: Path, token: str | None) -> User | None:
-        session = self.get(token)
-        if session is None:
-            return None
-        try:
-            return load_user(root, session.user_id)
-        except AccessError:
-            # The account was deleted while its browser still held a cookie.
-            self.drop(session.token)
-            return None
 
 
 def authentication_enabled(root: Path) -> bool:

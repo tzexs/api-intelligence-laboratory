@@ -32,7 +32,6 @@ from lab.access.registry import (
 )
 from lab.access.session import (
     AuthenticationFailed,
-    SessionStore,
     authenticate,
     hash_password,
     verify_password,
@@ -309,37 +308,6 @@ def test_signing_out_is_seen_by_the_other_process(corpus: Path):
 
     one.post("/api/auth/logout")
     assert other.get("/api/projects").status_code == 401
-
-
-# ---------------------------------------------------------------------------
-# Sessions
-# ---------------------------------------------------------------------------
-
-
-def test_a_session_token_is_unrelated_to_the_password(root: Path):
-    store = SessionStore()
-    session = store.create("ada")
-    assert PASSWORD not in session.token
-    # Not "the identifier is not a substring": 43 urlsafe characters contain any
-    # given three about once in 6 400 draws, and an assertion that fails by
-    # construction teaches people to re-run rather than read. The property is
-    # that the token is not derived from who it is for — so a second session
-    # for the same account cannot be the same token.
-    assert store.create("ada").token != session.token
-    assert len(session.token) >= 32
-
-
-def test_a_session_expires_and_is_forgotten():
-    clock = [0.0]
-    store = SessionStore(ttl_seconds=10, clock=lambda: clock[0])
-    token = store.create("ada").token
-    clock[0] = 5
-    assert store.get(token) is not None
-    # Used at 5, so the sliding window starts again there.
-    clock[0] = 14
-    assert store.get(token) is not None
-    clock[0] = 30
-    assert store.get(token) is None
 
 
 def test_the_first_account_closes_the_door_behind_itself(client: TestClient):
