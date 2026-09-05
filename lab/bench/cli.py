@@ -576,7 +576,7 @@ def serve(
 
     import socket
 
-    from lab.platform.cache import cache_for
+    from lab.platform.cache import InMemoryCache, cache_for
 
     base = _root(root)
 
@@ -618,13 +618,27 @@ def serve(
         f"  endpoints     {sum(len(a.endpoints) for a in apis.values())} across the corpus"
     )
     typer.echo("  requests      planned, budgeted and recorded by lab/bench — as the CLI does")
-    typer.echo(f"  sign-outs     {cache_for().describe()}")
+    cache = cache_for()
+    typer.echo(f"  sign-outs     {cache.describe()}")
     typer.echo("")
 
-    if host not in ("127.0.0.1", "localhost", "::1"):
+    exposed = host not in ("127.0.0.1", "localhost", "::1")
+    if exposed:
         typer.secho(
             f"  WARNING: binding to {host} exposes the corpus, the request budget and any "
             f"credentials in this process's environment beyond this machine.",
+            fg=typer.colors.YELLOW,
+        )
+    if exposed and isinstance(cache, InMemoryCache):
+        # A host beyond this machine is the one signal that this is a deployment
+        # rather than a laptop, and a deployment without Redis fails open: a
+        # restart forgets every sign-out, and a second process behind the same
+        # address keeps accepting a token the first one revoked. Said here, in
+        # yellow, because the banner line above is easy to read past.
+        typer.secho(
+            "  WARNING: sign-outs are held in this process's memory. A restart forgets "
+            "every one of them, and a second process behind the same address never "
+            "sees them. Set REDIS_URL before serving anybody but yourself.",
             fg=typer.colors.YELLOW,
         )
 
