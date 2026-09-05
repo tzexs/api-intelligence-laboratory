@@ -482,6 +482,9 @@ One field within one event.
 | `revisions` | int | how many times they changed it before submitting |
 | `from_suggestion` | boolean | did they take what we proposed |
 
+**How long the rows live:** twelve months, then `bench db prune` removes the
+fields and keeps the events (§12, question 1).
+
 **`value_class` is the entire retention policy, decided in one function**
 (`lab/db/telemetry.py::classify`) rather than a rule per call site — a second
 opinion about what counts as free text is how a password ends up in a column.
@@ -568,9 +571,17 @@ hand-maintained.** That is the cheapest way to stop this recurring.
    then aggregate*. The instinct is "forever", because this table is the
    product's research material — but it is also a record of one customer's
    engineering work, and a year of it is a competitive-intelligence file about
-   them. Nothing in the schema forces the choice (it is a scheduled delete plus
-   projection tables), so it can wait for a customer conversation — but it should
-   be a decision, not a default.
+   them.
+
+   **Decided, 2026-09-06.** Twelve months, then only the counts. `bench db
+   prune` is the mechanism: it deletes the `input_field` rows of events older
+   than the cutoff and keeps every `input_event` — surface, action, outcome,
+   duration, when — so "how often" and "how many attempts" stay answerable
+   without a single typed value. It counts by default and deletes with
+   `--apply`, one transaction per workspace so it runs under row-level security
+   as the operator role. A scheduler calls it once there is one; until then an
+   operator does. The projection tables the proposal mentions are still to come
+   and are not needed for the policy to hold.
 
 2. **`input_event.workspace_id` is nullable, and the RLS policy compares it with
    `=`.** A NULL never equals anything, so an event recorded without a workspace

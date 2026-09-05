@@ -1319,6 +1319,78 @@ def db_staff_grant(
     typer.echo("  level   read. Not executing, not editing, not secrets.")
 
 
+@db.command("prune")
+def db_prune(
+    older_than: int = typer.Option(
+        365, "--older-than", help="Days. Twelve months is the policy; see the docstring."
+    ),
+    apply: bool = typer.Option(False, "--apply", help="Delete. Without it, this only counts."),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url", help="Overrides LAB_DATABASE_URL."),
+) -> None:
+    """The telemetry retention policy: twelve months of raw input, then only the counts.
+
+    `input_field` records what somebody typed into a form — kept verbatim where
+    it is vocabulary, hashed where it is free text, refused where it is a
+    credential — and a year of it is a competitive-intelligence file about one
+    customer's engineering work. Proposal 0005 weighed forever, twelve months
+    and ninety days; this is the middle one, decided 2026-09-06. The
+    `input_event` rows stay — surface, action, outcome, duration and when,
+    which answer "how often" and "how many attempts" without a single value —
+    and only the fields of events older than the cutoff go.
+
+    Counts by default; `--apply` deletes. One transaction per workspace, with
+    the workspace set, so this runs under row-level security as the operator
+    role rather than needing one that bypasses it. A scheduler will call this
+    once there is one; until then an operator does, and the count is what they
+    read first.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import delete, func, select
+
+    from lab.db.engine import session_scope
+    from lab.db.models import InputEvent, InputField, Workspace
+
+    base = _root(root)
+    engine = _database(base, url)
+    cutoff = datetime.now(UTC) - timedelta(days=older_than)
+    typer.secho(
+        f"input fields of events before {cutoff:%Y-%m-%d} ({older_than} days ago)", bold=True
+    )
+
+    with session_scope(engine) as session:
+        workspaces = session.execute(select(Workspace.id, Workspace.slug)).all()
+
+    total_fields = total_events = 0
+    for workspace_id, slug in workspaces:
+        with session_scope(engine, workspace_id) as session:
+            stale = select(InputEvent.id).where(
+                InputEvent.workspace_id == workspace_id, InputEvent.at < cutoff
+            )
+            fields = session.execute(
+                select(func.count())
+                .select_from(InputField)
+                .where(InputField.event_id.in_(stale))
+            ).scalar_one()
+            events = session.execute(
+                select(func.count()).select_from(stale.subquery())
+            ).scalar_one()
+            if fields and apply:
+                session.execute(delete(InputField).where(InputField.event_id.in_(stale)))
+        if fields:
+            typer.echo(f"  {slug:<24} {fields:>6} field(s) across {events} event(s)")
+        total_fields += fields
+        total_events += events
+
+    verb = "deleted" if apply else "would go"
+    typer.echo(
+        f"  {'total':<24} {total_fields:>6} field(s) {verb}; the {total_events} event(s) stay"
+    )
+    if total_fields and not apply:
+        typer.echo("  nothing was deleted. Run again with --apply to do it.")
+
+
 @db.command("stats")
 def db_stats(
     root: str = RootOpt,
