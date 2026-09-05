@@ -11,6 +11,12 @@ PostgreSQL only, and the first time it was pointed at a laptop file it stopped
 at revision e22928a0731f with "Constraint must have a name" — batch mode needs
 the foreign keys autogenerate had left anonymous. ``env.py`` promised one
 revision for both; this file is what holds it to that.
+
+The first start migrates rather than ``create_all``, and the suite pays for it:
+about thirty seconds across a few hundred application boots, 0.18 s each where
+``create_all`` took 0.03. Accepted on 2026-09-06 as the price of one path. If it
+grows, the escape is a fixture that copies an already-migrated file into each
+test root, not a second way to build a schema.
 """
 
 from __future__ import annotations
