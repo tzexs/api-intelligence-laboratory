@@ -46,7 +46,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from lab.core.redaction import credential_header_reason
 
@@ -371,7 +371,7 @@ class IngestionPlan(BaseModel):
     answer to a question the project has already answered, and the two would
     drift.
 
-    The **decision** is ``dataset_path``, and it is deliberately an opaque
+    The **decision** is ``record_path``, and it is deliberately an opaque
     string. Phases 3.2 to 3.7 measured, on real APIs, that structure,
     documentation, repeated observation, containment and identifier evidence
     together still do not identify which record candidate a person wants: Open
@@ -403,7 +403,13 @@ class IngestionPlan(BaseModel):
 
     #: The record location the user confirmed, in ``lab.core.paths`` notation.
     #: A person's decision, not a derived one. See the class docstring.
-    dataset_path: str | None = None
+    #:
+    #: Was ``dataset_path`` until the ``dataset`` table gave the word a second,
+    #: unrelated meaning. A plan file written under the old name still loads —
+    #: that is the alias — and is written back under this one.
+    record_path: str | None = Field(
+        default=None, validation_alias=AliasChoices("record_path", "dataset_path")
+    )
 
     #: Where the records land in the destination. A property of *this plan*, not
     #: of the warehouse: two plans writing to one Snowflake account write to two

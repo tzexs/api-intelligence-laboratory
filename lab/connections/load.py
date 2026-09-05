@@ -218,6 +218,9 @@ def load(
     source_endpoint: str | None = None,
     run_id: str | None = None,
     interaction_id: str | None = None,
+    # Still `dataset_path`, on purpose: it lands in the destination as the
+    # `_DATASET_PATH` provenance column, and a column in somebody's warehouse
+    # is not ours to rename. The plan calls the same value `record_path`.
     dataset_path: str | None = None,
     resolve_secret: Callable[[str], str | None] | None = None,
     connect: Callable[..., Any] | None = None,

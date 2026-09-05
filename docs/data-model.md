@@ -327,12 +327,11 @@ One saved SQL query, and the connection it runs on.
 
 Two things worth knowing.
 
-**The name collides, and the class name carries the fix.** `dataset` already
-appears in this schema in an older, unrelated sense — `plan.dataset_path`, the
-JSON path inside an API response where records live (`$.data`). The table name
-stays plain because that is what somebody writing SQL reaches for; the Python
-class is `SourceDataset`. Renaming `dataset_path` → `record_path` would remove
-the collision entirely (see §12, question 4).
+**The name used to collide.** `dataset` had an older, unrelated sense in this
+schema — `plan.dataset_path`, the JSON path inside an API response where records
+live (`$.data`). That column is `record_path` now (§12, question 4). The table
+name stays plain because that is what somebody writing SQL reaches for; the
+Python class is `SourceDataset`.
 
 **`connection_id` is the one place this mirror departs from "a reference may
 dangle".** Everywhere else a deleted parent leaves a NULL id and a surviving
@@ -390,7 +389,7 @@ A source, a destination, and the decision a person confirmed.
 | `plan_key` | varchar(120) | **UK** with `project_id` |
 | `saved_request_id` | bigint FK (SET NULL) | nullable |
 | `destination_id` | bigint FK → `connection` (SET NULL) | nullable |
-| `dataset_path` | text | **what the user confirmed, not what we concluded** |
+| `record_path` | text | **what the user confirmed, not what we concluded** |
 | `destination_table` | text | |
 
 ---
@@ -589,10 +588,12 @@ hand-maintained.** That is the cheapest way to stop this recurring.
    asserts that isolation actually holds — the fixture is SQLite, which enforces
    none of it.
 
-4. **`plan.dataset_path` → `record_path`.** The word "dataset" now means two
-   unrelated things in this schema: a saved SQL query (`dataset` table) and a
-   JSON path inside an API response (`plan.dataset_path`). The rename removes the
-   collision entirely and costs one migration of a nullable text column.
+4. **`plan.dataset_path` → `record_path`.** Done. The column, the plan field,
+   the API and the interface all say `record_path`; a plan file written under
+   the old name still loads and is written back under the new one, and the API
+   still accepts the old key. The one `dataset_path` left is the Snowflake
+   provenance column `_DATASET_PATH`, because a column in somebody's warehouse
+   is not ours to rename.
 
 5. **What the mirror drops.** `connection` and `dataset` files carry
    `description`, `notes` and `updated_at`; the tables keep only some of them.

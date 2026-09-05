@@ -76,7 +76,7 @@ PLAN_HEADER = """\
 # workspace level. Neither configuration is copied here -- no account, no
 # warehouse, no credential, and no field one could occupy.
 #
-# `dataset_path` is what the USER confirmed, not what Forge API concluded.
+# `record_path` is what the USER confirmed, not what Forge API concluded.
 # Phases 3.2-3.7 established that structure, documentation, repetition,
 # containment and identifier evidence together still do not decide which record
 # candidate someone wants.

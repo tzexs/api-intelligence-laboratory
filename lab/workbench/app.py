@@ -22,7 +22,7 @@ from urllib.parse import quote
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from lab.access import (
     SESSION_COOKIE,
@@ -469,7 +469,12 @@ class PlanPayload(BaseModel):
     name: str
     saved_request_id: str
     destination_id: str | None = None
-    dataset_path: str | None = None
+    #: `dataset_path` until the word meant two things. The old key is still
+    #: accepted so a script written against it keeps working; the response and
+    #: the interface say `record_path`.
+    record_path: str | None = Field(
+        default=None, validation_alias=AliasChoices("record_path", "dataset_path")
+    )
     destination_table: str | None = None
     description: str | None = None
     notes: str | None = None

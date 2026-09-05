@@ -607,10 +607,12 @@ class SourceDataset(Attributed, Row):
     """One saved query, and the connection it runs on.
 
     Named ``SourceDataset`` in Python and ``dataset`` in SQL. The class name
-    carries the disambiguation because ``dataset`` already appears in this
-    schema in an older, unrelated sense — ``plan.dataset_path``, the JSON path
-    inside an API response where records live. The table name stays plain
-    because that is what somebody writing SQL will reach for.
+    carried the disambiguation from the day ``dataset`` had a second, unrelated
+    meaning in this schema — ``plan.dataset_path``, the JSON path inside an API
+    response where records live. That column is ``record_path`` now, so the
+    collision is gone; the class name stays because renaming it buys nothing,
+    and the table name stays plain because that is what somebody writing SQL
+    will reach for.
 
     ``connection_id`` is NOT nullable, and it is the one place this mirror
     departs from the "a reference may dangle" rule the rest of the schema
@@ -758,7 +760,7 @@ class Plan(Attributed, Row):
     destination_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("connection.id", ondelete="SET NULL"), nullable=True
     )
-    dataset_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    record_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     destination_table: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 

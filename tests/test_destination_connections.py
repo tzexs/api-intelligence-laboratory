@@ -437,7 +437,7 @@ def test_a_plan_persists_two_references_and_duplicates_neither(
 
     plan = client.post(f"/api/projects/{project_id}/plans", json={
         "name": "Things nightly", "saved_request_id": request_id,
-        "destination_id": warehouse["id"], "dataset_path": "$.data"}).json()
+        "destination_id": warehouse["id"], "record_path": "$.data"}).json()
 
     assert plan["destination_id"] == warehouse["id"]
     assert plan["destination"]["state"] == "ok"
@@ -454,7 +454,7 @@ def test_a_plan_persists_two_references_and_duplicates_neither(
     # where *this plan* puts its rows, and two plans filling two tables in one
     # warehouse would collide if it lived on the destination instead.
     assert set(raw) == {"id", "name", "description", "saved_request_id",
-                        "destination_id", "dataset_path", "destination_table",
+                        "destination_id", "record_path", "destination_table",
                         "notes", "created_at", "updated_at"}
     for leaked in ("account", "user", "warehouse", "config", "auth_profile_id",
                    "api_id", "endpoint_id", "secret_ref", "password"):
@@ -572,7 +572,7 @@ def test_the_registry_round_trips_a_plan_and_a_destination_reference(root: Path)
             id="pending", name="Things", api_id="demo", endpoint_id="get__things"))
     plan = projects_mod.create_plan(root, project.id, IngestionPlan(
         id="pending", name="Nightly", saved_request_id=request.id,
-        destination_id="warehouse", dataset_path="$.data"))
+        destination_id="warehouse", record_path="$.data"))
 
     reloaded = projects_mod.load_project(root, project.id)
     assert [d.destination for d in reloaded.destinations] == ["warehouse"]
@@ -580,7 +580,7 @@ def test_the_registry_round_trips_a_plan_and_a_destination_reference(root: Path)
 
     stored = projects_mod.load_plan(root, project.id, plan.id)
     assert (stored.saved_request_id, stored.destination_id) == (request.id, "warehouse")
-    assert stored.dataset_path == "$.data"
+    assert stored.record_path == "$.data"
 
 
 def test_a_plan_has_nowhere_to_put_destination_configuration():
@@ -611,7 +611,7 @@ def test_a_plan_reports_what_it_still_needs_before_it_can_run(client: TestClient
     plan = client.post(f"/api/projects/{project_id}/plans", json={
         "name": "Bare", "saved_request_id": request_id}).json()
     assert plan["ready_to_run"] is False
-    assert plan["missing"] == ["a destination", "a confirmed dataset path",
+    assert plan["missing"] == ["a destination", "a confirmed record path",
                                "a destination table"]
     warehouse = make_destination(client, project_id)
 
@@ -621,11 +621,11 @@ def test_a_plan_reports_what_it_still_needs_before_it_can_run(client: TestClient
 
     # Each field closes exactly one gap.
     assert update(destination_id=warehouse["id"])["missing"] == [
-        "a confirmed dataset path", "a destination table"]
-    assert update(destination_id=warehouse["id"], dataset_path="$.data")["missing"] == [
+        "a confirmed record path", "a destination table"]
+    assert update(destination_id=warehouse["id"], record_path="$.data")["missing"] == [
         "a destination table"]
 
-    complete = update(destination_id=warehouse["id"], dataset_path="$.data",
+    complete = update(destination_id=warehouse["id"], record_path="$.data",
                       destination_table="RAW.PUBLIC.THINGS")
     assert complete["missing"] == []
     assert complete["ready_to_run"] is True
@@ -643,7 +643,7 @@ def test_a_missing_destination_is_reported_as_a_gap_not_a_crash(client: TestClie
     warehouse = make_destination(client, project_id)
     client.post(f"/api/projects/{project_id}/plans", json={
         "name": "Nightly", "saved_request_id": request_id,
-        "destination_id": warehouse["id"], "dataset_path": "$.data",
+        "destination_id": warehouse["id"], "record_path": "$.data",
         "destination_table": "RAW.PUBLIC.THINGS"})
 
     client.delete(f"/api/destinations/{warehouse['id']}")
@@ -692,3 +692,23 @@ def test_the_interface_is_told_what_a_destination_requires(client: TestClient):
     listing = client.get("/api/destinations").json()
     assert listing["snowflake_required"] == ["account", "user"]
     assert "usable_profile_types" not in listing
+
+
+def test_a_plan_written_under_the_old_name_loads_and_is_written_back_under_the_new():
+    """`dataset_path` became `record_path`. The files on disk did not all get the memo.
+
+    Two projects in this repository were written under the old key, and so was
+    every plan anybody made before the rename. They load; what they load into is
+    `record_path`; and the next save writes the new key and not the old one.
+    """
+    from lab.projects.model import IngestionPlan
+
+    plan = IngestionPlan.model_validate({
+        "id": "nightly", "name": "Nightly", "saved_request_id": "req",
+        "dataset_path": "$.data",
+    })
+
+    assert plan.record_path == "$.data"
+    dumped = plan.model_dump(mode="python")
+    assert dumped["record_path"] == "$.data"
+    assert "dataset_path" not in dumped

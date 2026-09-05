@@ -8,11 +8,10 @@ copy would drift from it the first time somebody fixed an account identifier.
 
 **On the name.** ``dataset`` is the industry term for exactly this, and it is
 deliberately *not* ``Model`` — that word already means too many things here.
-Note that :attr:`lab.projects.model.IngestionPlan.dataset_path` uses "dataset"
-in an older and unrelated sense: the JSON path inside an API response where the
-records live (``$.data``). The two never appear in the same sentence, and the
-older one is always the compound ``dataset_path``, but a rename of that field to
-``record_path`` would remove the collision entirely and is worth doing.
+The one other place "dataset" had a meaning here — the JSON path inside an API
+response where the records live (``$.data``) — is
+:attr:`lab.projects.model.IngestionPlan.record_path` now, renamed from
+``dataset_path`` so the word means one thing in this codebase.
 
 **Read-only, by construction where it can be and by refusal where it cannot.**
 See :func:`normalised_sql`.
