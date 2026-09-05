@@ -32,7 +32,6 @@ from lab.access.registry import (
 )
 from lab.access.session import (
     AuthenticationFailed,
-    SessionStore,
     authenticate,
     hash_password,
     verify_password,
@@ -246,7 +245,7 @@ def test_a_token_expires_and_a_signed_out_one_stops_working():
 
     jti = tokens.verify(token, secret="s3cret", now=1_001)["jti"]
     with pytest.raises(tokens.TokenInvalid) as revoked:
-        tokens.verify(token, secret="s3cret", now=1_001, revoked={jti})
+        tokens.verify(token, secret="s3cret", now=1_001, is_revoked={jti}.__contains__)
     assert "signed out" in str(revoked.value)
 
 
@@ -280,30 +279,35 @@ def test_signing_out_stops_the_token_that_was_signed_out(client: TestClient):
     assert client.get("/api/projects").status_code == 401
 
 
-# ---------------------------------------------------------------------------
-# Sessions
-# ---------------------------------------------------------------------------
+def test_signing_out_is_seen_by_the_other_process(corpus: Path):
+    """The defect lab/platform/cache.py was written for — and was not wired to.
 
+    Two applications over one workspace stand in for two processes behind a
+    load balancer. They share the cache, which is what Redis gives a deployment
+    and the in-memory fallback gives this test, and nothing else. A sign-out in
+    one has to be a refusal in the other, or the denylist is decoration — which
+    is what it was while the cache had `revoke` and `is_revoked` and the
+    application kept writing to a set on `app.state`.
+    """
+    one = TestClient(create_app(corpus))
+    other = TestClient(create_app(corpus))
+    other.app.state.cache = one.app.state.cache
 
-def test_a_session_token_is_unrelated_to_the_password(root: Path):
-    store = SessionStore()
-    session = store.create("ada")
-    assert PASSWORD not in session.token
-    assert "ada" not in session.token
-    assert len(session.token) >= 32
+    body = one.post("/api/auth/signup", json={
+        "email": "ada@example.com", "password": "a-long-enough-password",
+        "confirmation": "a-long-enough-password",
+    }).json()
+    one.get(f"/api/auth/confirm?token={body['confirm_url'].split('token=')[1]}")
+    one.post("/api/auth/login", json={
+        "user": "ada@example.com", "password": "a-long-enough-password",
+    })
+    token = one.cookies.get("lab_session")
 
+    other.cookies.set("lab_session", token)
+    assert other.get("/api/projects").status_code == 200
 
-def test_a_session_expires_and_is_forgotten():
-    clock = [0.0]
-    store = SessionStore(ttl_seconds=10, clock=lambda: clock[0])
-    token = store.create("ada").token
-    clock[0] = 5
-    assert store.get(token) is not None
-    # Used at 5, so the sliding window starts again there.
-    clock[0] = 14
-    assert store.get(token) is not None
-    clock[0] = 30
-    assert store.get(token) is None
+    one.post("/api/auth/logout")
+    assert other.get("/api/projects").status_code == 401
 
 
 def test_the_first_account_closes_the_door_behind_itself(client: TestClient):

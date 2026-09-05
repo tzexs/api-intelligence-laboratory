@@ -22,11 +22,10 @@ from urllib.parse import quote
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from lab.access import (
     SESSION_COOKIE,
-    SessionStore,
     accounts,
     authenticate,
     google,
@@ -42,6 +41,7 @@ from lab.access.permissions import platform_capabilities_for
 from lab.access.registry import AccessError
 from lab.access.session import AuthenticationFailed
 from lab.discover import MAX_SPEC_BYTES
+from lab.platform.cache import cache_for
 from lab.workbench import __version__
 from lab.workbench.service import (
     EXPERIMENT_SETTINGS,
@@ -469,7 +469,12 @@ class PlanPayload(BaseModel):
     name: str
     saved_request_id: str
     destination_id: str | None = None
-    dataset_path: str | None = None
+    #: `dataset_path` until the word meant two things. The old key is still
+    #: accepted so a script written against it keeps working; the response and
+    #: the interface say `record_path`.
+    record_path: str | None = Field(
+        default=None, validation_alias=AliasChoices("record_path", "dataset_path")
+    )
     destination_table: str | None = None
     description: str | None = None
     notes: str | None = None
@@ -522,6 +527,21 @@ def create_app(root: Path | None = None) -> FastAPI:
     _require_a_database_driver()
     workbench = Workbench(root=Path(root).resolve() if root else Path.cwd())
 
+    # The schema, settled before anything reads it. An empty database is
+    # migrated to head; a laptop file that is behind is brought forward in
+    # place; a deployment that is behind is refused here, by name, rather than
+    # on whichever route first touches the missing column. Deliberately outside
+    # `secret_for`'s fallback: that one turns any database error into a
+    # per-process secret, and a refused schema must not become one.
+    from lab.db.engine import database_url, engine_for  # noqa: PLC0415
+    from lab.db.migrate import settle  # noqa: PLC0415
+
+    settling = engine_for(workbench.root)
+    try:
+        schema = settle(settling, database_url(workbench.root))
+    finally:
+        settling.dispose()
+
     app = FastAPI(
         title="Forge API",
         version=__version__,
@@ -529,22 +549,23 @@ def create_app(root: Path | None = None) -> FastAPI:
         openapi_url="/api/openapi.json",
     )
     app.state.workbench = workbench
-    #: Sessions live in this application, not in a module global: two instances
-    #: in one process -- which is what the test suite is -- must not be able to
-    #: see each other's.
-    app.state.sessions = SessionStore()
-    #: Pending Google sign-ins and outstanding sign-in links. In memory beside
-    #: the sessions, and for the same reason: both are credentials with a short
-    #: life, and neither should survive the process that issued it.
+    app.state.schema = schema
+    #: Pending Google sign-ins and outstanding sign-in links. On this application
+    #: rather than in a module global, so two instances in one process -- which
+    #: is what the test suite is -- cannot see each other's; and in memory,
+    #: because both are credentials with a short life that should not survive
+    #: the process that issued them.
     app.state.oauth_states = StateStore()
     app.state.links = LinkStore()
-    #: The JWT signing secret for this install, and the sign-outs that have
-    #: happened since this process started. A token is valid until it expires —
-    #: the trade a stateless session makes — so signing out has to be recorded
-    #: somewhere, and in memory is honest: the list dies with the process, and
-    #: so do the tokens it was refusing.
+    #: The JWT signing secret for this install, and where sign-outs are written.
+    #: A token is valid until it expires — the trade a stateless session makes —
+    #: so signing out has to be recorded somewhere every process that verifies
+    #: tokens can read. That is the cache seam: Redis where one is configured,
+    #: so a sign-out survives a restart and is seen by the other process behind
+    #: the load balancer; memory where not, which loses the list with the
+    #: process and is only honest for one process on one laptop.
     app.state.jwt_secret = tokens.secret_for(workbench.root)
-    app.state.revoked: set[str] = set()
+    app.state.cache = cache_for()
 
     @app.exception_handler(WorkbenchError)
     async def _workbench_error(request: Request, exc: WorkbenchError) -> JSONResponse:
@@ -824,7 +845,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             claims = tokens.verify(
                 request.cookies.get(SESSION_COOKIE),
                 secret=app.state.jwt_secret,
-                revoked=app.state.revoked,
+                is_revoked=app.state.cache.is_revoked,
             )
         except tokens.TokenInvalid:
             return None
@@ -969,7 +990,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             claims = tokens.verify(
                 request.cookies.get(SESSION_COOKIE), secret=app.state.jwt_secret
             )
-            app.state.revoked.add(claims["jti"])
+            app.state.cache.revoke(claims["jti"])
         except tokens.TokenInvalid:
             pass
         response.delete_cookie(SESSION_COOKIE, path="/")

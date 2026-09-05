@@ -576,6 +576,8 @@ def serve(
 
     import socket
 
+    from lab.platform.cache import InMemoryCache, cache_for
+
     base = _root(root)
 
     # Fail loudly on a taken port rather than letting uvicorn exit with a
@@ -595,21 +597,48 @@ def serve(
             )
             raise typer.Exit(1)
 
+    # The same check the application makes at import, made here first so a
+    # refused schema is one red line rather than a uvicorn traceback.
+    from lab.db.engine import DatabaseUnavailable, database_url, engine_for
+    from lab.db.migrate import settle
+
+    try:
+        schema = settle(engine_for(base), database_url(base))
+    except DatabaseUnavailable as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+
     apis = load_all(base)
     configured = [a for a in apis.values() if a.endpoints]
     typer.secho(f"Forge API  ->  http://{host}:{port}", bold=True)
     typer.echo(f"  root          {base}")
+    typer.echo(f"  schema        {schema.describe()}, {_shown(database_url(base))}")
     typer.echo(f"  corpus        {len(apis)} API(s), {len(configured)} with endpoint definitions")
     typer.echo(
         f"  endpoints     {sum(len(a.endpoints) for a in apis.values())} across the corpus"
     )
     typer.echo("  requests      planned, budgeted and recorded by lab/bench — as the CLI does")
+    cache = cache_for()
+    typer.echo(f"  sign-outs     {cache.describe()}")
     typer.echo("")
 
-    if host not in ("127.0.0.1", "localhost", "::1"):
+    exposed = host not in ("127.0.0.1", "localhost", "::1")
+    if exposed:
         typer.secho(
             f"  WARNING: binding to {host} exposes the corpus, the request budget and any "
             f"credentials in this process's environment beyond this machine.",
+            fg=typer.colors.YELLOW,
+        )
+    if exposed and isinstance(cache, InMemoryCache):
+        # A host beyond this machine is the one signal that this is a deployment
+        # rather than a laptop, and a deployment without Redis fails open: a
+        # restart forgets every sign-out, and a second process behind the same
+        # address keeps accepting a token the first one revoked. Said here, in
+        # yellow, because the banner line above is easy to read past.
+        typer.secho(
+            "  WARNING: sign-outs are held in this process's memory. A restart forgets "
+            "every one of them, and a second process behind the same address never "
+            "sees them. Set REDIS_URL before serving anybody but yourself.",
             fg=typer.colors.YELLOW,
         )
 
@@ -780,21 +809,40 @@ def db_init(
     root: str = RootOpt,
     url: str = typer.Option(None, "--url", help="Overrides LAB_DATABASE_URL."),
 ) -> None:
-    """Create the tables, and on PostgreSQL the policies that isolate them."""
-    from lab.db.engine import (
-        bypasses_row_level_security,
-        create_all,
-        database_url,
-        supports_row_level_security,
-    )
+    """Create the schema, from nothing — and refuse anything else.
+
+    Migrations, to head, so a database starts life at a revision and `db
+    upgrade` knows where it is. This was `create_all` until the chain existed,
+    which is why a database built then has tables and no revision: `db stamp`
+    records which one, `db upgrade` moves it, and this command is only for the
+    empty case. On PostgreSQL the policies that isolate workspaces come with
+    the revisions, and the connecting role is checked for the one thing FORCE
+    cannot close.
+    """
+    from lab.db.engine import DatabaseUnavailable, database_url, supports_row_level_security
+    from lab.db.migrate import EMPTY, inspect_schema, upgrade
 
     base = _root(root)
+    target = url or database_url(base)
     engine = _database(base, url)
-    create_all(engine)
-    typer.secho(f"schema created at {url or database_url(base)}", bold=True)
+    try:
+        state = inspect_schema(engine)
+        if state.status != EMPTY:
+            typer.secho(f"{_shown(target)} is not empty: {state.describe()}.", fg=typer.colors.RED)
+            typer.echo(
+                "  `bench db upgrade` moves a database that has a revision; `bench db stamp` "
+                "records the revision of one that has none."
+            )
+            raise typer.Exit(1)
+        upgrade(target)
+    except DatabaseUnavailable as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+
+    typer.secho(f"schema created at {_shown(target)}, head {state.head}", bold=True)
     if supports_row_level_security(engine):
         typer.echo("  row-level security enabled and forced on the workspace-scoped tables")
-        if bypasses_row_level_security(engine):
+        if state.bypasses_isolation:
             # The policies exist and this connection ignores all of them. Said
             # as loudly as the SQLite case below, because it is the same class
             # of mistake and much harder to notice: everything works, and one
@@ -814,6 +862,102 @@ def db_init(
             "enforced by the queries only.",
             fg=typer.colors.YELLOW,
         )
+
+
+def _shown(url: str) -> str:
+    """The URL without its password. A terminal is a log line too."""
+    from sqlalchemy.engine import make_url
+
+    return make_url(url).render_as_string(hide_password=True)
+
+
+@db.command("upgrade")
+def db_upgrade(
+    revision: str = typer.Argument(
+        "head", help="Alembic's target syntax: `head`, a revision id, `+1`."
+    ),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url", help="Overrides LAB_DATABASE_URL."),
+) -> None:
+    """Apply the migrations — the path for a database that already has rows.
+
+    `db init` is for an empty database; this is for one with a revision that
+    is behind. Until it existed the product shipped migrations with no
+    supported way to apply them: an operator had to know to run `alembic
+    upgrade head` from the repository root with `LAB_DATABASE_URL` in hand.
+    Same revisions, same database resolution as every other command here.
+
+    A database built by `create_all` — what `db init` and the workbench's first
+    start were before the chain existed — has tables and no revision, and
+    Alembic would try to create what already exists. That is refused by name:
+    see `db stamp`.
+    """
+    from lab.db.engine import DatabaseUnavailable, database_url
+    from lab.db.migrate import (
+        UNVERSIONED,
+        current_revision,
+        inspect_schema,
+        unversioned_advice,
+        upgrade,
+    )
+
+    base = _root(root)
+    target = url or database_url(base)
+    engine = _database(base, url)
+    try:
+        state = inspect_schema(engine)
+        if state.status == UNVERSIONED:
+            # Alembic would read this as empty and try to create what exists.
+            typer.secho(unversioned_advice(state, target), fg=typer.colors.RED)
+            raise typer.Exit(1)
+        before = state.revision
+        upgrade(target, revision)
+        after = current_revision(engine)
+        head = state.head
+    except DatabaseUnavailable as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+
+    typer.secho(f"migrations applied at {_shown(target)}", bold=True)
+    typer.echo(f"  from   {before or 'nothing — an empty database'}")
+    typer.echo(f"  to     {after}{'  (head)' if after == head else ''}")
+    if after == before:
+        typer.echo("  already there; nothing was run")
+
+
+@db.command("stamp")
+def db_stamp(
+    revision: str = typer.Argument("head", help="The revision this schema already matches."),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url", help="Overrides LAB_DATABASE_URL."),
+) -> None:
+    """Record which revision a database is at, without running anything.
+
+    For the database `db init` built before there were migrations: its tables
+    exist, Alembic does not know that, and `db upgrade` would try to create
+    them. Stamping says "this schema is revision X" and nothing else — one row
+    in `alembic_version` — so the next `db upgrade` starts from there. Say
+    `head` only if the schema was built with this version of the code: a stamp
+    that overstates what is there makes every later migration skip a change
+    the database never received.
+    """
+    from lab.db.engine import DatabaseUnavailable, database_url
+    from lab.db.migrate import current_revision, stamp
+
+    base = _root(root)
+    target = url or database_url(base)
+    engine = _database(base, url)
+    try:
+        before = current_revision(engine)
+        stamp(target, revision)
+        after = current_revision(engine)
+    except DatabaseUnavailable as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+
+    typer.secho(f"{_shown(target)} stamped", bold=True)
+    typer.echo(f"  from   {before or 'nothing — no revision recorded'}")
+    typer.echo(f"  to     {after}")
 
 
 @db.command("sync")
@@ -1173,6 +1317,78 @@ def db_staff_grant(
     typer.echo(f"  until   {expires.isoformat(timespec='seconds')}")
     typer.echo(f"  reason  {reason}")
     typer.echo("  level   read. Not executing, not editing, not secrets.")
+
+
+@db.command("prune")
+def db_prune(
+    older_than: int = typer.Option(
+        365, "--older-than", help="Days. Twelve months is the policy; see the docstring."
+    ),
+    apply: bool = typer.Option(False, "--apply", help="Delete. Without it, this only counts."),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url", help="Overrides LAB_DATABASE_URL."),
+) -> None:
+    """The telemetry retention policy: twelve months of raw input, then only the counts.
+
+    `input_field` records what somebody typed into a form — kept verbatim where
+    it is vocabulary, hashed where it is free text, refused where it is a
+    credential — and a year of it is a competitive-intelligence file about one
+    customer's engineering work. Proposal 0005 weighed forever, twelve months
+    and ninety days; this is the middle one, decided 2026-09-06. The
+    `input_event` rows stay — surface, action, outcome, duration and when,
+    which answer "how often" and "how many attempts" without a single value —
+    and only the fields of events older than the cutoff go.
+
+    Counts by default; `--apply` deletes. One transaction per workspace, with
+    the workspace set, so this runs under row-level security as the operator
+    role rather than needing one that bypasses it. A scheduler will call this
+    once there is one; until then an operator does, and the count is what they
+    read first.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import delete, func, select
+
+    from lab.db.engine import session_scope
+    from lab.db.models import InputEvent, InputField, Workspace
+
+    base = _root(root)
+    engine = _database(base, url)
+    cutoff = datetime.now(UTC) - timedelta(days=older_than)
+    typer.secho(
+        f"input fields of events before {cutoff:%Y-%m-%d} ({older_than} days ago)", bold=True
+    )
+
+    with session_scope(engine) as session:
+        workspaces = session.execute(select(Workspace.id, Workspace.slug)).all()
+
+    total_fields = total_events = 0
+    for workspace_id, slug in workspaces:
+        with session_scope(engine, workspace_id) as session:
+            stale = select(InputEvent.id).where(
+                InputEvent.workspace_id == workspace_id, InputEvent.at < cutoff
+            )
+            fields = session.execute(
+                select(func.count())
+                .select_from(InputField)
+                .where(InputField.event_id.in_(stale))
+            ).scalar_one()
+            events = session.execute(
+                select(func.count()).select_from(stale.subquery())
+            ).scalar_one()
+            if fields and apply:
+                session.execute(delete(InputField).where(InputField.event_id.in_(stale)))
+        if fields:
+            typer.echo(f"  {slug:<24} {fields:>6} field(s) across {events} event(s)")
+        total_fields += fields
+        total_events += events
+
+    verb = "deleted" if apply else "would go"
+    typer.echo(
+        f"  {'total':<24} {total_fields:>6} field(s) {verb}; the {total_events} event(s) stay"
+    )
+    if total_fields and not apply:
+        typer.echo("  nothing was deleted. Run again with --apply to do it.")
 
 
 @db.command("stats")

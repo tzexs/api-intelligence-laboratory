@@ -45,8 +45,6 @@ from lab.access.registry import (
 )
 from lab.access.session import (
     SESSION_COOKIE,
-    Session,
-    SessionStore,
     authenticate,
     hash_password,
     verify_password,
@@ -59,8 +57,6 @@ __all__ = [
     "USER",
     "AccessError",
     "LoadedUsers",
-    "Session",
-    "SessionStore",
     "User",
     "accounts",
     "authenticate",

@@ -7,8 +7,10 @@ again, and a digest that says it is the same file.
 
 **Content-addressed.** The key is derived from the SHA-256 of the bytes, so the
 same document uploaded twice is stored once and a stored object can always be
-checked against what the row claims. It is the same property the evidence tree
-already has, and the reason `document.sha256` is not decoration.
+checked against whatever names it. It is the same property the evidence tree
+already has, and the reason the key carries the digest rather than a name. The
+``document`` table that would hold those rows arrives with the upload path
+(Proposal 0010, step 4); until then this is the seam and nothing more.
 
 **The bytes are never in PostgreSQL.** A row names where they are, the way every
 credential in this schema is named rather than copied.

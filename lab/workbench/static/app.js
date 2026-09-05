@@ -3381,7 +3381,7 @@ function showProjectOverview() {
               el('div', { class: 'field-note' }, pl.destination.type))
             : el('span', { class: 'unknown-val' }, pl.destination.detail)),
         el('td', { class: 'mono' },
-          pl.dataset_path || el('span', { class: 'unknown-val' }, 'not confirmed')),
+          pl.record_path || el('span', { class: 'unknown-val' }, 'not confirmed')),
         el('td', { class: 'mono' },
           pl.destination_table || el('span', { class: 'unknown-val' }, 'not set')),
         el('td', {},
@@ -4952,14 +4952,14 @@ function showPlanForm(existing = null) {
       name: existing.name || '',
       saved_request_id: existing.saved_request_id || '',
       destination_id: existing.destination_id || '',
-      dataset_path: existing.dataset_path || '',
+      record_path: existing.record_path || '',
       destination_table: existing.destination_table || '',
     }
     : {
       name: '',
       saved_request_id: (p.saved_requests[0] || {}).id || '',
       destination_id: '',
-      dataset_path: '',
+      record_path: '',
       destination_table: '',
     };
 
@@ -5002,11 +5002,11 @@ function showPlanForm(existing = null) {
           ? 'One of this project\'s destination connections. The plan stores the '
             + 'reference; no account, warehouse or credential is copied into it.'
           : 'This project has no destinations yet. Add one and it will appear here.')),
-    el('label', { for: 'pl-dataset' }, 'Dataset path'),
+    el('label', { for: 'pl-record' }, 'Dataset path'),
     el('div', {},
       el('input', {
-        type: 'text', id: 'pl-dataset', value: d.dataset_path, placeholder: '$.data',
-        oninput: (e) => { d.dataset_path = e.target.value; },
+        type: 'text', id: 'pl-record', value: d.record_path, placeholder: '$.data',
+        oninput: (e) => { d.record_path = e.target.value; },
       }),
       el('div', { class: 'field-note' },
         'Which records to move, in $.a[].b notation. Your decision: '
@@ -5065,7 +5065,7 @@ async function runPlan(pl) {
         el('b', {}, `${pl.name}: ${load.status}`),
         load.detail,
         el('div', { class: 'field-note mono' },
-          `${load.rows_offered} record(s) extracted at ${pl.dataset_path} · `
+          `${load.rows_offered} record(s) extracted at ${pl.record_path} · `
           + `${load.rows_loaded} written · mode ${load.mode} · run ${r.run_id}`)));
     }
   } catch (e) {
@@ -5082,7 +5082,7 @@ async function savePlan(existing) {
     name: d.name,
     saved_request_id: d.saved_request_id,
     destination_id: d.destination_id || null,
-    dataset_path: d.dataset_path || null,
+    record_path: d.record_path || null,
     destination_table: d.destination_table || null,
   };
   try {

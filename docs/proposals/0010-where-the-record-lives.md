@@ -141,10 +141,24 @@ risk of this proposal, and it is cheap to check.
    — leaving them means the corpus is still two things, and the next person to
    read `lab coverage` still gets a wrong answer.
 
+   **Decided, 2026-09-06.** Out of git, not off the disk: untracked, so the
+   machine that has them keeps working until step 4 makes them rows. And the
+   rule inverted rather than patched — `corpus/`, `evidence/`, `knowledge/` and
+   `runs/` are allowlists in `.gitignore`, eleven names, and CI fails if a file
+   outside them was forced in. Three shells with no endpoints and no evidence
+   (`entsoe`, `ocpp`, `overpass`) left under the same rule;
+   `docs/corpus/candidates.md` says what it takes to return.
+
 2. **Does the corpus need attribution at all?** My position is no: git has it,
    and better. But if a corpus entry is ever edited through the interface, that
    edit has no author unless the interface refuses to make it — which might be
    the right answer, and is a one-line refusal rather than a feature.
+
+   **Decided, 2026-09-06.** No attribution for the corpus while it is files:
+   git has author, time, diff and review, and better. What the interface writes
+   into `corpus/` today is ignored by git under the rule above, so it is a
+   working copy on one machine and not the record; attribution for it arrives
+   with step 4, when it becomes rows, and not before.
 
 3. **Where does `bench export` write, and is it round-trippable?** An export that
    cannot be re-imported is a report; one that can is a backup, and a backup
@@ -152,7 +166,13 @@ risk of this proposal, and it is cheap to check.
    again by another name. I lean to export-only, and to saying so in the file it
    writes.
 
+   **Decided, 2026-09-06.** Export-only, and the file says so in its header.
+   Binding on step 5 when it is built.
+
 4. **Object storage for evidence, now or later?** Independent of everything
    above, and it is what an ephemeral filesystem forces. The seam exists
    (`lab/platform/storage.py`); pointing the evidence tree at it is its own
    change and should not ride along with this one.
+
+   **Decided, 2026-09-06.** Later, and separately: after the flip, as its own
+   proposal. Nothing in steps 1 to 5 depends on it.

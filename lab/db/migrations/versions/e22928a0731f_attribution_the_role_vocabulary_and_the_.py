@@ -52,53 +52,60 @@ def upgrade() -> None:
     sa.ForeignKeyConstraint(['event_id'], ['change_event.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id')
     )
+    # Named, where autogenerate wrote `None`. PostgreSQL invents a name for an
+    # anonymous foreign key; SQLite's batch mode — the table copy `render_as_batch`
+    # asks for — refuses one ("Constraint must have a name"), and this revision
+    # was where `alembic upgrade head` stopped on a laptop file. Nothing had run
+    # the chain on SQLite before `bench db upgrade` existed, so nothing noticed.
+    # The models leave these unnamed and autogenerate matches a foreign key by
+    # its columns, so `alembic check` is indifferent to the name.
     with op.batch_alter_table('api', schema=None) as batch_op:
         batch_op.add_column(sa.Column('created_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
         batch_op.add_column(sa.Column('updated_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
-        batch_op.create_foreign_key(None, 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
-        batch_op.create_foreign_key(None, 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_api_created_by_id', 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_api_updated_by_id', 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
 
     with op.batch_alter_table('auth_profile', schema=None) as batch_op:
         batch_op.add_column(sa.Column('created_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
         batch_op.add_column(sa.Column('updated_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
-        batch_op.create_foreign_key(None, 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
-        batch_op.create_foreign_key(None, 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_auth_profile_updated_by_id', 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_auth_profile_created_by_id', 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
 
     with op.batch_alter_table('connection', schema=None) as batch_op:
         batch_op.add_column(sa.Column('created_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
         batch_op.add_column(sa.Column('updated_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
-        batch_op.create_foreign_key(None, 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
-        batch_op.create_foreign_key(None, 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_connection_updated_by_id', 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_connection_created_by_id', 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
 
     with op.batch_alter_table('dataset', schema=None) as batch_op:
         batch_op.add_column(sa.Column('created_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
         batch_op.add_column(sa.Column('updated_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
-        batch_op.create_foreign_key(None, 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
-        batch_op.create_foreign_key(None, 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_dataset_created_by_id', 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_dataset_updated_by_id', 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
 
     with op.batch_alter_table('plan', schema=None) as batch_op:
         batch_op.add_column(sa.Column('created_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
         batch_op.add_column(sa.Column('updated_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
-        batch_op.create_foreign_key(None, 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
-        batch_op.create_foreign_key(None, 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_plan_created_by_id', 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_plan_updated_by_id', 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
 
     with op.batch_alter_table('project', schema=None) as batch_op:
         batch_op.add_column(sa.Column('created_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
         batch_op.add_column(sa.Column('updated_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
-        batch_op.create_foreign_key(None, 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
-        batch_op.create_foreign_key(None, 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_project_created_by_id', 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_project_updated_by_id', 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
 
     with op.batch_alter_table('saved_request', schema=None) as batch_op:
         batch_op.add_column(sa.Column('created_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
         batch_op.add_column(sa.Column('updated_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
-        batch_op.create_foreign_key(None, 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
-        batch_op.create_foreign_key(None, 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_saved_request_created_by_id', 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_saved_request_updated_by_id', 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
 
     with op.batch_alter_table('secret_ref', schema=None) as batch_op:
         batch_op.add_column(sa.Column('created_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
         batch_op.add_column(sa.Column('updated_by_id', sa.BigInteger().with_variant(sa.Integer(), 'sqlite'), nullable=True))
-        batch_op.create_foreign_key(None, 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
-        batch_op.create_foreign_key(None, 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_secret_ref_updated_by_id', 'app_user', ['updated_by_id'], ['id'], ondelete='SET NULL')
+        batch_op.create_foreign_key('fk_secret_ref_created_by_id', 'app_user', ['created_by_id'], ['id'], ondelete='SET NULL')
 
     # --- hand-written from here -------------------------------------------
     # The old vocabulary was `user` | `admin`. `user` becomes `operator` and not
@@ -143,50 +150,50 @@ def downgrade() -> None:
         batch_op.drop_constraint('ck_workspace_member_role', type_='check')
 
     with op.batch_alter_table('secret_ref', schema=None) as batch_op:
-        batch_op.drop_constraint(None, type_='foreignkey')
-        batch_op.drop_constraint(None, type_='foreignkey')
+        batch_op.drop_constraint('fk_secret_ref_updated_by_id', type_='foreignkey')
+        batch_op.drop_constraint('fk_secret_ref_created_by_id', type_='foreignkey')
         batch_op.drop_column('updated_by_id')
         batch_op.drop_column('created_by_id')
 
     with op.batch_alter_table('saved_request', schema=None) as batch_op:
-        batch_op.drop_constraint(None, type_='foreignkey')
-        batch_op.drop_constraint(None, type_='foreignkey')
+        batch_op.drop_constraint('fk_saved_request_updated_by_id', type_='foreignkey')
+        batch_op.drop_constraint('fk_saved_request_created_by_id', type_='foreignkey')
         batch_op.drop_column('updated_by_id')
         batch_op.drop_column('created_by_id')
 
     with op.batch_alter_table('project', schema=None) as batch_op:
-        batch_op.drop_constraint(None, type_='foreignkey')
-        batch_op.drop_constraint(None, type_='foreignkey')
+        batch_op.drop_constraint('fk_project_updated_by_id', type_='foreignkey')
+        batch_op.drop_constraint('fk_project_created_by_id', type_='foreignkey')
         batch_op.drop_column('updated_by_id')
         batch_op.drop_column('created_by_id')
 
     with op.batch_alter_table('plan', schema=None) as batch_op:
-        batch_op.drop_constraint(None, type_='foreignkey')
-        batch_op.drop_constraint(None, type_='foreignkey')
+        batch_op.drop_constraint('fk_plan_updated_by_id', type_='foreignkey')
+        batch_op.drop_constraint('fk_plan_created_by_id', type_='foreignkey')
         batch_op.drop_column('updated_by_id')
         batch_op.drop_column('created_by_id')
 
     with op.batch_alter_table('dataset', schema=None) as batch_op:
-        batch_op.drop_constraint(None, type_='foreignkey')
-        batch_op.drop_constraint(None, type_='foreignkey')
+        batch_op.drop_constraint('fk_dataset_updated_by_id', type_='foreignkey')
+        batch_op.drop_constraint('fk_dataset_created_by_id', type_='foreignkey')
         batch_op.drop_column('updated_by_id')
         batch_op.drop_column('created_by_id')
 
     with op.batch_alter_table('connection', schema=None) as batch_op:
-        batch_op.drop_constraint(None, type_='foreignkey')
-        batch_op.drop_constraint(None, type_='foreignkey')
+        batch_op.drop_constraint('fk_connection_updated_by_id', type_='foreignkey')
+        batch_op.drop_constraint('fk_connection_created_by_id', type_='foreignkey')
         batch_op.drop_column('updated_by_id')
         batch_op.drop_column('created_by_id')
 
     with op.batch_alter_table('auth_profile', schema=None) as batch_op:
-        batch_op.drop_constraint(None, type_='foreignkey')
-        batch_op.drop_constraint(None, type_='foreignkey')
+        batch_op.drop_constraint('fk_auth_profile_updated_by_id', type_='foreignkey')
+        batch_op.drop_constraint('fk_auth_profile_created_by_id', type_='foreignkey')
         batch_op.drop_column('updated_by_id')
         batch_op.drop_column('created_by_id')
 
     with op.batch_alter_table('api', schema=None) as batch_op:
-        batch_op.drop_constraint(None, type_='foreignkey')
-        batch_op.drop_constraint(None, type_='foreignkey')
+        batch_op.drop_constraint('fk_api_updated_by_id', type_='foreignkey')
+        batch_op.drop_constraint('fk_api_created_by_id', type_='foreignkey')
         batch_op.drop_column('updated_by_id')
         batch_op.drop_column('created_by_id')
 

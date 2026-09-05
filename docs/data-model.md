@@ -327,12 +327,11 @@ One saved SQL query, and the connection it runs on.
 
 Two things worth knowing.
 
-**The name collides, and the class name carries the fix.** `dataset` already
-appears in this schema in an older, unrelated sense — `plan.dataset_path`, the
-JSON path inside an API response where records live (`$.data`). The table name
-stays plain because that is what somebody writing SQL reaches for; the Python
-class is `SourceDataset`. Renaming `dataset_path` → `record_path` would remove
-the collision entirely (see §12, question 4).
+**The name used to collide.** `dataset` had an older, unrelated sense in this
+schema — `plan.dataset_path`, the JSON path inside an API response where records
+live (`$.data`). That column is `record_path` now (§12, question 4). The table
+name stays plain because that is what somebody writing SQL reaches for; the
+Python class is `SourceDataset`.
 
 **`connection_id` is the one place this mirror departs from "a reference may
 dangle".** Everywhere else a deleted parent leaves a NULL id and a surviving
@@ -390,7 +389,7 @@ A source, a destination, and the decision a person confirmed.
 | `plan_key` | varchar(120) | **UK** with `project_id` |
 | `saved_request_id` | bigint FK (SET NULL) | nullable |
 | `destination_id` | bigint FK → `connection` (SET NULL) | nullable |
-| `dataset_path` | text | **what the user confirmed, not what we concluded** |
+| `record_path` | text | **what the user confirmed, not what we concluded** |
 | `destination_table` | text | |
 
 ---
@@ -483,6 +482,9 @@ One field within one event.
 | `revisions` | int | how many times they changed it before submitting |
 | `from_suggestion` | boolean | did they take what we proposed |
 
+**How long the rows live:** twelve months, then `bench db prune` removes the
+fields and keeps the events (§12, question 1).
+
 **`value_class` is the entire retention policy, decided in one function**
 (`lab/db/telemetry.py::classify`) rather than a rule per call site — a second
 opinion about what counts as free text is how a password ends up in a column.
@@ -569,9 +571,17 @@ hand-maintained.** That is the cheapest way to stop this recurring.
    then aggregate*. The instinct is "forever", because this table is the
    product's research material — but it is also a record of one customer's
    engineering work, and a year of it is a competitive-intelligence file about
-   them. Nothing in the schema forces the choice (it is a scheduled delete plus
-   projection tables), so it can wait for a customer conversation — but it should
-   be a decision, not a default.
+   them.
+
+   **Decided, 2026-09-06.** Twelve months, then only the counts. `bench db
+   prune` is the mechanism: it deletes the `input_field` rows of events older
+   than the cutoff and keeps every `input_event` — surface, action, outcome,
+   duration, when — so "how often" and "how many attempts" stay answerable
+   without a single typed value. It counts by default and deletes with
+   `--apply`, one transaction per workspace so it runs under row-level security
+   as the operator role. A scheduler calls it once there is one; until then an
+   operator does. The projection tables the proposal mentions are still to come
+   and are not needed for the policy to hold.
 
 2. **`input_event.workspace_id` is nullable, and the RLS policy compares it with
    `=`.** A NULL never equals anything, so an event recorded without a workspace
@@ -589,10 +599,12 @@ hand-maintained.** That is the cheapest way to stop this recurring.
    asserts that isolation actually holds — the fixture is SQLite, which enforces
    none of it.
 
-4. **`plan.dataset_path` → `record_path`.** The word "dataset" now means two
-   unrelated things in this schema: a saved SQL query (`dataset` table) and a
-   JSON path inside an API response (`plan.dataset_path`). The rename removes the
-   collision entirely and costs one migration of a nullable text column.
+4. **`plan.dataset_path` → `record_path`.** Done. The column, the plan field,
+   the API and the interface all say `record_path`; a plan file written under
+   the old name still loads and is written back under the new one, and the API
+   still accepts the old key. The one `dataset_path` left is the Snowflake
+   provenance column `_DATASET_PATH`, because a column in somebody's warehouse
+   is not ours to rename.
 
 5. **What the mirror drops.** `connection` and `dataset` files carry
    `description`, `notes` and `updated_at`; the tables keep only some of them.
@@ -612,10 +624,11 @@ hand-maintained.** That is the cheapest way to stop this recurring.
 ## 13. Running it
 
 ```bash
-uv sync --extra db                      # SQLAlchemy 2, nothing else
+uv sync                                 # the `app` group carries SQLAlchemy and Alembic
 bench db init                           # create the tables (SQLite beside the workspace)
 bench db sync                           # mirror this workspace into them
 bench db stats                          # what is in there
+bench db upgrade                        # later: apply the migrations to a database with rows in it
 ```
 
 For PostgreSQL — which is also what turns row-level security on:
@@ -637,5 +650,11 @@ exactly as it did before any of this existed.
 | `lab/db/telemetry.py` | `record_event`, and `classify` — the retention policy, in one function |
 | `tests/test_database.py` | the schema claims, the sync claims, and what telemetry may keep |
 
-`bench db init` is deliberately **not** a migration tool. The schema is still
-moving; the moment it stops, that function becomes the first Alembic revision.
+`bench db init` is Alembic too: it migrates an empty database to head and
+refuses anything else, so a database starts life at a revision and
+`bench db upgrade` knows where it is. The revisions live in
+[lab/db/migrations](../lab/db/migrations), baselined from what `create_all`
+produced the day the chain began. The workbench's first start runs the same
+path, and a deployment that is behind is refused at start rather than migrated
+by whichever process noticed. A database from before the chain has tables and
+no revision; `bench db stamp` is how it is told which one.

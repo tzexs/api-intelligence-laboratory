@@ -459,7 +459,7 @@ about a warehouse nobody contacted. The driver is an optional extra:
 uv pip install 'snowflake-connector-python>=3.12'
 ```
 
-**Ingestion plans** hold two references and one decision. The dataset path is
+**Ingestion plans** hold two references and one decision. The record path is
 what *you* confirm: Phases 3.2–3.7 established that structure, documentation,
 repeated observation, containment and identifier evidence together still do not
 identify which record candidate a person wants. A plan is not executable — it

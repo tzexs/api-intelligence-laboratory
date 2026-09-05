@@ -28,11 +28,14 @@ jobs:
     name: a plain install can serve
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
+      # Pinned. Unpinned, a uv release could change what this job does with no
+      # change in the repository to point at; the version is the one developers
+      # run, and bumping it is a commit like any other.
       - name: install uv
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
+          curl -LsSf https://astral.sh/uv/0.9.22/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       # No extras, no flags. Whatever somebody gets by following the README is
@@ -47,11 +50,11 @@ jobs:
     name: lint, tests, migrations
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: install uv
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
+          curl -LsSf https://astral.sh/uv/0.9.22/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       # `--locked` rather than a bare sync: a pyproject edited without
@@ -61,6 +64,18 @@ jobs:
         run: uv sync --locked --all-extras
 
       - run: uv run ruff check .
+
+      # The record trees are allowlists in .gitignore: an API is added by name
+      # there, in a reviewed commit (Proposal 0010, question 1). `git add -f`
+      # gets a file past an ignore rule; this is what gets it back out.
+      - name: nothing tracked under the record trees that the allowlist excludes
+        run: |
+          forced="$(git ls-files -ci --exclude-standard corpus evidence knowledge runs)"
+          test -z "$forced" || {
+            echo "tracked, but excluded by .gitignore — add the API by name there instead:"
+            echo "$forced"
+            exit 1
+          }
 
       # First without services, because that is the claim the suite makes about
       # itself: every seam has a fallback and the whole thing runs on nothing.
@@ -85,11 +100,14 @@ jobs:
           AWS_DEFAULT_REGION: us-east-1
         run: uv run pytest -q
 
-      # Two failures this catches that the suite does not. The suite asserts
+      # Three failures this catches that the suite does not. The suite asserts
       # migrations and `create_all` agree about row-level security; it never
       # runs `alembic check`, so a model changed without a revision passes
-      # green. And a second head is invisible until somebody upgrades.
-      - name: migrations apply to an empty database, and match the models
+      # green. A second head is invisible until somebody upgrades. And a
+      # downgrade nobody has run is one that does not work: the first in this
+      # chain dropped constraints by names it had never given them, and only
+      # running it backwards said so.
+      - name: migrations apply to an empty database, match the models, and come back
         env:
           LAB_DATABASE_URL: postgresql+psycopg://lab:lab@localhost:55432/lab_ci
         run: |
@@ -99,3 +117,6 @@ jobs:
           uv run alembic check
           test "$(uv run alembic heads | wc -l)" -eq 1 \
             || { echo "more than one head; the migration chain has branched"; exit 1; }
+          uv run alembic downgrade base
+          uv run alembic upgrade head
+          uv run alembic check

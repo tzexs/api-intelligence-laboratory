@@ -607,10 +607,12 @@ class SourceDataset(Attributed, Row):
     """One saved query, and the connection it runs on.
 
     Named ``SourceDataset`` in Python and ``dataset`` in SQL. The class name
-    carries the disambiguation because ``dataset`` already appears in this
-    schema in an older, unrelated sense — ``plan.dataset_path``, the JSON path
-    inside an API response where records live. The table name stays plain
-    because that is what somebody writing SQL will reach for.
+    carried the disambiguation from the day ``dataset`` had a second, unrelated
+    meaning in this schema — ``plan.dataset_path``, the JSON path inside an API
+    response where records live. That column is ``record_path`` now, so the
+    collision is gone; the class name stays because renaming it buys nothing,
+    and the table name stays plain because that is what somebody writing SQL
+    will reach for.
 
     ``connection_id`` is NOT nullable, and it is the one place this mirror
     departs from the "a reference may dangle" rule the rest of the schema
@@ -758,7 +760,7 @@ class Plan(Attributed, Row):
     destination_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("connection.id", ondelete="SET NULL"), nullable=True
     )
-    dataset_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    record_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     destination_table: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
@@ -996,47 +998,6 @@ class StaffGrant(Row):
     )
 
 
-class Document(Row):
-    """A file somebody uploaded — API documentation, most of the time.
-
-    Its own table rather than a ``specification`` row, because the useful case is
-    the one where the API does not exist yet: somebody uploads what they have,
-    something reads it, and the API comes out of that. ``specification.api_id``
-    is not nullable and should not become so — it describes a document acquired
-    *for* an API that is already in the corpus, which is a different thing.
-
-    **The bytes are not here.** ``storage_key`` names where they are, the same
-    way every credential in this schema is named rather than copied, and
-    ``sha256`` is what makes the reference verifiable.
-    """
-
-    __tablename__ = "document"
-
-    workspace_id: Mapped[int] = mapped_column(
-        BigId, ForeignKey("workspace.id", ondelete="CASCADE")
-    )
-    #: Nullable, and that is the point: attach it later, or never.
-    api_id: Mapped[int | None] = mapped_column(
-        BigId, ForeignKey("api.id", ondelete="SET NULL"), nullable=True
-    )
-    filename: Mapped[str] = mapped_column(Text)
-    content_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
-    byte_length: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    sha256: Mapped[str] = mapped_column(String(64))
-    #: Where the bytes live, in whichever backend is configured — an S3 key or a
-    #: path under the workspace. Content-addressed, so the same file uploaded
-    #: twice is stored once.
-    storage_key: Mapped[str] = mapped_column(Text)
-    uploaded_by_id: Mapped[int | None] = mapped_column(
-        BigId, ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
-    )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
-
-    __table_args__ = (
-        UniqueConstraint("workspace_id", "sha256", name="uq_document_sha"),
-    )
-
-
 # ---------------------------------------------------------------------------
 # Audit — what changed, and who changed it
 # ---------------------------------------------------------------------------
@@ -1199,8 +1160,11 @@ class InputField(Row):
 #: applied to. Everything else reaches its workspace through a parent.
 WORKSPACE_SCOPED: tuple[str, ...] = (
     "api", "project", "secret_ref", "auth_profile", "connection", "run",
-    "input_event", "change_event", "document",
+    "input_event", "change_event",
 )
+# `document` was here for two revisions with no writer and no reader; a table
+# with no writer is a promise in the schema rather than a design, so it went
+# (c05c5e53138e). It returns with the upload path, Proposal 0010 step 4.
 # `dataset` is deliberately absent: it reaches its workspace through the
 # connection it belongs to, which is why `connection_id` is not nullable there.
 

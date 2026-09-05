@@ -88,31 +88,38 @@ LAB_TEST_POSTGRES_URL='postgresql+psycopg://lab:lab@localhost:55432/lab_test' \
 LAB_TEST_REDIS_URL='redis://localhost:56379/0' \
 LAB_TEST_S3_ENDPOINT='http://localhost:59000' \
 AWS_ACCESS_KEY_ID=forge AWS_SECRET_ACCESS_KEY=forge-secret \
-  uv run --extra db --extra postgres --extra redis --extra s3 pytest
+  uv run --extra postgres --extra redis --extra s3 pytest
 ```
 
 [compose.yaml](compose.yaml) is a test fixture, not a deployment artifact, and
 says so at the top. Skipping is deliberate: a suite that fails because Docker is
 not running teaches people to ignore it.
 
-Note the extras. Every driver here is optional — a plain `uv sync` carries
-neither SQLAlchemy nor Alembic, because most of `lab` never touches a database —
-so name what you need or `uv run --extra` it per command.
+Note the extras. A plain `uv sync` carries what the workbench needs to answer a
+request — SQLAlchemy and Alembic included, through the `app` dependency group —
+and nothing a deployment chooses: the PostgreSQL driver, Redis and S3 are extras
+with working fallbacks, so name the ones you want or `uv run --extra` them per
+command.
 
-The workbench needs a schema. There are two ways to build one and they are not
-interchangeable:
+The workbench keeps a database, and settles its schema at start: an empty one
+is migrated to head, a laptop file that is behind is brought forward in place,
+and a deployment that is behind is refused with the command that fixes it. So
+nothing has to happen before `bench serve` on a laptop, and nothing happens to
+a deployment's schema except by an operator, on purpose:
 
 ```bash
-uv sync --extra db
-uv run bench db init            # create_all — a laptop, from nothing
-uv run alembic upgrade head     # migrations — anything with rows in it
+uv run bench db init            # an empty database, to head
+uv run bench db upgrade         # a database with a revision, to head
+uv run bench db stamp head      # a database built before the migrations existed
 ```
 
-`create_all` adds missing tables and silently ignores changed columns, which is
-fine for a database nobody has deployed and a data-loss bug the moment one
-exists. [tests/test_tenancy.py](tests/test_tenancy.py) asserts the two paths
-produce the same isolation, because autogenerate compares tables and columns and
-cannot see a row-security policy.
+All three are Alembic, pointed at the repository's revisions and at whatever
+`LAB_DATABASE_URL` names. `create_all` — which `db init` and the first start
+used to be, and which adds missing tables while silently ignoring changed
+columns — is a test fixture now;
+[tests/test_tenancy.py](tests/test_tenancy.py) asserts it and the migrations
+still produce the same isolation, because autogenerate compares tables and
+columns and cannot see a row-security policy.
 
 ---
 
@@ -269,14 +276,27 @@ conclusion on its own.
 
 ## Corpus
 
+Eleven APIs, and the list is a rule rather than a directory listing:
+`.gitignore` ignores everything under `corpus/` except the entries named there,
+and `evidence/`, `knowledge/` and `runs/` follow the same names. Adding an API is
+one reviewed commit; a directory that arrives any other way cannot be committed
+by accident, and CI fails if one was forced in. `lab corpus` validates every
+`corpus/*/api.yaml` and prints tier, role and what has been acquired. The three
+that founded the corpus, with what each was chosen to fill:
+
 | API | Tier | Fills |
 |---|---|---|
 | GitHub REST | A | Link-header pagination its own OpenAPI does not describe; `since` filter; rate-limit headers; strong specification |
 | PokéAPI | A | Next-URL pagination, **no specification**, **no modification timestamp** — the negative case |
 | mock provider | simulated | Constructed contradictions and the mission's edge cases, none of which can be provoked ethically on a third party |
 
-`lab coverage` reports which behavioural cells remain empty. An API earns its
-place by filling one — behavioural diversity, not vendor count.
+The other eight — Elexon, Frankfurter, Nager.Date, Open Charge Map and its live
+mirror, OCPI, Open-Meteo, SMARD — arrived with the experimental bench and carry
+endpoint definitions and evidence runs. Three shells that carried neither
+(ENTSO-E, OCPP, Overpass) left with the rule;
+[docs/corpus/candidates.md](docs/corpus/candidates.md) says what it would take
+to come back. `lab coverage` reports which behavioural cells remain empty. An
+API earns its place by filling one — behavioural diversity, not vendor count.
 
 ---
 

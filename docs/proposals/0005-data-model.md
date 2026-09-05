@@ -655,7 +655,8 @@ there is a customer to have the conversation with.
    asking "which auth modes cost the most attempts across every customer". Where
    it lives (Snowflake, BigQuery, a read replica) is a decision for when there
    is enough data to make it worth moving.
-2. **Retention**, per the section above.
+2. **Retention**, per the section above. *Decided 2026-09-06: the middle
+   option; `bench db prune` applies it. See docs/data-model.md §12.*
 3. **When to move off the filesystem.** The corpus and the evidence tree stay
    files in this proposal, with the database mirroring them; the moment that
    stops being true is the moment a second person needs to see somebody else's

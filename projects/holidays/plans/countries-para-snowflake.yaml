@@ -5,7 +5,7 @@
 # workspace level. Neither configuration is copied here -- no account, no
 # warehouse, no credential, and no field one could occupy.
 #
-# `dataset_path` is what the USER confirmed, not what the laboratory concluded.
+# `record_path` is what the USER confirmed, not what the laboratory concluded.
 # Phases 3.2-3.7 established that structure, documentation, repetition,
 # containment and identifier evidence together still do not decide which record
 # candidate someone wants.
@@ -18,7 +18,7 @@ name: Countries para Snowflake
 description: null
 saved_request_id: available-countries
 destination_id: analytics-warehouse
-dataset_path: $
+record_path: $
 destination_table: DATA_INTEGRATION_PLATFORM.TEST.COUNTRIES
 notes: null
 created_at: '2026-08-18T00:33:00.287932+00:00'

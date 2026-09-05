@@ -2362,8 +2362,8 @@ class Workbench:
             missing.append("a destination")
         elif destination.get("state") != "ok":
             missing.append("a destination that resolves")
-        if not plan.dataset_path:
-            missing.append("a confirmed dataset path")
+        if not plan.record_path:
+            missing.append("a confirmed record path")
         if not plan.destination_table:
             missing.append("a destination table")
         # Whether the credential actually resolves is deliberately NOT checked
@@ -2379,7 +2379,7 @@ class Workbench:
             "description": plan.description,
             "saved_request_id": plan.saved_request_id,
             "destination_id": plan.destination_id,
-            "dataset_path": plan.dataset_path,
+            "record_path": plan.record_path,
             "destination_table": plan.destination_table,
             "notes": plan.notes,
             "source": source,
@@ -2454,7 +2454,7 @@ class Workbench:
             "description": config.get("description") or None,
             "saved_request_id": saved_request_id,
             "destination_id": config.get("destination_id") or None,
-            "dataset_path": config.get("dataset_path") or None,
+            "record_path": config.get("record_path") or None,
             "destination_table": config.get("destination_table") or None,
             "notes": config.get("notes") or None,
         }
@@ -2500,9 +2500,9 @@ class Workbench:
             raise WorkbenchError(
                 f"{plan.destination_id!r} is not a destination of project {project_id!r}"
             )
-        if not plan.dataset_path:
+        if not plan.record_path:
             raise WorkbenchError(
-                f"plan {plan.id!r} has no dataset path confirmed. Which records to "
+                f"plan {plan.id!r} has no record path confirmed. Which records to "
                 f"move is your decision, and Forge API will not guess it"
             )
         if not plan.destination_table:
@@ -2556,7 +2556,7 @@ class Workbench:
             }
 
         interaction = usable[0]
-        records = records_at(interaction["response"]["json_body"], plan.dataset_path)
+        records = records_at(interaction["response"]["json_body"], plan.record_path)
 
         result = load_mod.load(
             destination, records,
@@ -2566,7 +2566,7 @@ class Workbench:
             source_endpoint=request.endpoint_id,
             run_id=run["run_id"],
             interaction_id=interaction.get("id"),
-            dataset_path=plan.dataset_path,
+            dataset_path=plan.record_path,
         )
         return {
             "plan_id": plan.id,

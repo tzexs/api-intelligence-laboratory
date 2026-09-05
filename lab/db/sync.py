@@ -551,7 +551,7 @@ def _sync_projects(
                     "destination_id": getattr(
                         destinations.get(plan.destination_id or ""), "id", None
                     ),
-                    "dataset_path": plan.dataset_path,
+                    "record_path": plan.record_path,
                     "destination_table": plan.destination_table,
                     "created_at": plan.created_at,
                 },

@@ -82,6 +82,10 @@ dev = [
     "ruff>=0.7",
     "fastapi>=0.115",
     "uvicorn>=0.32",
+    # Starlette's TestClient prefers httpx2 and warns once per run when it has
+    # to fall back to httpx. The warning is the notice period: a later Starlette
+    # drops the fallback, and every test that builds a client fails at once.
+    "httpx2>=2.12.0",
 ]
 
 [tool.uv]

@@ -141,16 +141,22 @@ def clean_email(raw: str) -> str:
 
 
 def engine(root: Path):
-    """The accounts database, created on first use.
+    """The accounts database, its schema settled on first use.
 
     Uses ``LAB_DATABASE_URL`` when set and a SQLite file beside the workspace
     otherwise, so signing up works out of the box on somebody's laptop and
     points at PostgreSQL in a deployment without a line of code changing.
+
+    ``settle`` migrates an empty database to head and refuses one that is out
+    of date, once per process. This was ``create_all`` on every call — on
+    PostgreSQL as much as on a laptop file — which is how a deployment's schema
+    became whatever the last process to start happened to believe.
     """
-    from lab.db.engine import create_all, engine_for
+    from lab.db.engine import database_url, engine_for
+    from lab.db.migrate import settle
 
     made = engine_for(root)
-    create_all(made)
+    settle(made, database_url(root))
     return made
 
 

@@ -191,24 +191,22 @@ def test_unattributed_telemetry_still_lands(two_tenants):
 def test_the_migrations_produce_the_same_isolation_as_create_all():
     """The two ways to build this database have to agree.
 
-    `bench db init` calls `create_all`, which applies the policies. Production
-    runs `alembic upgrade head`, which is a different code path and cannot see
-    them — autogenerate compares tables and columns, not row security. A gap
-    here means the database nobody builds locally is the one with no isolation,
-    and everything would look right until it was a breach.
+    `create_all` applies the policies, and was `bench db init` until the chain
+    existed. Every path is the migrations now — `db init`, the first start,
+    `db upgrade` — and a migration cannot see a policy: autogenerate compares
+    tables and columns, not row security. A gap here means every database is
+    the one with no isolation, and everything would look right until it was a
+    breach.
     """
-    from alembic import command
-    from alembic.config import Config
     from sqlalchemy import text
+
+    from lab.db.migrate import upgrade
 
     owner = engine_for(url=URL)
     with owner.begin() as connection:
         connection.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
 
-    config = Config("alembic.ini")
-    config.set_main_option("script_location", "lab/db/migrations")
-    config.cmd_opts = type("O", (), {"x": [f"url={URL}"]})()
-    command.upgrade(config, "head")
+    upgrade(URL)
 
     with owner.connect() as connection:
         forced = set(connection.execute(text(
