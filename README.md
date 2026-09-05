@@ -276,10 +276,13 @@ conclusion on its own.
 
 ## Corpus
 
-Fourteen APIs. `lab corpus` is the authoritative list — it validates every
-`corpus/*/api.yaml` and prints tier, role, environment and what has been
-acquired — and this table is the three that founded it, with what each was
-chosen to fill:
+Eleven APIs, and the list is a rule rather than a directory listing:
+`.gitignore` ignores everything under `corpus/` except the entries named there,
+and `evidence/`, `knowledge/` and `runs/` follow the same names. Adding an API is
+one reviewed commit; a directory that arrives any other way cannot be committed
+by accident, and CI fails if one was forced in. `lab corpus` validates every
+`corpus/*/api.yaml` and prints tier, role and what has been acquired. The three
+that founded the corpus, with what each was chosen to fill:
 
 | API | Tier | Fills |
 |---|---|---|
@@ -287,10 +290,12 @@ chosen to fill:
 | PokéAPI | A | Next-URL pagination, **no specification**, **no modification timestamp** — the negative case |
 | mock provider | simulated | Constructed contradictions and the mission's edge cases, none of which can be provoked ethically on a third party |
 
-The other eleven — Elexon, ENTSO-E, Frankfurter, Nager.Date, Open Charge Map
-and its live mirror, OCPI, OCPP, Open-Meteo, Overpass, SMARD — arrived with the
-experimental bench, and each is a `corpus/<api>/` directory reviewed like any
-other file here. `lab coverage` reports which behavioural cells remain empty. An
+The other eight — Elexon, Frankfurter, Nager.Date, Open Charge Map and its live
+mirror, OCPI, Open-Meteo, SMARD — arrived with the experimental bench and carry
+endpoint definitions and evidence runs. Three shells that carried neither
+(ENTSO-E, OCPP, Overpass) left with the rule;
+[docs/corpus/candidates.md](docs/corpus/candidates.md) says what it would take
+to come back. `lab coverage` reports which behavioural cells remain empty. An
 API earns its place by filling one — behavioural diversity, not vendor count.
 
 ---

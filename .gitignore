@@ -22,29 +22,79 @@ workbench.db-wal
 workbench.db-shm
 *.sqlite3
 
-# NOTE: runs/, knowledge/ and reports/ are deliberately NOT ignored.
-# Proposal 0001 section 1.1: committing derived artefacts is what makes
-# corpus-wide conclusion diffs visible in git.
+# runs/, knowledge/ and reports/: see the allowlist at the end of this file.
 
 # macOS
 .DS_Store
 
-# APIs somebody added through the workbench.
+# ── The record trees are an allowlist ──────────────────────────────────────
 #
-# `corpus/` is supposed to be research material: an API earns its place by
-# filling a behavioural cell nothing else fills, and it is reviewed like any
-# other file here. But "add an API" in the interface writes into the same
-# directory, so working notes ended up committed alongside it — diego_s was 225
-# files and case_portal 224, and nobody chose that.
+# `corpus/` is research material: an API earns its place by filling a
+# behavioural cell nothing else fills, and it is reviewed like any other file
+# here. But "add an API" in the interface writes into the same directory, so
+# working notes ended up committed alongside it — diego_s was 225 files and
+# case_portal 224, and nobody chose that. That was Proposal 0010, question 1,
+# and this is the decision (2026-09-06): everything under corpus/ is ignored
+# unless it is named below, and evidence/, knowledge/ and runs/ follow the same
+# names, because a derived tree for an API that is not in the corpus is the
+# record of nothing. reports/ stays tracked as before — Proposal 0001 §1.1,
+# committing derived artefacts is what makes conclusion diffs visible in git —
+# and so do runs/ and knowledge/, for the APIs named here.
 #
-# Untracked rather than deleted: they still work, because the filesystem is
-# still the record. They become rows in step 4 of Proposal 0010, and this block
-# goes away with the directories.
+# Adding an API to the research corpus is therefore four lines here, in a
+# commit somebody reviews. A directory that arrives any other way cannot be
+# committed by accident, and CI fails if one was forced in. Three entries that
+# were only an api.yaml and one source — entsoe, ocpp, overpass — left with
+# this rule; docs/corpus/candidates.md says what it takes to come back.
 #
-# Listed one by one on purpose. Inverting this — ignore `corpus/*` and un-ignore
-# the research entries — would be the better rule and would untrack eleven more
-# directories that nobody has looked at yet. That is Proposal 0010, question 1,
-# and it is a decision rather than a tidy.
-corpus/halhsjksa/
-corpus/diego_s/
-corpus/case_portal/
+# Untracked rather than deleted: the directories still work on the machine
+# that has them, because the filesystem is still the record until Proposal
+# 0010 step 4 makes them rows.
+corpus/*
+evidence/*
+knowledge/*
+runs/*
+!corpus/elexon/
+!evidence/elexon/
+!knowledge/elexon/
+!runs/elexon/
+!corpus/frankfurter/
+!evidence/frankfurter/
+!knowledge/frankfurter/
+!runs/frankfurter/
+!corpus/github/
+!evidence/github/
+!knowledge/github/
+!runs/github/
+!corpus/mock_provider/
+!evidence/mock_provider/
+!knowledge/mock_provider/
+!runs/mock_provider/
+!corpus/nager_date/
+!evidence/nager_date/
+!knowledge/nager_date/
+!runs/nager_date/
+!corpus/ocm_live/
+!evidence/ocm_live/
+!knowledge/ocm_live/
+!runs/ocm_live/
+!corpus/ocpi/
+!evidence/ocpi/
+!knowledge/ocpi/
+!runs/ocpi/
+!corpus/open_charge_map/
+!evidence/open_charge_map/
+!knowledge/open_charge_map/
+!runs/open_charge_map/
+!corpus/open_meteo/
+!evidence/open_meteo/
+!knowledge/open_meteo/
+!runs/open_meteo/
+!corpus/pokeapi/
+!evidence/pokeapi/
+!knowledge/pokeapi/
+!runs/pokeapi/
+!corpus/smard/
+!evidence/smard/
+!knowledge/smard/
+!runs/smard/
