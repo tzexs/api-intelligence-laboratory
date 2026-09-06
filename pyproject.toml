@@ -45,6 +45,24 @@ db = [
 postgres = [
     "psycopg[binary]>=3.2",
 ]
+# The other warehouses a connection can reach -- see lab/warehouse/. One extra
+# each, so an install carries the drivers it uses and none it does not; every
+# one is imported inside the function that connects and reports `unsupported`
+# rather than failing when absent. `bin/serve` says which are installed.
+redshift = [
+    "redshift-connector>=2.1",
+]
+databricks = [
+    "databricks-sql-connector>=4.0",
+]
+bigquery = [
+    "google-cloud-bigquery>=3.30",
+]
+# Azure Synapse, Azure SQL and SQL Server. Microsoft's pure-Python driver
+# bundles the ODBC driver, so this is one `uv sync` and not a system package.
+synapse = [
+    "mssql-python>=1.0",
+]
 # Cache, the revocation denylist, and the run queue. Optional because every one
 # of those has a correct single-process fallback — see lab/platform/.
 redis = [

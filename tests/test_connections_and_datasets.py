@@ -581,7 +581,10 @@ def test_no_connection_response_can_carry_a_credential(client: TestClient):
     ):
         rendered = repr(body)
         assert "SNOWFLAKE_PASSWORD" in rendered  # the reference is fine to show
-        for leaked in ("hunter2", "password\":", "'password'"):
+        # A *key* named password, in either rendering, or the value itself. The
+        # word may appear as a label -- the warehouse catalog says what kind of
+        # secret a reference points at -- and that is not a leak.
+        for leaked in ("hunter2", "password\":", "'password':"):
             assert leaked not in rendered
 
 

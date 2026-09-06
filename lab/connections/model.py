@@ -30,6 +30,10 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from lab.warehouse import WAREHOUSE_TYPES, Warehouse, warehouse_for
+
+#: Kept by name because the first integration taught everything else this
+#: word. Every other warehouse is reached through :mod:`lab.warehouse`.
 SNOWFLAKE = "snowflake"
 
 #: An HTTP endpoint. Only the destination spike uses it — see
@@ -38,9 +42,10 @@ SNOWFLAKE = "snowflake"
 #: cannot be tested or queried; ``config`` carries a ``url``.
 HTTP = "http"
 
-#: What a connection can be. See the module docstring for why this is a closed
-#: set rather than a plugin registry.
-CONNECTION_TYPES: frozenset[str] = frozenset({SNOWFLAKE, HTTP})
+#: What a connection can be: every warehouse this build knows, and the one
+#: endpoint. See the module docstring for why this is a closed set rather than a
+#: plugin registry — and :mod:`lab.warehouse` for why adding to it is one module.
+CONNECTION_TYPES: frozenset[str] = WAREHOUSE_TYPES | {HTTP}
 
 #: Which way data moves through a connection.
 #:
@@ -55,24 +60,22 @@ DESTINATION = "destination"
 
 DIRECTIONS: frozenset[str] = frozenset({SOURCE, DESTINATION})
 
-#: The minimum before a session can be *opened*. ``account`` and ``user``
-#: identify who connects where; the password comes from the referenced profile.
-SNOWFLAKE_REQUIRED: tuple[str, ...] = ("account", "user")
-
-#: Session context, none of which ``SELECT 1`` needs.
-SNOWFLAKE_OPTIONAL: tuple[str, ...] = ("warehouse", "database", "schema", "role")
-
-SNOWFLAKE_KEYS: frozenset[str] = frozenset(SNOWFLAKE_REQUIRED + SNOWFLAKE_OPTIONAL)
-
-#: The extra thing a *query* needs that a connection test does not.
+#: Snowflake's keys, by the names the rest of the code learnt first. They are
+#: the warehouse record's, read once; the record is the source of truth and the
+#: other systems have no such constants — ask :func:`warehouse_for` instead.
 #:
-#: This is the one place the source side genuinely differs from the destination
-#: side, and it is worth a separate predicate rather than a stricter
-#: :data:`SNOWFLAKE_REQUIRED`. ``SELECT 1`` runs without a warehouse; a dataset's
-#: query does not, because there is nothing to execute it on. Folding the two
-#: together would either refuse to save a connection that tests fine, or offer a
-#: preview that always fails with a message about compute the person never chose.
-SNOWFLAKE_QUERY_REQUIRED: tuple[str, ...] = ("warehouse",)
+#: ``query_required`` is the one place the source side genuinely differs from
+#: the destination side, and it is worth a separate predicate rather than a
+#: stricter ``required``: ``SELECT 1`` runs without a Snowflake warehouse, a
+#: dataset's query does not, because there is nothing to execute it on. Folding
+#: the two together would either refuse to save a connection that tests fine, or
+#: offer a preview that always fails with a message about compute the person
+#: never chose.
+_SNOWFLAKE = warehouse_for(SNOWFLAKE)
+SNOWFLAKE_REQUIRED: tuple[str, ...] = _SNOWFLAKE.required
+SNOWFLAKE_OPTIONAL: tuple[str, ...] = _SNOWFLAKE.optional
+SNOWFLAKE_KEYS: frozenset[str] = _SNOWFLAKE.keys
+SNOWFLAKE_QUERY_REQUIRED: tuple[str, ...] = _SNOWFLAKE.query_required
 
 
 def now() -> datetime:
@@ -143,22 +146,29 @@ class Connection(BaseModel):
         """Per-type config checks, without a per-type model.
 
         An unknown key is a typo worth catching rather than an extension worth
-        preserving: for a type we have integrated, the keys are known.
+        preserving: for a system we have integrated, the keys are known, and
+        the warehouse record is where.
         """
-        if self.type != SNOWFLAKE:
+        spec = self.warehouse
+        if spec is None:
             return self
 
-        unknown = sorted(set(self.config) - SNOWFLAKE_KEYS)
+        unknown = sorted(set(self.config) - spec.keys)
         if unknown:
             raise ValueError(
-                f"unknown snowflake config key(s) {unknown}; known: {sorted(SNOWFLAKE_KEYS)}. "
-                f"Credentials are not configuration: the password comes from the "
-                f"referenced auth profile's secret_ref."
+                f"unknown {spec.id} config key(s) {unknown}; known: {sorted(spec.keys)}. "
+                f"Credentials are not configuration: the {spec.secret_kind} comes from "
+                f"secret_ref."
             )
         for key in self.config:
             if not isinstance(self.config[key], str) or not self.config[key].strip():
-                raise ValueError(f"snowflake config {key!r} must be a non-empty string")
+                raise ValueError(f"{spec.id} config {key!r} must be a non-empty string")
         return self
+
+    @property
+    def warehouse(self) -> Warehouse | None:
+        """The system this connection reaches, or ``None`` for the HTTP endpoint."""
+        return warehouse_for(self.type) if self.type in WAREHOUSE_TYPES else None
 
     @property
     def missing_config(self) -> tuple[str, ...]:
@@ -169,17 +179,19 @@ class Connection(BaseModel):
         would make the interface lose a person's work between two things they
         knew.
         """
-        if self.type != SNOWFLAKE:
+        spec = self.warehouse
+        if spec is None:
             return ()
-        return tuple(k for k in SNOWFLAKE_REQUIRED if not self.config.get(k))
+        return tuple(k for k in spec.required if not self.config.get(k))
 
     @property
     def missing_for_query(self) -> tuple[str, ...]:
         """What is still needed before a query could run. Superset of the above."""
-        if self.type != SNOWFLAKE:
+        spec = self.warehouse
+        if spec is None:
             return ()
         return self.missing_config + tuple(
-            k for k in SNOWFLAKE_QUERY_REQUIRED if not self.config.get(k)
+            k for k in spec.query_required if not self.config.get(k)
         )
 
     @property

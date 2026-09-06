@@ -62,8 +62,8 @@ from lab.bench.shape import api_shape
 from lab.bench.state import api_surface, endpoint_state, read_history
 from lab.connections import CONNECTION_TYPES, Connection, ConnectionError_
 from lab.connections import load as load_mod
+from lab.connections import probe as connection_probe
 from lab.connections import registry as connections_mod
-from lab.connections import snowflake as connection_snowflake
 from lab.connections.model import (
     DESTINATION,
     DIRECTIONS,
@@ -128,6 +128,7 @@ from lab.secrets import catalog as secret_catalog_mod
 from lab.secrets import registry as declared_mod
 from lab.secrets.model import DeclaredSecret
 from lab.secrets.registry import SecretRegistryError
+from lab.warehouse import catalog as warehouse_catalog
 
 #: Header names Forge API refuses to accept from the browser.
 #:
@@ -1845,6 +1846,10 @@ class Workbench:
             "destinations": [self._destination(c) for c in writing],
             "errors": list(loaded.errors),
             "types": sorted(CONNECTION_TYPES),
+            # Every system this build can reach, described: which keys, what the
+            # secret is, whether the driver is installed. The interface builds
+            # its forms from this rather than knowing any system by name.
+            "warehouses": warehouse_catalog(),
             "snowflake_keys": sorted(SNOWFLAKE_KEYS),
             "snowflake_required": list(SNOWFLAKE_REQUIRED),
         }
@@ -1926,12 +1931,12 @@ class Workbench:
         call as its own act, which is the same rule the source side follows.
         """
         destination = self._destination_model(destination_id)
-        if destination.type != SNOWFLAKE:
+        if destination.warehouse is None:
             raise WorkbenchError(
-                f"connection testing is implemented for {SNOWFLAKE!r} destinations; "
+                f"connection testing needs a warehouse connection; "
                 f"{destination.id!r} is {destination.type!r}"
             )
-        return connection_snowflake.test_connection(destination).to_json()
+        return connection_probe.test_connection(destination).to_json()
 
     # -- connections and datasets -------------------------------------------
     #
@@ -2015,6 +2020,10 @@ class Workbench:
             "connections": [self._connection(c) for c in found],
             "errors": list(loaded.errors),
             "types": sorted(CONNECTION_TYPES),
+            # Every system this build can reach, described: which keys, what the
+            # secret is, whether the driver is installed. The interface builds
+            # its forms from this rather than knowing any system by name.
+            "warehouses": warehouse_catalog(),
             "directions": sorted(DIRECTIONS),
             "snowflake_keys": sorted(SNOWFLAKE_KEYS),
             "snowflake_required": list(SNOWFLAKE_REQUIRED),
@@ -2123,7 +2132,7 @@ class Workbench:
 
     def test_connection(self, connection_id: str) -> dict[str, Any]:
         """Contact a saved connection, once, on an explicit request."""
-        return connection_snowflake.test_connection(
+        return connection_probe.test_connection(
             self._connection_model(connection_id)
         ).to_json()
 
@@ -2140,7 +2149,7 @@ class Workbench:
             connection = self._to_connection("draft", config)
         except (ValueError, WorkbenchError) as exc:
             raise WorkbenchError(str(exc)) from exc
-        return connection_snowflake.test_connection(connection).to_json()
+        return connection_probe.test_connection(connection).to_json()
 
     # -- datasets -----------------------------------------------------------
 

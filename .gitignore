@@ -21,6 +21,9 @@ workbench.db-journal
 workbench.db-wal
 workbench.db-shm
 *.sqlite3
+# ...and the WAL and shm files that travel with one.
+*.sqlite3-wal
+*.sqlite3-shm
 
 # runs/, knowledge/ and reports/: see the allowlist at the end of this file.
 
