@@ -850,3 +850,59 @@ def test_the_message_carries_the_link_and_no_password(monkeypatch):
     assert PASSWORD not in captured["message"]
     # It says where the password actually lives, which is the useful part.
     assert "env:P_ADA" in captured["message"]
+
+
+# ---------------------------------------------------------------------------
+# Changing your own role cannot lock you out
+# ---------------------------------------------------------------------------
+
+
+def _signed_up(client: TestClient, email: str = "ada@example.com") -> None:
+    """A database account, confirmed and signed in. What Google sign-in produces."""
+    body = client.post("/api/auth/signup", json={
+        "email": email, "password": "a-long-enough-password",
+        "confirmation": "a-long-enough-password",
+    }).json()
+    client.get(f"/api/auth/confirm?token={body['confirm_url'].split('token=')[1]}")
+    client.post("/api/auth/login", json={"user": email, "password": "a-long-enough-password"})
+    assert client.get("/api/auth/me").json()["user"]["email"] == email
+
+
+def test_a_role_outside_the_vocabulary_is_refused_and_the_account_survives(client: TestClient):
+    """The lockout, as a test.
+
+    The route wrote whatever string it was sent onto the account. `user` is
+    what the operator role used to be called, so an older interface still
+    sends it; the account model refused to load the row, the store swallowed
+    the refusal, and the person was signed out of their own account with no
+    message -- reproduced on a real account before this test existed.
+    """
+    _signed_up(client)
+    before = client.get("/api/auth/me").json()["user"]["role"]  # the first account is admin
+
+    refused = client.post("/api/auth/role", json={"role": "pirate"})
+    assert refused.status_code == 400
+    assert "unknown role 'pirate'" in refused.json()["detail"]
+    assert "operator" in refused.json()["detail"]
+    assert client.get("/api/auth/me").json()["user"]["role"] == before, "nothing was written"
+
+    # The old name is still accepted, and means what it always meant.
+    aliased = client.post("/api/auth/role", json={"role": "user"})
+    assert aliased.status_code == 200 and aliased.json()["role"] == "operator"
+    assert client.get("/api/auth/me").json()["user"]["role"] == "operator"
+
+
+def test_a_row_that_still_says_user_loads_as_operator(client: TestClient, corpus: Path):
+    """The repair, for a row written before the rule existed: the account loads."""
+    from sqlalchemy import text
+
+    from lab.access import accounts
+    from lab.db.engine import engine_for, session_scope
+
+    _signed_up(client)
+    with session_scope(engine_for(corpus)) as session:
+        session.execute(text("update app_user set role = 'user' where email = 'ada@example.com'"))
+
+    loaded = accounts.load(corpus, "db:1")
+    assert loaded is not None and loaded.role == "operator"
+    assert client.get("/api/auth/me").json()["user"]["role"] == "operator"

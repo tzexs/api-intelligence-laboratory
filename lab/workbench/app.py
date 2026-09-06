@@ -36,6 +36,7 @@ from lab.access import (
 )
 from lab.access import registry as access_mod
 from lab.access.mail import LinkStore
+from lab.access.model import ROLES, USER
 from lab.access.oauth import OAuthUnavailable, StateStore
 from lab.access.permissions import platform_capabilities_for
 from lab.access.registry import AccessError
@@ -1018,9 +1019,19 @@ def create_app(root: Path | None = None) -> FastAPI:
                 "there is no account to change. Forge API has none declared here, "
                 "so the interface previews a role locally instead.",
             )
+        # `user` is what this role was called before the vocabulary existed and
+        # what an older interface still sends; it means operator. Anything else
+        # outside the vocabulary is refused here, because a role the model does
+        # not know is a row the account store cannot load -- which signed one
+        # person out of their own account until the row was repaired by hand.
+        role = USER if payload.role == "user" else payload.role
+        if role not in ROLES:
+            raise HTTPException(
+                400, f"unknown role {payload.role!r}; known: {sorted(ROLES)}"
+            )
         if getattr(user, "key", "").startswith("db:"):
-            return accounts.set_role(workbench.root, user.key, payload.role).to_json()
-        return workbench.update_user(user.id, {**user.model_dump(), "role": payload.role})
+            return accounts.set_role(workbench.root, user.key, role).to_json()
+        return workbench.update_user(user.id, {**user.model_dump(), "role": role})
 
     # -- the other two doors ------------------------------------------------
     #

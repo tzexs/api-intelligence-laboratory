@@ -764,7 +764,9 @@ function renderIdentity() {
     el('div', { class: 'identity-section' },
       el('div', { class: 'identity-label' }, 'Working as'),
       el('div', { class: 'role-switch' },
-        ...['user', 'admin'].map((role) => el('button', {
+        // The vocabulary, ordered by capability. `user` was the old name for
+        // operator; the server still accepts it and writes operator.
+        ...['viewer', 'member', 'operator', 'admin', 'owner'].map((role) => el('button', {
           class: 'role-option' + (workingRole() === role ? ' on' : ''),
           onclick: (ev) => { ev.stopPropagation(); setRole(role); },
         }, role))),
@@ -1614,12 +1616,17 @@ function showUserForm(existing = null) {
     type: 'text', id: 'us-ref', value: existing ? existing.password_ref : '',
     placeholder: 'env:LAB_PASSWORD_ADA',
   });
+  const ROLE_NOTES = {
+    viewer: 'viewer · reads, runs nothing',
+    member: 'member · edits configuration, dry-run only',
+    operator: 'operator · executes against real APIs and writes to destinations',
+    admin: 'admin · also secrets, connections and members',
+    owner: 'owner · organisation level; the only role that may publish',
+  };
   const role = el('select', { id: 'us-role' },
-    ...['user', 'admin'].map((r) => el('option', {
+    ...Object.keys(ROLE_NOTES).map((r) => el('option', {
       value: r, selected: existing && existing.role === r ? '' : null,
-    }, r === 'admin'
-      ? 'admin · may credential APIs into the Store'
-      : 'user · own library, may submit to the Store')));
+    }, ROLE_NOTES[r])));
   const email = el('input', {
     type: 'text', id: 'us-email',
     value: existing && existing.email ? existing.email : '',
