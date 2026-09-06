@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Bring Forge API up on this machine — from a fresh clone, if that is what this is.
+#
+# One command in place of the four the README used to spell out: make sure uv
+# is here, install what the lock file says, load .env.local if there is one,
+# and start the workbench. What can go wrong is said by name before anything
+# starts — the port somebody else is holding, the database file from before the
+# migrations — because "it started, and the browser shows an old page" is the
+# failure this exists to prevent.
+#
+#   bin/serve                  http://127.0.0.1:8765
+#   bin/serve --port 8766      anything else on the line goes to `bench serve`
+#   bin/serve --fresh-db       move workbench.db aside first; accounts in it are lost
+#
+# Docker is not involved. The workbench runs on a SQLite file beside the
+# workspace, an in-memory cache and local files; compose.yaml is a fixture for
+# the integration tests, not a dependency of running. See README.md.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+fresh=0
+port=8765
+passthrough=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --fresh-db) fresh=1 ;;
+    --port) port="$2"; passthrough+=("$1" "$2"); shift ;;
+    --port=*) port="${1#--port=}"; passthrough+=("$1") ;;
+    *) passthrough+=("$1") ;;
+  esac
+  shift
+done
+
+say()  { printf '  %-13s%s\n' "$1" "$2"; }
+fail() { printf 'bin/serve: %s\n' "$*" >&2; exit 1; }
+
+# 1. uv — the one thing this script cannot install for you.
+command -v uv >/dev/null 2>&1 \
+  || fail "uv is not installed. See https://docs.astral.sh/uv/ and run this again."
+
+# 2. The environment the lock file describes. Silent when nothing changed.
+uv sync --quiet
+say environment "synced from uv.lock"
+
+# 3. .env.local: sign-in providers, SMTP, a database URL. All of it optional.
+if [ -f .env.local ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . ./.env.local
+  set +a
+  say environment ".env.local loaded"
+else
+  say environment "no .env.local — cp .env.example .env.local to offer Google or Microsoft sign-in"
+fi
+
+# 4. The port, before uvicorn gets to it: who holds it, not only that somebody does.
+if command -v lsof >/dev/null 2>&1; then
+  # lsof exits 1 when nothing listens, which under `set -e` would end this
+  # script silently; the `|| true` is what makes "nobody" a normal answer.
+  holder="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR==2 {print $1 " (pid " $2 ")"}' || true)"
+  [ -z "$holder" ] || fail "port $port is held by $holder. Stop it, or pass --port."
+fi
+
+# 5. A database file from before the migrations. The workbench refuses one and
+#    says what to do; --fresh-db is for when you have read that and nothing in
+#    the file is worth keeping. The WAL and shm files travel with it.
+if [ "$fresh" = 1 ]; then
+  [ -z "${LAB_DATABASE_URL:-}" ] \
+    || fail "--fresh-db moves the SQLite file beside the workspace, but LAB_DATABASE_URL names another database."
+  if [ -f workbench.db ]; then
+    aside="workbench.$(date +%Y%m%d-%H%M%S).sqlite3"
+    mv workbench.db "$aside"
+    for suffix in wal shm; do
+      [ -f "workbench.db-$suffix" ] && mv "workbench.db-$suffix" "$aside-$suffix"
+    done
+    say database "workbench.db moved to $aside"
+  else
+    say database "no workbench.db to move; a fresh one is made at start"
+  fi
+fi
+
+# 6. The workbench. It settles the schema, prints what it found, and serves.
+exec uv run bench serve ${passthrough[@]+"${passthrough[@]}"}

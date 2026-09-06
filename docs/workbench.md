@@ -13,14 +13,21 @@ writes the same evidence into the same tree. There is no HTTP client in
 ## 1. Start it
 
 ```bash
-uv run bench serve
+bin/serve
 ```
 
-Then open <http://127.0.0.1:8765>.
+Then open <http://127.0.0.1:8765>. The script installs what `uv.lock` says,
+loads `.env.local` if there is one, names whoever holds the port, and starts
+the workbench; anything after it goes to `bench serve`, which is the same thing
+without the first three steps:
 
 ```bash
 uv run bench serve --port 9000 --reload
 ```
+
+`bin/serve --fresh-db` moves a `workbench.db` aside before starting, for the
+day the workbench refuses one from before the migrations. The accounts in it
+are lost; everything else in it is a mirror of the files and comes back.
 
 It binds to localhost deliberately. Forge API reads your corpus, spends a
 request budget against third-party providers, and holds whatever credentials
