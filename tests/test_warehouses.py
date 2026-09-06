@@ -133,7 +133,8 @@ def test_the_model_takes_the_systems_keys_and_no_others(kind: str):
 @pytest.mark.parametrize("kind", sorted(WAREHOUSES))
 def test_what_a_query_needs_beyond_a_test_is_the_systems_answer(kind: str):
     spec = WAREHOUSES[kind]
-    bare = connection(kind, config={k: CONFIG[kind][k] for k in spec.required})
+    needed = spec.required + spec.default_method.required
+    bare = connection(kind, config={k: CONFIG[kind][k] for k in needed})
     assert bare.missing_config == ()
     assert bare.missing_for_query == tuple(spec.query_required)
 
@@ -302,3 +303,159 @@ def test_a_load_creates_inserts_and_commits_on_every_system(kind: str):
     assert kinds[:2] == ["CREATE" if kind != "synapse" else "IF", "CREATE" if kind != "synapse" else "IF"]
     assert sum(s.startswith("INSERT") for s in session.executed) == 1
     assert session.commits == 1, "PostgreSQL, Redshift and T-SQL do not autocommit"
+
+
+# ---------------------------------------------------------------------------
+# Authentication methods: every way a driver documents, and what each needs
+# ---------------------------------------------------------------------------
+
+
+SAMPLE_VALUES = {
+    "region": "eu-west-1", "workload_identity_provider": "AWS",
+    "oauth_token_request_url": "https://idp.example/token", "okta_url": "https://acme.okta.com",
+    "login_url": "https://idp.example/login",
+}
+
+
+def _method_config(kind: str, method) -> dict[str, str]:
+    """A complete configuration for ``method`` on ``kind``: the system's own
+    required keys, the method's, and a reference for each further secret."""
+    spec = WAREHOUSES[kind]
+    config = {k: CONFIG[kind][k] for k in spec.required}
+    config["auth_method"] = method.id
+    for key in method.required:
+        config[key] = CONFIG[kind].get(key) or SAMPLE_VALUES.get(key, f"{key}-value")
+    for key in method.references:
+        config[key] = f"env:{key.upper()}"
+    return config
+
+
+@pytest.mark.parametrize("kind", sorted(WAREHOUSES))
+def test_every_method_is_described_and_the_default_is_the_old_behaviour(kind: str):
+    spec = WAREHOUSES[kind]
+    described = {entry["type"]: entry for entry in catalog()}[kind]["auth_methods"]
+    assert [m["id"] for m in described] == [m.id for m in spec.auth_methods]
+    assert spec.method(None) is spec.auth_methods[0], "a file without auth_method keeps working"
+    # The default method's secret is what the warehouse used to describe.
+    assert described[0]["secret_kind"] == spec.secret_kind
+    for entry in described:
+        assert set(entry["help"]) >= set(entry["required"]), f"{kind}/{entry['id']}: help per key"
+
+
+def test_a_connection_without_auth_method_is_the_default_method_and_its_files_still_load():
+    old_style = Connection(id="s", name="s", type="snowflake", config=dict(CONFIG["snowflake"]),
+                           secret_ref="env:SNOWFLAKE_PASSWORD")
+    assert old_style.auth_method.id == "password"
+    assert old_style.ready_to_test
+
+
+@pytest.mark.parametrize("kind", sorted(WAREHOUSES))
+def test_each_method_takes_its_own_keys_and_refuses_the_others(kind: str):
+    spec = WAREHOUSES[kind]
+    for method in spec.auth_methods:
+        connected = Connection(id="c", name="c", type=kind, config=_method_config(kind, method),
+                               secret_ref="env:SECRET" if method.needs_secret else None)
+        assert connected.auth_method is method
+        assert connected.missing_config == (), (kind, method.id)
+        assert connected.ready_to_test, (kind, method.id, "ready without a secret when none is needed")
+
+        # A key from another method is a typo here, not an extension.
+        foreign = next((k for other in spec.auth_methods if other is not method
+                        for k in other.required if k not in spec.keys_for(method)), None)
+        if foreign:
+            with pytest.raises(ValueError, match="unknown"):
+                Connection(id="c", name="c", type=kind,
+                           config={**_method_config(kind, method), foreign: "x"})
+
+    with pytest.raises(ValueError, match="unknown auth_method"):
+        Connection(id="c", name="c", type=kind, config={**CONFIG[kind], "auth_method": "carrier-pigeon"})
+
+
+@pytest.mark.parametrize("kind", sorted(WAREHOUSES))
+def test_a_method_that_needs_a_secret_is_not_ready_without_one(kind: str):
+    spec = WAREHOUSES[kind]
+    for method in spec.auth_methods:
+        bare = Connection(id="c", name="c", type=kind, config=_method_config(kind, method))
+        assert bare.ready_to_test == (not method.needs_secret), (kind, method.id)
+
+
+def _probed_parameters(kind: str, method_id: str) -> dict[str, Any]:
+    """What the fake driver received when a connection using ``method_id`` was tested."""
+    spec = WAREHOUSES[kind]
+    seen: dict[str, Any] = {}
+
+    def connect(**parameters: Any) -> FakeConnection:
+        seen.update(parameters)
+        return FakeConnection(**parameters)
+
+    conn = Connection(id="c", name="c", type=kind,
+                      config=_method_config(kind, spec.method(method_id)))
+    result = run_connection_test(conn, resolve_secret=lambda ref: pytest.fail("nothing to resolve"),
+                                 connect=connect)
+    assert result.status == OK, (kind, result.detail)
+    return seen
+
+
+def test_a_method_without_a_secret_connects_without_a_reference():
+    """Managed identity, application default, an AWS profile: nothing to resolve."""
+    for kind, method_id in (("bigquery", "application_default"), ("synapse", "entra_default"),
+                            ("redshift", "iam_profile"), ("snowflake", "workload_identity")):
+        seen = _probed_parameters(kind, method_id)
+        assert seen[WAREHOUSES[kind].secret_parameter] == ""
+        assert seen["auth_method"] == method_id
+
+
+def test_an_interactive_method_is_refused_by_name_and_contacts_nothing():
+    calls: list[str] = []
+
+    def connect(**_: Any) -> None:
+        calls.append("connected")
+
+    for kind, method_id in (("snowflake", "external_browser"), ("databricks", "oauth_u2m"),
+                            ("synapse", "entra_interactive"), ("redshift", "browser_saml")):
+        spec = WAREHOUSES[kind]
+        conn = Connection(id="c", name="c", type=kind,
+                          config=_method_config(kind, spec.method(method_id)))
+        tested = run_connection_test(conn, connect=connect)
+        previewed = preview(conn, "SELECT 1", connect=connect)
+        for result in (tested, previewed):
+            assert result.status == BLOCKED, (kind, result.detail)
+            assert "browser" in result.detail
+        assert "Use a method a service can complete" in tested.detail, "names the alternatives"
+    assert calls == []
+
+
+def test_a_second_reference_is_resolved_through_the_credential_and_hidden():
+    from lab.warehouse.base import credential_for
+
+    values = {"env:KEY": "the-private-key", "env:PASS": "the-passphrase"}
+    credential = credential_for("env:KEY", resolve_secret=values.__getitem__)
+
+    assert credential.resolve("env:PASS") == "the-passphrase"
+    assert credential.resolve(None) is None
+    assert credential.redactor.text("saw the-passphrase and the-private-key") == \
+        credential.redactor.text("saw the-passphrase and the-private-key")
+    assert "the-passphrase" not in credential.redactor.text("saw the-passphrase")
+    assert "the-private-key" not in credential.redactor.text("saw the-private-key")
+
+    with pytest.raises(Exception, match="env:MISSING"):
+        credential.resolve("env:MISSING")
+
+
+def test_a_pem_from_an_environment_variable_gets_its_line_breaks_back():
+    pytest.importorskip("cryptography")
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from lab.warehouse.snowflake import _private_key
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                            serialization.NoEncryption()).decode()
+    flattened = pem.replace("\n", "\\n")  # what `export SNOWFLAKE_PRIVATE_KEY="..."` often holds
+
+    assert _private_key(flattened, None).public_key().public_numbers() == key.public_key().public_numbers()
+
+    encrypted = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                  serialization.BestAvailableEncryption(b"pass-phrase")).decode()
+    assert _private_key(encrypted, "pass-phrase").key_size == 2048

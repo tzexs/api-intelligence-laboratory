@@ -205,6 +205,14 @@ def preview(
             f"warehouse connection can run a query",
         )
 
+    method = spec.method(connection.config.get("auth_method"))
+    if method.interactive:
+        return _blocked(
+            connection,
+            f"{method.label} needs a browser on the machine running Forge API, and a "
+            f"server has none",
+        )
+
     if missing := connection.missing_for_query:
         return _blocked(
             connection,
@@ -214,7 +222,9 @@ def preview(
         )
 
     try:
-        credential = credential_for(connection.secret_ref, resolve_secret=resolve_secret)
+        credential = credential_for(
+            connection.secret_ref, resolve_secret=resolve_secret, required=method.needs_secret
+        )
     except CredentialUnavailable as exc:
         return _blocked(connection, str(exc))
 

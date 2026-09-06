@@ -3767,6 +3767,7 @@ async function showDestinationForm(existing = null) {
       warehouseSelect('df-type', d.type, (v) => { d.type = v; render(); }),
     );
 
+    const method = authMethod(spec, d.config);
     if (spec) {
       for (const f of spec.required) {
         grid.append(...configField(spec, f, d.config, { id: `df-${f}`, required: true }));
@@ -3774,21 +3775,16 @@ async function showDestinationForm(existing = null) {
       for (const f of spec.optional) {
         grid.append(...configField(spec, f, d.config, { id: `df-${f}` }));
       }
+      grid.append(el('label', {}, 'Authentication'));
+      grid.append(authMethodSelect('df-auth', spec, d.config,
+        (v) => { d.config.auth_method = v; render(); }));
+      methodFields(grid, method, d.config, 'df', null);
     }
 
-    grid.append(el('label', { for: 'df-secret' },
-      `${spec ? spec.secret_kind : 'Secret'} reference`));
-    grid.append(el('div', {},
-      el('input', {
-        type: 'text', id: 'df-secret', value: d.secret_ref || '',
-        placeholder: spec ? spec.secret_placeholder : 'env:NAME',
-        oninput: (e) => { d.secret_ref = e.target.value; },
-      }),
-      el('div', { class: 'field-note' },
-        (spec ? `${spec.secret_help} ` : '')
-        + 'Where it lives — not the value. Same field a source connection has, '
-        + 'because a destination *is* a connection: one entity, two directions. '
-        + '`env:NAME` reads it from the environment the server was started with.')));
+    grid.append(...secretField('df-secret', method, d, null,
+      'Where it lives — not the value. Same field a source connection has, '
+      + 'because a destination *is* a connection: one entity, two directions. '
+      + '`env:NAME` reads it from the environment the server was started with.'));
 
     ws.replaceChildren(el('div', { class: 'workspace' },
       el('div', { class: 'ws-head' },
@@ -3991,29 +3987,98 @@ function warehouseSelect(id, current, onchange) {
           + 'needs it, so this list is an honest answer to what is supported.'));
 }
 
-/** One configuration field, from the spec: label, placeholder and help text. */
-function configField(spec, key, draftConfig, { id, gates = null, required = false } = {}) {
+/** The authentication method a draft names: the system's first when it names
+ *  none, which is what every connection written before methods existed uses. */
+function authMethod(spec, draftConfig) {
+  if (!spec || !spec.auth_methods || !spec.auth_methods.length) return null;
+  const wanted = (draftConfig || {}).auth_method;
+  return spec.auth_methods.find((m) => m.id === wanted) || spec.auth_methods[0];
+}
+
+/** The authentication control: every method the driver documents, the ones
+ *  that need a browser said so. Changing it re-renders the fields below it. */
+function authMethodSelect(id, spec, draftConfig, onchange) {
+  const method = authMethod(spec, draftConfig);
+  if (!method) return null;
+  return el('div', {},
+    el('select', { id, onchange: (e) => onchange(e.target.value) },
+      ...spec.auth_methods.map((m) => el('option', {
+        value: m.id, selected: m.id === method.id ? '' : null,
+      }, m.interactive ? `${m.label} — needs a browser here` : m.label))),
+    el('div', { class: 'field-note' },
+      method.interactive
+        ? `${method.label} opens a sign-in in a browser on the machine running Forge API, `
+          + 'which a server does not have. It is listed so the answer to "is it '
+          + 'supported" is honest; testing it will say so.'
+        : method.notes || 'How the credential is presented. The keys and the reference '
+          + 'below follow the method.'));
+}
+
+/** One configuration field, from the spec or the method: label, placeholder, help. */
+function configField(source, key, draftConfig, { id, gates = null, required = false } = {}) {
+  const isRef = key.endsWith('_ref');
   return [
     el('label', { for: id }, required ? key : `${key} (optional)`),
     el('div', {},
       el('input', {
         type: 'text', id, value: draftConfig[key] || '',
-        placeholder: (spec.placeholders || {})[key] || '',
+        placeholder: (source.placeholders || {})[key] || (isRef ? 'env:NAME' : ''),
         oninput: (e) => { draftConfig[key] = e.target.value; if (gates) gates(); },
       }),
-      el('div', { class: 'field-note' }, (spec.help || {})[key] || '')),
+      el('div', { class: 'field-note' },
+        ((source.help || {})[key] || '')
+        + (isRef ? ' A reference to where the value lives, never the value.' : ''))),
   ];
 }
 
-/** The draft's configuration as the API takes it: the spec's keys, trimmed,
- *  empties dropped. One place, so the test and the save cannot disagree. */
+/** The fields a method adds: its required keys, its optional keys, its further
+ *  references. Appended to whichever grid the form puts them in. */
+function methodFields(grid, method, draftConfig, prefix, gates) {
+  if (!method) return;
+  for (const key of method.required) {
+    grid.append(...configField(method, key, draftConfig, { id: `${prefix}-${key}`, gates, required: true }));
+  }
+  for (const key of [...method.optional, ...(method.references || [])]) {
+    grid.append(...configField(method, key, draftConfig, { id: `${prefix}-${key}` }));
+  }
+}
+
+/** The secret reference field, worded by the method; absent when the method
+ *  wants no secret, because a box for a value that does not exist is a lie. */
+function secretField(id, method, draft, gates, extraNote) {
+  if (!method || method.secret_kind === null) {
+    return method ? [
+      el('label', {}, 'Secret'),
+      el('div', {}, el('div', { class: 'field-note' },
+        method.secret_help || 'This method presents no secret of its own.')),
+    ] : [];
+  }
+  return [
+    el('label', { for: id }, `${method.secret_kind} reference`),
+    el('div', {},
+      el('input', {
+        type: 'text', id, value: draft.secret_ref || '',
+        placeholder: method.secret_placeholder || 'env:NAME',
+        oninput: (e) => { draft.secret_ref = e.target.value; if (gates) gates(); },
+      }),
+      el('div', { class: 'field-note' }, `${method.secret_help || ''} ${extraNote}`)),
+  ];
+}
+
+/** The draft's configuration as the API takes it: the spec's keys, the method's
+ *  keys, trimmed, empties dropped -- and the method itself when it is not the
+ *  default. One place, so the test and the save cannot disagree. */
 function configFromDraft(spec, draftConfig) {
   const config = {};
   if (!spec) return config;
-  for (const key of [...spec.required, ...spec.optional]) {
+  const method = authMethod(spec, draftConfig);
+  const keys = [...spec.required, ...spec.optional];
+  if (method) keys.push(...method.required, ...method.optional, ...(method.references || []));
+  for (const key of keys) {
     const value = (draftConfig[key] || '').trim();
     if (value) config[key] = value;
   }
+  if (method && method.id !== spec.auth_methods[0].id) config.auth_method = method.id;
   return config;
 }
 
@@ -4308,7 +4373,11 @@ async function showConnection(connectionId) {
       ...row('System', warehouseLabel(c.type)),
       ...row('Direction', c.direction),
       ...(spec ? spec.required : Object.keys(c.config))
-        .flatMap((key) => row(key, optional(c.config[key])))),
+        .flatMap((key) => row(key, optional(c.config[key]))),
+      ...(spec ? row('Authentication', (authMethod(spec, c.config) || {}).label || '—') : []),
+      ...(spec ? [...(authMethod(spec, c.config) || { required: [] }).required,
+        ...((authMethod(spec, c.config) || { references: [] }).references || [])]
+        .flatMap((key) => row(key, optional(c.config[key]))) : [])),
 
     spec && spec.optional.length
       ? el('details', { class: 'more' },
@@ -4385,12 +4454,16 @@ async function showConnectionForm(existing = null, direction = 'source') {
   const missing = () => {
     const d = S.connDraft;
     const spec = warehouseSpec(d.type);
+    const method = authMethod(spec, d.config);
     const gaps = [];
     if (!d.name.trim()) gaps.push('a name');
-    for (const key of (spec ? spec.required : [])) {
+    const required = [...(spec ? spec.required : []), ...(method ? method.required : [])];
+    for (const key of required) {
       if (!(d.config[key] || '').trim()) gaps.push(`a ${key.replace(/_/g, ' ')}`);
     }
-    if (!(d.secret_ref || '').trim()) gaps.push(`a ${spec ? spec.secret_kind : 'secret'} reference`);
+    if (method && method.secret_kind !== null && !(d.secret_ref || '').trim()) {
+      gaps.push(`a ${method.secret_kind} reference`);
+    }
     return gaps;
   };
   const refreshGate = () => {
@@ -4439,26 +4512,22 @@ async function showConnectionForm(existing = null, direction = 'source') {
       warehouseSelect('cf-type', d.type, (v) => { d.type = v; render(); }),
     );
 
+    const method = authMethod(spec, d.config);
     if (spec) {
       for (const key of spec.required) {
         grid.append(...configField(spec, key, d.config,
           { id: `cf-${key}`, gates: refreshGate, required: true }));
       }
+      grid.append(el('label', {}, 'Authentication'));
+      grid.append(authMethodSelect('cf-auth', spec, d.config,
+        (v) => { d.config.auth_method = v; render(); }));
+      methodFields(grid, method, d.config, 'cf', refreshGate);
     }
-    grid.append(el('label', { for: 'cf-secret' },
-      `${spec ? spec.secret_kind : 'Secret'} reference`));
-    grid.append(el('div', {},
-      el('input', {
-        type: 'text', id: 'cf-secret', value: d.secret_ref || '',
-        placeholder: spec ? spec.secret_placeholder : 'env:NAME',
-        oninput: (e) => { d.secret_ref = e.target.value; refreshGate(); },
-      }),
-      el('div', { class: 'field-note' },
-        (spec ? `${spec.secret_help} ` : '')
-        + 'Where it lives — not the value. `env:NAME` reads it from the environment '
-        + 'the server was started with. There is no secret box on this form, and '
-        + 'that is deliberate: these files are versioned, so a value here would be '
-        + 'a secret in the repository.')));
+    grid.append(...secretField('cf-secret', method, d, refreshGate,
+      'Where it lives — not the value. `env:NAME` reads it from the environment '
+      + 'the server was started with. There is no secret box on this form, and '
+      + 'that is deliberate: these files are versioned, so a value here would be '
+      + 'a secret in the repository.'));
 
     const sessionGrid = el('div', { class: 'grid' });
     if (spec) {

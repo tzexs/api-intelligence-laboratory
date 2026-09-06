@@ -26,14 +26,52 @@ Snowflake dataset also needs a `warehouse` before it can preview — the one pla
 the source side asks for more than the test did, because there is nothing to
 execute on otherwise. Every other system's compute is implied by the connection.
 
+## How each system takes a credential
+
+Every method a driver documents is listed. The first in each row is the default,
+and what a connection written before methods existed uses. **Interactive**
+methods need a browser on the machine running Forge API — a server has none —
+so they are offered, for an honest answer to "is it supported", and refused by
+name when tested. A method that presents no secret of its own has no reference
+field; a method that needs a second secret (a passphrase, a session token, a
+certificate) names it as a `*_ref` key, a reference resolved at the moment of
+connecting and hidden the same way as the first.
+
+| System | Methods (`auth_method`) | What `secret_ref` holds | Extra keys |
+|---|---|---|---|
+| Snowflake | `password` · `key_pair` · `pat` · `oauth_token` · `oauth_client_credentials` · `okta` · `workload_identity` · `external_browser` (interactive) | password · private key PEM (+`passphrase_ref`) · programmatic access token · OAuth access token · OAuth client secret · Okta password · nothing (OIDC token for provider OIDC) | `oauth_client_id`, `oauth_token_request_url`, `oauth_scope`; `okta_url`; `workload_identity_provider` |
+| PostgreSQL | `password` · `client_certificate` | password (an RDS/Cloud SQL IAM token goes here too) · client key PEM (+`client_cert_ref`, `ca_cert_ref`) | — |
+| Amazon Redshift | `password` · `iam_keys` · `iam_profile` · `browser_saml` (interactive) | password · secret access key (+`session_token_ref`) · nothing | `region`, `access_key_id`, `cluster_identifier` or `serverless_work_group`, `profile`; `login_url` |
+| Databricks | `pat` · `oauth_m2m` · `azure_service_principal` · `oauth_u2m` (interactive) | personal access token · OAuth client secret · Entra client secret · nothing | `client_id`; `azure_tenant_id`, `azure_client_id` |
+| Google BigQuery | `service_account_key` · `credentials_json` · `application_default` · `impersonate_service_account` | service-account JSON key · any google-auth credentials JSON · nothing · nothing | `target_principal` |
+| Azure Synapse | `sql_password` · `entra_service_principal` · `entra_managed_identity` · `entra_default` · `access_token` · `entra_interactive` · `entra_device_code` (both interactive) | password · Entra client secret · nothing · nothing · Entra access token · nothing | `user`; `client_id` |
+
+What is deliberately **not** offered, and why:
+
+- **Snowflake `username_password_mfa`.** A passcode is typed per sign-in; a
+  server has nobody to type it. Key pair or a programmatic access token is
+  Snowflake's own advice for a service.
+- **Redshift identity-provider plugins** (Okta, Azure AD, ADFS, Ping) and IAM
+  Identity Center. Each wants the IdP user's own password plus an application
+  registration, and the driver's browser variants are interactive. IAM with
+  access keys or a profile covers the service case.
+- **Databricks OAuth M2M through `databricks-sdk`.** The connector's
+  documented path imports the SDK, which is not a dependency of the connector.
+  Forge API does the same client-credentials exchange itself against the
+  workspace's `/oidc/v1/token`, with `httpx`, which it already has.
+- **PostgreSQL Kerberos / GSSAPI.** Needs a system Kerberos configuration the
+  process cannot carry as a reference.
+
 ## The rules that hold for all six
 
 **The secret is never configuration.** A connection names where its secret lives
 (`env:NAME`, a vault reference) and the value is resolved once, at the moment of
 connecting, behind a redactor armed before the driver is imported. There is no
 field on any form a value could occupy, because the files are versioned. What
-the secret *is* differs — a password, a token, a JSON key — and the form's label
-says which.
+the secret *is* differs — a password, a token, a JSON key — and the method's
+label says which. A second secret is a second reference, resolved and hidden the
+same way; a token Forge API mints for a session (OAuth client credentials) is
+registered with the redactor the moment it exists and kept nowhere.
 
 **Four outcomes, not two.** `ok` and `failed` are the obvious pair. `blocked`
 means Forge API declined to try: no reference, no secret, missing configuration.

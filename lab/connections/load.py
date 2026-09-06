@@ -327,7 +327,10 @@ def load(
     # that has been in a local variable across a network round trip is a
     # credential with a longer life than it needs.
     try:
-        credential = credential_for(connection.secret_ref, resolve_secret=resolve_secret)
+        credential = credential_for(
+            connection.secret_ref, resolve_secret=resolve_secret,
+            required=spec.method(connection.config.get("auth_method")).needs_secret,
+        )
     except CredentialUnavailable:
         return blocked("the credential could not be resolved a second time; nothing "
                        "was written")
