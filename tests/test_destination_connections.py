@@ -339,7 +339,7 @@ def test_a_missing_driver_is_unsupported_not_failed():
         resolve_secret=lambda ref: "s3cret-value-long-enough", connect=connect,
     )
     assert result.status == UNSUPPORTED and result.reached is False
-    assert ".[snowflake]" in result.detail
+    assert "uv sync --extra snowflake" in result.detail
 
 
 @pytest.mark.parametrize(

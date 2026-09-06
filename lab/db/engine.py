@@ -60,7 +60,7 @@ def engine_for(root: Path | None = None, *, url: str | None = None, echo: bool =
         from sqlalchemy import create_engine  # noqa: PLC0415
     except ImportError as exc:  # pragma: no cover - depends on install
         raise DatabaseUnavailable(
-            "the database extra is not installed: pip install -e '.[db]'"
+            "SQLAlchemy is not installed: run `uv sync` (the app group carries it)"
         ) from exc
 
     target = url or database_url(root)

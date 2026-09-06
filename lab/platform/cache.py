@@ -93,7 +93,7 @@ class RedisCache(Cache):
         except ImportError as exc:  # pragma: no cover - depends on install
             raise RuntimeError(
                 "REDIS_URL is set but the redis package is not installed: "
-                "pip install -e '.[redis]'"
+                "uv sync --extra redis"
             ) from exc
         self._url = url
         self._client = redis.Redis.from_url(url, decode_responses=False)

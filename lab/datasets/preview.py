@@ -269,7 +269,7 @@ def preview(
             detail=(
                 "the Snowflake driver is not installed in this build, so the query "
                 "could not be run. Install the optional extra: "
-                f"pip install -e '.[snowflake]' ({redactor.text(str(exc))})"
+                f"uv sync --extra snowflake ({redactor.text(str(exc))})"
             ),
             connection_id=connection.id, limit=limit, context=context,
             secret_ref=connection.secret_ref,

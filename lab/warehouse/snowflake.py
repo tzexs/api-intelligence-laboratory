@@ -19,7 +19,7 @@ configuration -- which is a statement about us, not about Snowflake.
 this build. Collapsing either into ``failed`` would report "your warehouse is
 unreachable" about a warehouse nobody contacted.
 
-The driver is an optional extra (``pip install -e '.[snowflake]'``). It is
+The driver is an optional extra (``uv sync --extra snowflake``). It is
 imported inside the function that connects, so every other part of Forge API --
 including the whole test suite -- runs without it.
 

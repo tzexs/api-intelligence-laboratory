@@ -127,7 +127,7 @@ class S3Storage(Storage):
         except ImportError as exc:  # pragma: no cover - depends on install
             raise RuntimeError(
                 "LAB_S3_BUCKET is set but boto3 is not installed: "
-                "pip install -e '.[s3]'"
+                "uv sync --extra s3"
             ) from exc
         self._bucket = bucket
         self._prefix = prefix.strip("/")

@@ -1069,7 +1069,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         if not accounts.available(workbench.root):
             raise HTTPException(
                 400,
-                "signing up needs the database extra: pip install -e '.[db]', then "
+                "signing up needs the database extra: uv sync, then "
                 "restart. Accounts live in the database.",
             )
         try:
@@ -1360,7 +1360,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise HTTPException(
                 400,
                 "accepting an invitation needs the database extra: "
-                "pip install -e '.[db]', then restart.",
+                "uv sync, then restart.",
             )
         try:
             account = invitations.accept(

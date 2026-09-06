@@ -271,7 +271,7 @@ def test_a_missing_driver_is_unsupported_not_failed():
         connect=connect)
 
     assert result.status == UNSUPPORTED and result.reached is False
-    assert ".[snowflake]" in result.detail
+    assert "uv sync --extra snowflake" in result.detail
 
 
 @pytest.mark.parametrize(("conn", "secret", "expected"), [

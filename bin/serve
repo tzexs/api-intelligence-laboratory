@@ -12,6 +12,9 @@
 #   bin/serve --port 8766      anything else on the line goes to `bench serve`
 #   bin/serve --fresh-db       move workbench.db aside first; accounts in it are lost
 #
+# Optional drivers (Snowflake, PostgreSQL, Redis, S3) are extras: install one
+# with `uv sync --extra <name>` and this script keeps it across starts.
+#
 # Docker is not involved. The workbench runs on a SQLite file beside the
 # workspace, an in-memory cache and local files; compose.yaml is a fixture for
 # the integration tests, not a dependency of running. See README.md.
@@ -40,8 +43,31 @@ command -v uv >/dev/null 2>&1 \
   || fail "uv is not installed. See https://docs.astral.sh/uv/ and run this again."
 
 # 2. The environment the lock file describes. Silent when nothing changed.
-uv sync --quiet
-say environment "synced from uv.lock"
+#    --inexact, so an optional driver you installed with `uv sync --extra X`
+#    survives: a bare `uv sync` makes the environment match the lock exactly
+#    and uninstalls the extra, and the first sign of that is a dataset preview
+#    saying "unsupported" a day later.
+uv sync --quiet --inexact
+say environment "synced from uv.lock (extras you added are kept)"
+
+# 2b. The optional drivers, by name. A missing one surfaces later as a refusal
+#     inside the interface; it is easier to read here.
+drivers="$(uv run --quiet python - <<'PY' || echo "unknown | unknown"
+import importlib.util as u
+
+def present(module):
+    try:
+        return u.find_spec(module) is not None
+    except ModuleNotFoundError:  # a dotted name whose parent package is absent
+        return False
+
+extras = {"snowflake": "snowflake.connector", "postgres": "psycopg", "redis": "redis", "s3": "boto3"}
+have = [name for name, module in extras.items() if present(module)]
+missing = [name for name in extras if name not in have]
+print(", ".join(have) or "none", "|", ", ".join(missing) or "none")
+PY
+)"
+say drivers "installed: ${drivers%% | *}; missing: ${drivers##* | }  (uv sync --extra <name>)"
 
 # 3. .env.local: sign-in providers, SMTP, a database URL. All of it optional.
 if [ -f .env.local ]; then
