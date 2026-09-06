@@ -1287,3 +1287,35 @@ table.rows th { padding: 0 10px 7px; }
   .grid > label { padding-top: var(--s3); }
   .inventory { gap: var(--s4); }
 }
+
+/* ── the new-connection steps ─────────────────────────────────
+ * Direction, then system, then details. Cards rather than a dropdown for the
+ * two choices that shape everything after them; the system card carries the
+ * brand mark and says when its driver is missing rather than hiding it. */
+.wizard-steps { display: flex; gap: 18px; list-style: none; padding: 0; margin: 0 0 18px;
+  font-size: 12px; color: var(--fg-faint); }
+.wizard-steps li.on { color: var(--fg); font-weight: 600; }
+.wizard-steps li.done { color: var(--fg-dim); }
+.choice-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px; margin: 8px 0 18px; }
+.choice-grid.two { grid-template-columns: repeat(2, minmax(220px, 1fr)); max-width: 640px; }
+.choice-card { text-align: left; background: var(--bg-raised); border: 1px solid var(--line);
+  border-radius: 10px; padding: 16px; color: var(--fg); cursor: pointer; display: flex;
+  flex-direction: column; gap: 8px; align-items: flex-start; font: inherit;
+  transition: border-color .12s ease, background .12s ease; }
+.choice-card:hover { border-color: var(--accent-line); background: var(--bg-hover); }
+.choice-card.on { border-color: var(--fg-dim); background: var(--bg-sel); }
+.choice-title { font-size: 14px; font-weight: 600; }
+.choice-text { font-size: 12px; color: var(--fg-faint); line-height: 1.45; }
+.system-logo { display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.system-logo svg { display: block; }
+.system-logo.fallback { border-radius: 6px; background: var(--bg-sel); color: var(--fg-dim);
+  font-weight: 700; font-size: 13px; }
+.chosen-system { display: flex; align-items: center; gap: 10px; padding-top: 2px; }
+.chosen-system .name { font-weight: 600; }
+.linkish { background: none; border: 0; color: var(--fg-dim); cursor: pointer;
+  text-decoration: underline; text-underline-offset: 2px; font: inherit; font-size: 12px; padding: 0; }
+.linkish:hover { color: var(--fg); }
+@media (max-width: 720px) {
+  .choice-grid, .choice-grid.two { grid-template-columns: 1fr; }
+}

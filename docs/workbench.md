@@ -427,6 +427,13 @@ The form asks for each system's own keys; the secret (a password, a token, a
 service-account key) is never configuration and is reached through
 `secret_ref`.
 
+**New connection walks three steps.** Direction first — a source that datasets
+read from, or a destination that ingestion plans write to — then the system,
+each with its mark and a note when its driver is not installed, then the
+details: name, description, the system's own keys, the authentication method and
+what it needs, and the reference to the secret. Editing an existing connection
+opens the details directly; `change` beside the system goes back a step.
+
 There are two places to reach them, and the difference matters:
 
 | | |
