@@ -160,10 +160,15 @@ a CLI: fill parameters, preview, execute, read the response, run an experiment,
 compare against the last run.
 
 ```bash
-uv run bench serve
+bin/serve
 ```
 
-Then <http://127.0.0.1:8765>. Guide: [docs/workbench.md](docs/workbench.md).
+Then <http://127.0.0.1:8765>. The script installs what `uv.lock` says, loads
+`.env.local` if there is one, says who holds the port if somebody does, and
+starts the workbench; `uv run bench serve` is the same thing without the first
+three. `bin/serve --fresh-db` moves a `workbench.db` aside first, for the day
+the workbench refuses one from before the migrations. Guide:
+[docs/workbench.md](docs/workbench.md).
 
 It is a *consumer* of `lab/bench` — there is no HTTP client in `lab/workbench`,
 so every request it sends is planned, budgeted, allowlisted, rate-limited,

@@ -4,20 +4,20 @@
     {
       "name": "workbench",
       "autoPort": false,
-      "runtimeExecutable": "bash",
+      "runtimeExecutable": "bin/serve",
       "runtimeArgs": [
-        "-c",
-        "set -a; [ -f .env.local ] && . ./.env.local; set +a; exec .venv/bin/bench serve --port 8765"
+        "--port",
+        "8765"
       ],
       "port": 8765
     },
     {
       "name": "workbench-second-process",
       "autoPort": false,
-      "runtimeExecutable": "bash",
+      "runtimeExecutable": "bin/serve",
       "runtimeArgs": [
-        "-c",
-        "set -a; [ -f .env.local ] && . ./.env.local; set +a; exec .venv/bin/bench serve --port 8766"
+        "--port",
+        "8766"
       ],
       "port": 8766
     }
