@@ -23,6 +23,11 @@ const S = {
   // `required` is false and `is_admin` is true: one local operator on their own
   // machine, which is what this instrument was before accounts existed.
   me: { required: false, user: null, is_admin: true },
+  // The systems this build can reach, as the server describes them: which keys,
+  // what the secret is, whether the driver is installed. Filled from whichever
+  // connections or destinations payload arrives first; every form reads it
+  // rather than knowing a system by name.
+  warehouses: [],
   // Which library is on screen: mine, the Store, or the review queue.
   libraryTab: 'mine',
   library: null,
@@ -2740,6 +2745,7 @@ async function _retiredWorkspaceDestinations() {
   leaveForArea('workspace-destinations', '#/destinations');
 
   const data = await api('/api/destinations');
+  rememberWarehouses(data);
 
   const ws = $('#workspace');
   ws.hidden = false;
@@ -2789,7 +2795,7 @@ async function _retiredWorkspaceDestinations() {
                 (d.auth && d.auth.detail) || 'no credential named')),
           el('td', { class: 'w-menu' }, rowMenu([
             { label: 'Edit', onclick: () => showDestinationForm(d) },
-            d.type === 'snowflake'
+            isWarehouse(d.type)
               ? {
                 label: 'Test connection',
                 note: d.ready_to_test ? null : 'not configured',
@@ -3316,7 +3322,7 @@ function showProjectOverview() {
             : el('span', { class: 'unknown-val' },
               (d.auth && d.auth.detail) || 'no credential named')),
         el('td', {},
-          d.state !== 'missing' && d.type === 'snowflake'
+          d.state !== 'missing' && isWarehouse(d.type)
             ? el('button', {
               class: 'btn ghost',
               onclick: () => testDestination(d),
@@ -3720,17 +3726,6 @@ async function showProfileForm(existing = null) {
  * could occupy, and the password is reached through the selected profile.
  * ------------------------------------------------------------------------- */
 
-const SNOWFLAKE_FIELDS = ['account', 'user', 'warehouse', 'database', 'schema', 'role'];
-
-const SNOWFLAKE_HELP = {
-  account: 'Account identifier, e.g. ab12345.eu-west-1. Not a URL.',
-  user: 'The Snowflake login name. Its password comes from the profile below.',
-  warehouse: 'Optional. Not needed to test the connection.',
-  database: 'Optional.',
-  schema: 'Optional.',
-  role: 'Optional.',
-};
-
 /** Return to wherever the form was opened from. */
 function leaveDestinationForm() {
   if (S.projectId) showProjectOverview(); else showWorkspaceDestinations();
@@ -3740,22 +3735,17 @@ async function showDestinationForm(existing = null) {
   $('#welcome').hidden = true;
   const ws = $('#workspace');
   ws.hidden = false;
-  // Read from the workspace rather than the open project's payload: this form
-  // is reachable with no project at all, and /api/profiles is the one source
-  // either way.
-  S.destDraft = existing
-    ? {
-      name: existing.name || '', type: existing.type || 'snowflake',
-      secret_ref: existing.secret_ref || '',
-      ...Object.fromEntries(SNOWFLAKE_FIELDS.map((f) => [f, (existing.config || {})[f] || ''])),
-    }
-    : {
-      name: '', type: 'snowflake', secret_ref: '',
-      ...Object.fromEntries(SNOWFLAKE_FIELDS.map((f) => [f, ''])),
-    };
+  await ensureWarehouses();
+  S.destDraft = {
+    name: (existing && existing.name) || '',
+    type: (existing && existing.type) || (S.warehouses[0] || {}).type || 'snowflake',
+    secret_ref: (existing && existing.secret_ref) || '',
+    config: { ...((existing && existing.config) || {}) },
+  };
 
   const render = () => {
     const d = S.destDraft;
+    const spec = warehouseSpec(d.type);
 
     const grid = el('div', { class: 'grid' },
       el('label', { for: 'df-name' }, 'Name'),
@@ -3767,41 +3757,31 @@ async function showDestinationForm(existing = null) {
         el('div', { class: 'field-note' },
           'Yours to recognise. A filesystem-safe id is derived from it.')),
       el('label', {}, 'Type'),
-      el('div', {},
-        el('select', {
-          id: 'df-type', onchange: (e) => { d.type = e.target.value; render(); },
-        }, ['snowflake'].map((t) => el('option', {
-          value: t, selected: t === d.type ? '' : null,
-        }, t))),
-        el('div', { class: 'field-note' },
-          'Snowflake is the first warehouse this build can contact. Other '
-          + 'destinations are added when an integration needs one.')),
+      warehouseSelect('df-type', d.type, (v) => { d.type = v; render(); }),
     );
 
-    if (d.type === 'snowflake') {
-      for (const f of SNOWFLAKE_FIELDS) {
-        grid.append(el('label', { for: `df-${f}` }, f));
-        grid.append(el('div', {},
-          el('input', {
-            type: 'text', id: `df-${f}`, value: d[f] || '',
-            oninput: (e) => { d[f] = e.target.value; },
-          }),
-          el('div', { class: 'field-note' }, SNOWFLAKE_HELP[f])));
+    if (spec) {
+      for (const f of spec.required) {
+        grid.append(...configField(spec, f, d.config, { id: `df-${f}`, required: true }));
+      }
+      for (const f of spec.optional) {
+        grid.append(...configField(spec, f, d.config, { id: `df-${f}` }));
       }
     }
 
-    grid.append(el('label', { for: 'df-secret' }, 'Password reference'));
+    grid.append(el('label', { for: 'df-secret' },
+      `${spec ? spec.secret_kind : 'Secret'} reference`));
     grid.append(el('div', {},
       el('input', {
         type: 'text', id: 'df-secret', value: d.secret_ref || '',
-        placeholder: 'env:SNOWFLAKE_PASSWORD',
+        placeholder: spec ? spec.secret_placeholder : 'env:NAME',
         oninput: (e) => { d.secret_ref = e.target.value; },
       }),
       el('div', { class: 'field-note' },
-        'Where the password lives — not the password. Same field a source '
-        + 'connection has, because a destination *is* a connection: one entity, '
-        + 'two directions. `env:NAME` reads it from the environment the server '
-        + 'was started with.')));
+        (spec ? `${spec.secret_help} ` : '')
+        + 'Where it lives — not the value. Same field a source connection has, '
+        + 'because a destination *is* a connection: one entity, two directions. '
+        + '`env:NAME` reads it from the environment the server was started with.')));
 
     ws.replaceChildren(el('div', { class: 'workspace' },
       el('div', { class: 'ws-head' },
@@ -3810,13 +3790,14 @@ async function showDestinationForm(existing = null) {
         el('div', { class: 'ws-sub' },
           S.project ? S.project.name : 'workspace level')),
       el('p', { class: 'muted' },
-        'Connection metadata here, credentials behind a profile reference. '
+        'Connection metadata here, the credential behind a reference. '
         + 'Creating a destination contacts nothing — use Test Connection when you '
         + 'want to find out whether it answers.',
         S.projectId
           ? ' A new destination is added to this project as well as the workspace.'
           : ' Created at the workspace level; open a project to use it there.'),
       grid,
+      spec && spec.notes ? el('p', { class: 'field-note' }, spec.notes) : null,
       learnPanel(['destination', 'credentials'],
         { title: 'What a destination holds, and what it does not' }),
       el('div', { class: 'actions' },
@@ -3827,7 +3808,7 @@ async function showDestinationForm(existing = null) {
         // also what somebody means when they press it. The lifecycle stays
         // create -> configure -> test -> ready; this just puts the third step
         // where you are when you finish the second.
-        d.type === 'snowflake'
+        spec
           ? el('button', {
             class: 'btn',
             onclick: () => saveDestination(existing, { thenTest: true }),
@@ -3842,10 +3823,7 @@ async function showDestinationForm(existing = null) {
 
 async function saveDestination(existing, { thenTest = false } = {}) {
   const d = S.destDraft;
-  const config = {};
-  if (d.type === 'snowflake') {
-    for (const f of SNOWFLAKE_FIELDS) if ((d[f] || '').trim()) config[f] = d[f].trim();
-  }
+  const config = configFromDraft(warehouseSpec(d.type), d.config);
   const body = {
     name: d.name, type: d.type, config,
     secret_ref: (d.secret_ref || '').trim() || null,
@@ -3961,18 +3939,76 @@ async function testDestinationInto(selector, d) {
  * takes a body rather than an id. Nothing is written to get an answer.
  * ------------------------------------------------------------------------- */
 
-const CONNECTION_FIELDS = ['account', 'user', 'warehouse', 'database', 'schema', 'role'];
+function rememberWarehouses(data) {
+  if (data && Array.isArray(data.warehouses) && data.warehouses.length) {
+    S.warehouses = data.warehouses;
+  }
+}
 
-const CONNECTION_HELP = {
-  account: 'Account identifier, e.g. ab12345.eu-west-1. Not a URL.',
-  user: 'The Snowflake login name. Its password comes from the profile below.',
-  warehouse: 'The compute a query runs on. Not needed to test the connection, '
-    + 'but a dataset cannot preview without one.',
-  database: 'Optional. The default database for the session.',
-  schema: 'Optional. The default schema for the session.',
-  role: 'Optional. Grant it SELECT only if you want read-only enforced by '
-    + 'Snowflake rather than by us.',
-};
+/** The catalog, fetched if no list has loaded it yet: a form can be the first
+ *  screen somebody opens. */
+async function ensureWarehouses() {
+  if (!S.warehouses.length) rememberWarehouses(await api('/api/connections'));
+  return S.warehouses;
+}
+
+function warehouseSpec(type) {
+  return S.warehouses.find((w) => w.type === type) || null;
+}
+
+function warehouseLabel(type) {
+  const spec = warehouseSpec(type);
+  return spec ? spec.label : type;
+}
+
+function isWarehouse(type) {
+  return warehouseSpec(type) !== null;
+}
+
+/** The type control every connection form shares, and the note under it. A
+ *  system whose driver is missing is still offered -- describing a connection
+ *  contacts nothing -- and says so, here and again when it is tested. */
+function warehouseSelect(id, current, onchange) {
+  const spec = warehouseSpec(current);
+  return el('div', {},
+    el('select', { id, onchange: (e) => onchange(e.target.value) },
+      ...S.warehouses.map((w) => el('option', {
+        value: w.type, selected: w.type === current ? '' : null,
+      }, w.installed ? w.label : `${w.label} — driver not installed`))),
+    el('div', { class: 'field-note' },
+      spec && !spec.installed
+        ? `The ${spec.label} driver is not installed in this build: `
+          + `uv sync --extra ${spec.extra}. Creating the connection works; testing `
+          + 'it will report unsupported until then.'
+        : 'The systems this build can reach. A type is added when an integration '
+          + 'needs it, so this list is an honest answer to what is supported.'));
+}
+
+/** One configuration field, from the spec: label, placeholder and help text. */
+function configField(spec, key, draftConfig, { id, gates = null, required = false } = {}) {
+  return [
+    el('label', { for: id }, required ? key : `${key} (optional)`),
+    el('div', {},
+      el('input', {
+        type: 'text', id, value: draftConfig[key] || '',
+        placeholder: (spec.placeholders || {})[key] || '',
+        oninput: (e) => { draftConfig[key] = e.target.value; if (gates) gates(); },
+      }),
+      el('div', { class: 'field-note' }, (spec.help || {})[key] || '')),
+  ];
+}
+
+/** The draft's configuration as the API takes it: the spec's keys, trimmed,
+ *  empties dropped. One place, so the test and the save cannot disagree. */
+function configFromDraft(spec, draftConfig) {
+  const config = {};
+  if (!spec) return config;
+  for (const key of [...spec.required, ...spec.optional]) {
+    const value = (draftConfig[key] || '').trim();
+    if (value) config[key] = value;
+  }
+  return config;
+}
 
 /** Four outcomes, four tones. `blocked` and `unsupported` are statements about
  *  Forge API, not about the warehouse, and colouring them like a failure sends
@@ -4038,6 +4074,7 @@ async function showWorkspaceConnections(direction = null) {
   let data;
   try {
     data = await api('/api/connections');
+    rememberWarehouses(data);
   } catch (e) {
     if (e.unauthorized) return;
     ws.replaceChildren(el('div', { class: 'workspace' },
@@ -4116,8 +4153,8 @@ async function showWorkspaceConnections(direction = null) {
             : 'No connections yet.'),
         el('p', {}, data.connections.length
           ? 'Clear the search or switch to All.'
-          : 'A connection is how Forge API reaches Snowflake — an account, a '
-            + 'user, and a reference to where the password lives. Creating one '
+          : 'A connection is how Forge API reaches a warehouse — where it is, who '
+            + 'connects, and a reference to where the secret lives. Creating one '
             + 'contacts nothing; testing it is a separate, explicit act.'),
         data.connections.length ? null : el('button', {
           class: 'btn primary', onclick: () => showConnectionForm(null, 'source'),
@@ -4214,9 +4251,12 @@ async function showConnection(connectionId) {
     el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Reading…')));
 
   let c;
+  let spec = null;
   let datasets = [];
   try {
     c = await api(`/api/connections/${connectionId}`);
+    await ensureWarehouses();
+    spec = warehouseSpec(c.type);
     datasets = (await api(`/api/datasets?connection_id=${connectionId}`)).datasets;
   } catch (e) {
     if (e.unauthorized) return;
@@ -4255,23 +4295,24 @@ async function showConnection(connectionId) {
 
     el('div', { id: 'connection-test' }),
 
-    // Essentials: which system, which way, who connects.
+    // Essentials: which system, which way, who connects. The keys are the
+    // spec's, in its order, so a system with a host and no account shows a host.
     el('div', { class: 'detail-grid' },
-      ...row('System', `${c.type}`),
+      ...row('System', warehouseLabel(c.type)),
       ...row('Direction', c.direction),
-      ...row('Account', optional(c.config.account)),
-      ...row('User', optional(c.config.user)),
-      ...row('Warehouse', optional(c.config.warehouse))),
+      ...(spec ? spec.required : Object.keys(c.config))
+        .flatMap((key) => row(key, optional(c.config[key])))),
 
-    el('details', { class: 'more' },
-      el('summary', {}, 'Session context'),
-      el('div', { class: 'detail-grid' },
-        ...row('Database', optional(c.config.database)),
-        ...row('Schema', optional(c.config.schema)),
-        ...row('Role', optional(c.config.role))),
-      el('p', { class: 'field-note' },
-        'Defaults for the session this connection opens. A query may name '
-        + 'anything the role can reach; these only decide what it can leave out.')),
+    spec && spec.optional.length
+      ? el('details', { class: 'more' },
+        el('summary', {}, 'Session context'),
+        el('div', { class: 'detail-grid' },
+          ...spec.optional.flatMap((key) => row(key, optional(c.config[key])))),
+        el('p', { class: 'field-note' },
+          'Defaults for the session this connection opens. A query may name '
+          + 'anything the credential can reach; these only decide what it can '
+          + 'leave out.'))
+      : null,
 
     el('details', { class: 'more' },
       el('summary', {}, 'Credential'),
@@ -4315,51 +4356,36 @@ async function showConnection(connectionId) {
  * are defaults for the session. The split is the form: everything in the second
  * group is a thing a query may name for itself, so asking for it up front makes
  * six optional questions look like six required ones. */
-const CONNECTION_ESSENTIAL = ['account', 'user', 'warehouse'];
-const CONNECTION_SESSION = ['database', 'schema', 'role'];
-
 async function showConnectionForm(existing = null, direction = 'source') {
   $('#welcome').hidden = true;
   const ws = $('#workspace');
   ws.hidden = false;
+  await ensureWarehouses();
 
   S.connDraft = {
     name: (existing && existing.name) || '',
     direction: (existing && existing.direction) || direction,
-    type: (existing && existing.type) || 'snowflake',
+    type: (existing && existing.type) || (S.warehouses[0] || {}).type || 'snowflake',
     secret_ref: (existing && existing.secret_ref) || '',
-    ...Object.fromEntries(CONNECTION_FIELDS.map((f) =>
-      [f, ((existing && existing.config) || {})[f] || ''])),
+    config: { ...((existing && existing.config) || {}) },
   };
 
   /** What is still missing, in the order somebody would fill it in.
    *
    *  Said continuously rather than on submit: a form that waits until you press
-   *  the button to tell you what it wanted has made you guess. */
+   *  the button to tell you what it wanted has made you guess. The list is the
+   *  spec's, so a system with a token and no user asks for exactly that. */
   const missing = () => {
     const d = S.connDraft;
+    const spec = warehouseSpec(d.type);
     const gaps = [];
     if (!d.name.trim()) gaps.push('a name');
-    if (!d.account.trim()) gaps.push('an account');
-    if (!d.user.trim()) gaps.push('a user');
-    if (!(d.secret_ref || '').trim()) gaps.push('a password reference');
+    for (const key of (spec ? spec.required : [])) {
+      if (!(d.config[key] || '').trim()) gaps.push(`a ${key.replace(/_/g, ' ')}`);
+    }
+    if (!(d.secret_ref || '').trim()) gaps.push(`a ${spec ? spec.secret_kind : 'secret'} reference`);
     return gaps;
   };
-
-  const field = (id, label, opts = {}) => [
-    el('label', { for: id }, label),
-    el('div', {},
-      el('input', {
-        type: 'text', id, value: S.connDraft[opts.key || id.slice(3)] || '',
-        placeholder: opts.placeholder || '',
-        oninput: (e) => {
-          S.connDraft[opts.key || id.slice(3)] = e.target.value;
-          if (opts.gates) refreshGate();
-        },
-      }),
-      opts.note ? el('div', { class: 'field-note' }, opts.note) : null),
-  ];
-
   const refreshGate = () => {
     const slot = $('#cf-gate');
     if (!slot) return;
@@ -4374,13 +4400,17 @@ async function showConnectionForm(existing = null, direction = 'source') {
 
   const render = () => {
     const d = S.connDraft;
+    const spec = warehouseSpec(d.type);
 
     const grid = el('div', { class: 'grid' },
-      ...field('cf-name', 'Name', {
-        key: 'name', placeholder: 'Analytics Warehouse', gates: true,
-        note: 'Yours to recognise. A filesystem-safe id is derived from it.',
-      }),
-
+      el('label', { for: 'cf-name' }, 'Name'),
+      el('div', {},
+        el('input', {
+          type: 'text', id: 'cf-name', value: d.name, placeholder: 'Analytics Warehouse',
+          oninput: (e) => { d.name = e.target.value; refreshGate(); },
+        }),
+        el('div', { class: 'field-note' },
+          'Yours to recognise. A filesystem-safe id is derived from it.')),
       el('label', {}, 'Direction'),
       el('div', {},
         // Two mutually exclusive options, so a segmented control rather than a
@@ -4398,36 +4428,36 @@ async function showConnectionForm(existing = null, direction = 'source') {
               + 'either way — this decides what you may do with it.'
             : 'Ingestion plans write to a destination. The same credential and '
               + 'session work either way — this decides what you may do with it.')),
-
-      ...field('cf-account', 'Account', {
-        placeholder: 'ab12345.eu-west-1', gates: true,
-        note: 'The Snowflake account identifier, not a URL.',
-      }),
-      ...field('cf-user', 'User', { gates: true,
-        note: 'The login name. Its password comes from the reference below.' }),
-      ...field('cf-warehouse', 'Warehouse', {
-        note: 'The compute a query runs on. Not needed to test the connection; '
-          + 'a dataset cannot preview without one.',
-      }),
-      ...field('cf-secret', 'Password reference', {
-        key: 'secret_ref', placeholder: 'env:SNOWFLAKE_PASSWORD', gates: true,
-        note: 'Where the password lives — not the password. `env:NAME` reads it '
-          + 'from the environment the server was started with. There is no '
-          + 'password box on this form, and that is deliberate: these files are '
-          + 'versioned, so a value here would be a secret in the repository.',
-      }),
+      el('label', {}, 'System'),
+      warehouseSelect('cf-type', d.type, (v) => { d.type = v; render(); }),
     );
 
+    if (spec) {
+      for (const key of spec.required) {
+        grid.append(...configField(spec, key, d.config,
+          { id: `cf-${key}`, gates: refreshGate, required: true }));
+      }
+    }
+    grid.append(el('label', { for: 'cf-secret' },
+      `${spec ? spec.secret_kind : 'Secret'} reference`));
+    grid.append(el('div', {},
+      el('input', {
+        type: 'text', id: 'cf-secret', value: d.secret_ref || '',
+        placeholder: spec ? spec.secret_placeholder : 'env:NAME',
+        oninput: (e) => { d.secret_ref = e.target.value; refreshGate(); },
+      }),
+      el('div', { class: 'field-note' },
+        (spec ? `${spec.secret_help} ` : '')
+        + 'Where it lives — not the value. `env:NAME` reads it from the environment '
+        + 'the server was started with. There is no secret box on this form, and '
+        + 'that is deliberate: these files are versioned, so a value here would be '
+        + 'a secret in the repository.')));
+
     const sessionGrid = el('div', { class: 'grid' });
-    for (const f of CONNECTION_SESSION) {
-      sessionGrid.append(el('label', { for: `cf-${f}` },
-        f[0].toUpperCase() + f.slice(1)));
-      sessionGrid.append(el('div', {},
-        el('input', {
-          type: 'text', id: `cf-${f}`, value: d[f] || '',
-          oninput: (e) => { d[f] = e.target.value; },
-        }),
-        el('div', { class: 'field-note' }, CONNECTION_HELP[f])));
+    if (spec) {
+      for (const key of spec.optional) {
+        sessionGrid.append(...configField(spec, key, d.config, { id: `cf-${key}` }));
+      }
     }
 
     ws.replaceChildren(el('div', { class: 'workspace' },
@@ -4436,7 +4466,6 @@ async function showConnectionForm(existing = null, direction = 'source') {
         onclick: () => (existing ? showConnection(existing.id)
           : showWorkspaceConnections(S.connFilter)),
       }, existing ? `← ${existing.name}` : '← Connections'),
-
       el('div', { class: 'page-head' },
         el('div', { class: 'page-head-text' },
           el('h1', {}, existing ? 'Edit connection' : 'New connection'),
@@ -4444,28 +4473,18 @@ async function showConnectionForm(existing = null, direction = 'source') {
             'Creating a connection contacts nothing. Testing is its own act, and '
             + 'it works before you save — so you can confirm the details are '
             + 'right while you still have them in front of you.'))),
-
-      // The type had one option. A dropdown with one answer is a question that
-      // should not have been asked; it comes back as a control when there is a
-      // second system to choose.
-      el('div', { class: 'form-fact' },
-        el('span', { class: 'detail-label' }, 'System'),
-        el('span', { class: 'detail-value' }, 'Snowflake'),
-        el('span', { class: 'field-note' },
-          'The only system this build can reach. Others are added when an '
-          + 'integration needs one.')),
-
       grid,
-
-      el('details', { class: 'more' },
-        el('summary', {}, 'Session context — database, schema, role'),
-        sessionGrid,
-        el('p', { class: 'field-note' },
-          'Defaults for the session this connection opens. A query may name '
-          + 'anything the role can reach; these only decide what it can leave out.')),
-
+      spec && spec.optional.length
+        ? el('details', { class: 'more' },
+          el('summary', {}, `Session context — ${spec.optional.join(', ')}`),
+          sessionGrid,
+          el('p', { class: 'field-note' },
+            'Defaults for the session this connection opens. A query may name '
+            + 'anything the credential can reach; these only decide what it can '
+            + 'leave out.'))
+        : null,
+      spec && spec.notes ? el('p', { class: 'field-note' }, spec.notes) : null,
       el('div', { class: 'form-gate', id: 'cf-gate' }),
-
       el('div', { class: 'actions' },
         el('button', { class: 'btn primary', onclick: () => saveConnection(existing) },
           existing ? 'Save' : 'Create connection'),
@@ -4480,7 +4499,6 @@ async function showConnectionForm(existing = null, direction = 'source') {
         }, 'Cancel')),
       el('div', { id: 'connection-form-test' }),
       el('div', { id: 'connection-error' })));
-
     refreshGate();
   };
   render();
@@ -4490,10 +4508,7 @@ async function showConnectionForm(existing = null, direction = 'source') {
  *  disagree about what is being configured. */
 function connectionBody() {
   const d = S.connDraft;
-  const config = {};
-  if (d.type === 'snowflake') {
-    for (const f of CONNECTION_FIELDS) if ((d[f] || '').trim()) config[f] = d[f].trim();
-  }
+  const config = configFromDraft(warehouseSpec(d.type), d.config);
   return { name: d.name || 'Untitled', direction: d.direction, type: d.type, config,
     secret_ref: (d.secret_ref || '').trim() || null };
 }
@@ -4775,7 +4790,7 @@ async function showDatasetForm(existing = null) {
       el('label', { for: 'ds-sql', class: 'field-label' }, 'Query'),
       el('textarea', {
         id: 'ds-sql', class: 'sql', spellcheck: 'false',
-        placeholder: 'SELECT C_CUSTKEY, C_NAME\nFROM SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.CUSTOMER',
+        placeholder: 'SELECT id, name\nFROM analytics.customers',
         oninput: (e) => { d.sql = e.target.value; },
         // Tab indents rather than leaving the field. In a box whose only job is
         // writing SQL, the browser default is the wrong one.
@@ -4793,7 +4808,7 @@ async function showDatasetForm(existing = null) {
         'One SELECT (or WITH). Several statements separated by semicolons are '
         + 'refused, because a preview that runs two statements is a preview that '
         + 'can write. That check catches mistakes — the real guarantee is the '
-        + 'Snowflake role this connection uses, so grant it SELECT only.')),
+        + 'role this connection signs in with, so grant it SELECT only.')),
     el('div', { class: 'actions' },
       el('button', {
         class: 'btn', id: 'ds-preview',
@@ -4881,7 +4896,7 @@ function previewResult(result) {
   if (result.status !== 'ok') {
     return el('div', { class: `banner ${WAREHOUSE_TONE[result.status] || 'warn'}` },
       el('b', {}, result.status === 'failed'
-        ? 'Snowflake refused the query'
+        ? 'The warehouse refused the query'
         : `Nothing ran — ${result.status}`),
       // The driver's own message, in full. It is the entire value of the
       // button: a SQL error you cannot read is a SQL error you cannot fix.

@@ -4,8 +4,9 @@
     {
       "name": "workbench",
       "autoPort": false,
-      "runtimeExecutable": "bin/serve",
+      "runtimeExecutable": "bash",
       "runtimeArgs": [
+        "bin/serve",
         "--port",
         "8765"
       ],
@@ -14,8 +15,9 @@
     {
       "name": "workbench-second-process",
       "autoPort": false,
-      "runtimeExecutable": "bin/serve",
+      "runtimeExecutable": "bash",
       "runtimeArgs": [
+        "bin/serve",
         "--port",
         "8766"
       ],

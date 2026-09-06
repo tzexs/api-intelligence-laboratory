@@ -97,9 +97,10 @@ not running teaches people to ignore it.
 
 Note the extras. A plain `uv sync` carries what the workbench needs to answer a
 request — SQLAlchemy and Alembic included, through the `app` dependency group —
-and nothing a deployment chooses: the PostgreSQL driver, Redis and S3 are extras
-with working fallbacks, so name the ones you want or `uv run --extra` them per
-command.
+and nothing a deployment chooses: the warehouse drivers, Redis and S3 are extras
+with working fallbacks, so name the ones you want (`uv sync --extra snowflake`)
+or `uv run --extra` them per command. `bin/serve` keeps what you add and says
+which are installed.
 
 The workbench keeps a database, and settles its schema at start: an empty one
 is migrated to head, a laptop file that is behind is brought forward in place,
@@ -219,6 +220,8 @@ lab/db/             The platform schema, migrations, sync and audit
 lab/access/         Accounts, sessions, invitations, permissions
 lab/platform/       Cache, object storage, run queue, worker — each one a seam
                     with a correct single-process fallback
+lab/warehouse/      The systems a connection reaches: Snowflake, PostgreSQL,
+                    Redshift, Databricks, BigQuery, Synapse — one record each
 compose.yaml        PostgreSQL, Redis and MinIO for the tests. Not a deployment
 
 corpus/<api>/       INPUTS: api.yaml, statements.yaml, content-addressed sources

@@ -271,7 +271,7 @@ def test_a_missing_driver_is_unsupported_not_failed():
         connect=connect)
 
     assert result.status == UNSUPPORTED and result.reached is False
-    assert ".[snowflake]" in result.detail
+    assert "uv sync --extra snowflake" in result.detail
 
 
 @pytest.mark.parametrize(("conn", "secret", "expected"), [
@@ -581,7 +581,10 @@ def test_no_connection_response_can_carry_a_credential(client: TestClient):
     ):
         rendered = repr(body)
         assert "SNOWFLAKE_PASSWORD" in rendered  # the reference is fine to show
-        for leaked in ("hunter2", "password\":", "'password'"):
+        # A *key* named password, in either rendering, or the value itself. The
+        # word may appear as a label -- the warehouse catalog says what kind of
+        # secret a reference points at -- and that is not a leak.
+        for leaked in ("hunter2", "password\":", "'password':"):
             assert leaked not in rendered
 
 

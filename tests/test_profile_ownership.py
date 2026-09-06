@@ -356,11 +356,12 @@ def test_an_unknown_destination_type_is_refused():
     """The closed set still refuses what this build cannot reach.
 
     ``snowflake`` was the example here until it became the first warehouse
-    Forge API can actually contact. Databricks stands in its place: the list
-    stays an honest answer to "what is supported?", and a type joins it when an
-    integration needs it rather than in advance.
+    Forge API can actually contact; then ``databricks``, until it joined too.
+    The examples move as the list grows, which is the point: it stays an honest
+    answer to "what is supported?", and a type joins it when an integration
+    needs it rather than in advance.
     """
-    for absent in ("databricks", "bigquery", "postgres", "s3"):
+    for absent in ("oracle", "teradata", "clickhouse", "s3"):
         with pytest.raises(ValueError, match="unknown connection type"):
             Connection(id="x", name="x", type=absent)
 

@@ -1,142 +1,128 @@
-"""Opening a Snowflake session, and the credential handling that must precede it.
+"""Snowflake: the first warehouse, and the one the others are shaped after.
 
-Extracted from ``lab.destinations.snowflake``, which had the only copy. It now
-serves both sides — a destination that data lands in, and a source
-:class:`~lab.connections.model.Connection` that a dataset reads from — because
-the part that has to be right is the same part in both directions:
-
-- the password is never configuration. It is resolved from a ``secret_ref``,
-  once, at the moment of connecting;
-- it is registered with a :class:`~lab.core.redaction.Redactor` **before** the
-  driver is imported, so any exception text the driver produces is scrubbed
-  before it reaches a caller, a log or an API response;
-- nothing derived from the value is returned.
-
-**Four outcomes, not two.** ``ok`` and ``failed`` are the obvious pair.
-``blocked`` means Forge API declined to try -- no reference, no secret, missing
-configuration -- which is a statement about us, not about Snowflake.
-``unsupported`` means the driver is not installed, which is a statement about
-this build. Collapsing either into ``failed`` would report "your warehouse is
-unreachable" about a warehouse nobody contacted.
-
-The driver is an optional extra (``pip install -e '.[snowflake]'``). It is
-imported inside the function that connects, so every other part of Forge API --
-including the whole test suite -- runs without it.
-
-What this module deliberately does **not** decide: which configuration keys an
-entity requires, or how a refusal should be worded. Those belong with the thing
-being connected.
+What is specific to it lives here: the session context it wants, the
+``ALTER SESSION`` a preview runs first, the type-code names its driver reports,
+and the one quirk of its SQL that shaped :class:`~lab.warehouse.base.Dialect` —
+``PARSE_JSON`` is not accepted inside ``VALUES``, so the rows travel through
+``INSERT ... SELECT ... FROM VALUES``. The credential mechanics and the four
+outcomes are :mod:`lab.warehouse.base`, shared with every other system; the
+names are re-exported here because the tests and the destination side learnt
+them from this module first.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any
 
-from lab.core.redaction import Redactor
+from lab.warehouse.base import (
+    BLOCKED,
+    FAILED,
+    OK,
+    PROBE,
+    UNSUPPORTED,
+    Credential,
+    CredentialUnavailable,
+    Dialect,
+    Warehouse,
+    credential_for,
+)
+from lab.warehouse.base import open_session as _open_session
 
-#: The statement a connection test is allowed to run. A literal, not a
-#: parameter: the test exists to prove a session can be opened, and anything
-#: else would make it a query interface nobody asked for.
-PROBE = "SELECT 1"
-
-OK = "ok"
-FAILED = "failed"
-BLOCKED = "blocked"
-UNSUPPORTED = "unsupported"
-
-#: Profile types Snowflake can present, for the destination side that still
-#: reaches its credential through an :class:`~lab.profiles.model.AuthProfile`.
-#:
-#: A connection does not consult this: it names its own ``secret_ref``, so there
-#: is no profile whose *type* could be wrong. This constant exists only until
-#: the destination side is migrated onto connections too, and goes with it.
+#: Profile types Snowflake can present, for the destination side that once
+#: reached its credential through an :class:`~lab.profiles.model.AuthProfile`.
+#: Kept until the last reader of it goes.
 USABLE_PROFILE_TYPES: frozenset[str] = frozenset({"basic"})
 
+#: A preview's row cap bounds what is *shown*; this bounds what the warehouse
+#: is asked to *do*. Thirty seconds is generous for a query somebody is
+#: iterating on and far short of a runaway.
+STATEMENT_TIMEOUT_SECONDS = 30
 
-class CredentialUnavailable(RuntimeError):
-    """No password could be presented, and nothing was sent.
+#: Every preview is identifiable in ``QUERY_HISTORY`` rather than anonymous.
+QUERY_TAG_PREFIX = "forge-api:dataset-preview"
+_TAG_SAFE = re.compile(r"[^A-Za-z0-9:_.-]+")
 
-    Carries the reason already redacted, so a caller can put it straight into a
-    ``blocked`` result without thinking about what it might contain.
-    """
-
-
-@dataclass(frozen=True)
-class Credential:
-    """A resolved password and a redactor that already knows it.
-
-    The two travel together on purpose. A password without its redactor is a
-    value somebody has to remember to scrub, and "somebody has to remember" is
-    how a credential ends up in a log.
-    """
-
-    password: str
-    redactor: Redactor
+#: The connector's own map wins when the driver is installed. This is the
+#: fallback, so column *types* are still named correctly in a build without the
+#: driver — including in the tests, which is where the mapping is actually
+#: exercised. Ordering mirrors ``snowflake.connector.constants``.
+FIELD_TYPE_NAMES: tuple[str, ...] = (
+    "FIXED", "REAL", "TEXT", "DATE", "TIMESTAMP", "VARIANT", "TIMESTAMP_LTZ",
+    "TIMESTAMP_TZ", "TIMESTAMP_NTZ", "OBJECT", "ARRAY", "BINARY", "TIME",
+    "BOOLEAN", "GEOGRAPHY", "GEOMETRY", "VECTOR", "MAP", "FILE",
+    "INTERVAL_YEAR_MONTH", "INTERVAL_DAY_TIME",
+)
 
 
-def credential_for(
-    secret_ref: str | None,
-    *,
-    resolve_secret: Callable[[str], str | None] | None = None,
-) -> Credential:
-    """Resolve ``secret_ref``, and arm a redactor with what comes back.
+def session_setup_sql(tag: str) -> str:
+    """The one statement run before the person's query: a timeout and a tag."""
+    safe = _TAG_SAFE.sub("-", f"{QUERY_TAG_PREFIX}:{tag or 'draft'}")
+    return (
+        f"ALTER SESSION SET "
+        f"STATEMENT_TIMEOUT_IN_SECONDS = {STATEMENT_TIMEOUT_SECONDS}, "
+        f"QUERY_TAG = '{safe}'"
+    )
 
-    Takes the reference itself rather than something that holds one. It used to
-    take an :class:`~lab.profiles.model.AuthProfile`, which meant a warehouse
-    had to borrow an entity built to describe *API* authentication — header
-    names, query parameters, OAuth grants — in order to name one string. The
-    connection carries its own reference now, and this function only has to
-    know how to resolve one.
 
-    Only the steps that are identical everywhere live here: no reference, a
-    reference that will not resolve, and a reference that resolves to nothing.
-    Whether the entity is configured enough to attempt anything is the caller's
-    decision — those refusals need to name the thing being connected, and this
-    module does not know what that is.
+def type_name(code: Any) -> str:
+    """The driver's type map when it is installed, ours when it is not."""
+    try:  # pragma: no cover - depends on the optional extra
+        from snowflake.connector.constants import FIELD_ID_TO_NAME  # noqa: PLC0415
 
-    :raises CredentialUnavailable: with a detail already safe to display.
-    """
-    if not secret_ref:
-        raise CredentialUnavailable(
-            "no credential reference is set on this connection, so there is no "
-            "password to present. This is a configuration gap, not a failure to "
-            "connect"
-        )
-
-    resolver = resolve_secret
-    if resolver is None:  # pragma: no cover - exercised via injection in tests
-        from lab.runtime.secrets import default_resolver  # noqa: PLC0415
-
-        resolver = default_resolver().resolve
-
-    # A fresh redactor per call. It is armed below with this password and
-    # nothing else, so it cannot outlive the value it exists to hide.
-    redactor = Redactor()
+        names: Any = FIELD_ID_TO_NAME
+    except Exception:
+        names = dict(enumerate(FIELD_TYPE_NAMES))
     try:
-        password = resolver(secret_ref)
-    except Exception as exc:
-        raise CredentialUnavailable(
-            f"the credential behind {secret_ref!r} could not be resolved: "
-            f"{redactor.text(f'{type(exc).__name__}: {exc}')}. Nothing was sent"
-        ) from exc
-
-    if not password:
-        raise CredentialUnavailable(
-            f"no value is available at {secret_ref!r}. Nothing was sent"
-        )
-
-    # Registered before the driver exists, so a driver exception that quotes the
-    # password cannot carry it out of the calling function.
-    redactor.register(password)
-    return Credential(password=password, redactor=redactor)
+        return str(names[code])
+    except (KeyError, TypeError, IndexError):
+        return str(code)
 
 
-def _default_connect(**parameters: Any) -> Any:  # pragma: no cover - needs the driver
+def _connect(config: dict[str, Any], secret: str) -> Any:  # pragma: no cover - needs the driver
     import snowflake.connector  # noqa: PLC0415  (optional extra, imported on use)
 
-    return snowflake.connector.connect(**parameters)
+    return snowflake.connector.connect(**config, password=secret)
+
+
+WAREHOUSE = Warehouse(
+    id="snowflake",
+    label="Snowflake",
+    extra="snowflake",
+    driver="snowflake.connector",
+    required=("account", "user"),
+    optional=("warehouse", "database", "schema", "role"),
+    query_required=("warehouse",),
+    help={
+        "account": "Account identifier, e.g. ab12345.eu-west-1. Not a URL.",
+        "user": "The Snowflake login name. Its password comes from the reference below.",
+        "warehouse": "The compute a query runs on. Not needed to test the connection; "
+                     "a dataset cannot preview without one.",
+        "database": "Optional. The default database for the session.",
+        "schema": "Optional. The default schema for the session.",
+        "role": "Optional. Grant it SELECT only if you want read-only enforced by "
+                "Snowflake rather than by us.",
+    },
+    placeholders={"account": "ab12345.eu-west-1"},
+    secret_kind="password",
+    secret_placeholder="env:SNOWFLAKE_PASSWORD",
+    secret_help="The password of the user above.",
+    secret_parameter="password",
+    connect=_connect,
+    dialect=Dialect(
+        record_type="VARIANT",
+        string_type="STRING",
+        timestamp_type="TIMESTAMP_NTZ",
+        placeholder="%s",
+        json_expression="PARSE_JSON({p})",
+        select_from_values=True,
+    ),
+    session_setup_sql=session_setup_sql,
+    type_name=type_name,
+    notes="Records land in a VARIANT column. Setting up the user, the role and the "
+          "warehouse is docs/snowflake-destination-setup.md.",
+)
 
 
 def open_session(
@@ -145,13 +131,25 @@ def open_session(
     *,
     connect: Callable[..., Any] | None = None,
 ) -> Any:
-    """Open a Snowflake session from ``config`` plus the resolved password.
+    """The old signature, for the callers that learnt it here."""
+    return _open_session(WAREHOUSE, config, credential, connect=connect)
 
-    ``connect`` is injectable so every decision tree above this can be tested
-    without a warehouse or a driver. An ``ImportError`` is allowed to propagate
-    unchanged: it means the driver is absent, which is ``unsupported`` rather
-    than ``failed``, and only the caller knows how to say that about the entity
-    it is connecting.
-    """
-    opener = connect or _default_connect
-    return opener(**{**config, "password": credential.password})
+
+__all__ = [
+    "BLOCKED",
+    "FAILED",
+    "FIELD_TYPE_NAMES",
+    "OK",
+    "PROBE",
+    "QUERY_TAG_PREFIX",
+    "STATEMENT_TIMEOUT_SECONDS",
+    "UNSUPPORTED",
+    "USABLE_PROFILE_TYPES",
+    "WAREHOUSE",
+    "Credential",
+    "CredentialUnavailable",
+    "credential_for",
+    "open_session",
+    "session_setup_sql",
+    "type_name",
+]

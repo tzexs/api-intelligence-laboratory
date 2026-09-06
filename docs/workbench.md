@@ -420,11 +420,12 @@ credential a request presents is chosen per saved request.
 
 **Destination Connections** are defined once for the whole workspace and
 referenced from a project, for the reason profiles are: two projects pointing at
-one warehouse must not be able to hold two versions of it. Snowflake is the first
-type this build can contact. Its configuration is `account`, `user`, and
-optionally `warehouse`, `database`, `schema` and `role` — connection metadata
-only. The password is never configuration: it is reached through a
-destination-side authentication profile's `secret_ref`.
+one warehouse must not be able to hold two versions of it. Six systems can be
+reached — Snowflake, PostgreSQL, Amazon Redshift, Databricks, Google BigQuery
+and Azure Synapse — and [warehouses.md](warehouses.md) says what each needs.
+The form asks for each system's own keys; the secret (a password, a token, a
+service-account key) is never configuration and is reached through
+`secret_ref`.
 
 There are two places to reach them, and the difference matters:
 
@@ -445,7 +446,8 @@ side rather than accepted. Profiles written before this field existed load as
 Setting Snowflake up — the user, the role, the warehouse, and who grants what —
 is in [snowflake-destination-setup.md](snowflake-destination-setup.md). It also
 covers the group-access question: privileges attach to roles, so adding a person
-is one `GRANT ROLE` and never an object-level grant.
+is one `GRANT ROLE` and never an object-level grant. The other five systems are
+in [warehouses.md](warehouses.md).
 
 **Test Connection is explicit.** Nothing contacts a destination because one was
 created or edited. The test opens a session, runs `SELECT 1`, closes it, and
@@ -453,17 +455,18 @@ reports one of four outcomes:
 
 | | |
 |---|---|
-| `ok` | Snowflake answered the probe |
+| `ok` | the warehouse answered the probe |
 | `failed` | it was contacted and refused, or the probe failed |
 | `blocked` | we declined to try: no profile, no credential, missing config |
 | `unsupported` | the driver is not installed in this build |
 
 `blocked` and `unsupported` are statements about *us*, not about the warehouse.
 Collapsing either into `failed` would report "your warehouse is unreachable"
-about a warehouse nobody contacted. The driver is an optional extra:
+about a warehouse nobody contacted. Every driver is an optional extra, named
+after the system, and `bin/serve` prints which are installed:
 
 ```bash
-uv pip install 'snowflake-connector-python>=3.12'
+uv sync --extra snowflake
 ```
 
 **Ingestion plans** hold two references and one decision. The record path is

@@ -55,7 +55,7 @@ def alembic_config(url: str | None = None) -> Any:
         from alembic.config import Config  # noqa: PLC0415
     except ImportError as exc:  # pragma: no cover - depends on install
         raise DatabaseUnavailable(
-            "the database extra is not installed: pip install -e '.[db]'"
+            "SQLAlchemy is not installed: run `uv sync` (the app group carries it)"
         ) from exc
     config = Config()
     config.set_main_option("script_location", str(MIGRATIONS))

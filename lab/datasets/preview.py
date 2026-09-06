@@ -2,7 +2,12 @@
 
 The step between writing a query and trusting it. Open a session, run the
 person's SQL **unmodified**, read at most 101 rows, close, and report the
-columns with the types Snowflake declared for them.
+columns with the types the warehouse declared for them.
+
+Written against Snowflake first, and every system goes down the same path: the
+connection's :class:`~lab.warehouse.base.Warehouse` supplies what a session
+should run before the query and how its driver names a column's type, and
+nothing here knows a system by name.
 
 **Why the SQL is not rewritten.** The obvious way to cap a preview is to wrap
 it: ``SELECT * FROM (<sql>) LIMIT 101``. Two things are wrong with that, and
@@ -37,15 +42,15 @@ own message, redacted, because that message is the entire value of the button.
 from __future__ import annotations
 
 import contextlib
-import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any
 
-from lab.connections.model import SNOWFLAKE, Connection
-from lab.warehouse.snowflake import (
+from lab.connections.model import Connection
+from lab.warehouse import snowflake as _snowflake
+from lab.warehouse.base import (
     BLOCKED,
     FAILED,
     OK,
@@ -61,31 +66,12 @@ PREVIEW_LIMIT = 100
 #: Rows read. One more than shown, so truncation is a fact rather than a guess.
 FETCH = PREVIEW_LIMIT + 1
 
-#: How long a preview may run before Snowflake cancels it. A documented session
-#: parameter, and the thing that actually bounds the cost of a careless query —
-#: since the row cap deliberately does not bound server-side work.
-STATEMENT_TIMEOUT_SECONDS = 30
-
-#: Stamped on every preview so an administrator reading QUERY_HISTORY can see
-#: what Forge API ran and attribute the cost. Without it, previews are
-#: anonymous traffic on somebody's warehouse.
-QUERY_TAG_PREFIX = "forge-api:dataset-preview"
-
-#: Query tags are interpolated into an ALTER SESSION statement, so the value is
-#: restricted to a shape that cannot close the quote. Ids are slugs already;
-#: this is the guard that keeps that true rather than assumed.
-_TAG_SAFE = re.compile(r"[^A-Za-z0-9:_.-]+")
-
-#: The connector's own map wins when the driver is installed. This is the
-#: fallback, and it exists so that column *types* are still named correctly in a
-#: build without the driver — including in the tests, which is where the mapping
-#: is actually exercised. Ordering mirrors ``snowflake.connector.constants``.
-FIELD_TYPE_NAMES: tuple[str, ...] = (
-    "FIXED", "REAL", "TEXT", "DATE", "TIMESTAMP", "VARIANT", "TIMESTAMP_LTZ",
-    "TIMESTAMP_TZ", "TIMESTAMP_NTZ", "OBJECT", "ARRAY", "BINARY", "TIME",
-    "BOOLEAN", "GEOGRAPHY", "GEOMETRY", "VECTOR", "MAP", "FILE",
-    "INTERVAL_YEAR_MONTH", "INTERVAL_DAY_TIME",
-)
+#: Snowflake's session parameters, by the names this module gave them first.
+#: They live with the warehouse now; every other system has its own or none.
+STATEMENT_TIMEOUT_SECONDS = _snowflake.STATEMENT_TIMEOUT_SECONDS
+QUERY_TAG_PREFIX = _snowflake.QUERY_TAG_PREFIX
+FIELD_TYPE_NAMES = _snowflake.FIELD_TYPE_NAMES
+session_setup_sql = _snowflake.session_setup_sql
 
 
 @dataclass(frozen=True)
@@ -138,33 +124,13 @@ def _blocked(connection: Connection, detail: str) -> PreviewResult:
     )
 
 
-def _type_names() -> Any:
-    """The driver's type map when it is installed, ours when it is not."""
-    try:  # pragma: no cover - depends on the optional extra
-        from snowflake.connector.constants import FIELD_ID_TO_NAME  # noqa: PLC0415
+def describe(
+    cursor: Any, type_name: Callable[[Any], str] = _snowflake.type_name
+) -> tuple[dict[str, Any], ...]:
+    """Column names and the types the warehouse declared, from ``cursor.description``.
 
-        return FIELD_ID_TO_NAME
-    except Exception:
-        return {index: name for index, name in enumerate(FIELD_TYPE_NAMES)}
-
-
-def session_setup_sql(tag: str) -> str:
-    """The one statement run before the person's query.
-
-    A statement timeout, because the row cap deliberately does not bound
-    server-side work, and a query tag, because a preview should be identifiable
-    in ``QUERY_HISTORY`` rather than anonymous.
-    """
-    safe = _TAG_SAFE.sub("-", f"{QUERY_TAG_PREFIX}:{tag or 'draft'}")
-    return (
-        f"ALTER SESSION SET "
-        f"STATEMENT_TIMEOUT_IN_SECONDS = {STATEMENT_TIMEOUT_SECONDS}, "
-        f"QUERY_TAG = '{safe}'"
-    )
-
-
-def describe(cursor: Any) -> tuple[dict[str, Any], ...]:
-    """Column names and the types Snowflake declared, from ``cursor.description``.
+    ``type_name`` is the warehouse's map from its driver's type codes to names;
+    Snowflake's is the default because this function was written against it.
 
     Not inferred from the values. A column of nulls has a type, and a column of
     integers that happens to hold only small ones is not therefore small — the
@@ -175,7 +141,6 @@ def describe(cursor: Any) -> tuple[dict[str, Any], ...]:
     both ``NUMBER(38,0)`` and ``NUMBER(12,2)`` as ``FIXED``, and the difference
     between an identifier and a currency amount is entirely in the scale.
     """
-    names = _type_names()
     described = getattr(cursor, "description", None) or ()
     columns: list[dict[str, Any]] = []
     for meta in described:
@@ -188,7 +153,7 @@ def describe(cursor: Any) -> tuple[dict[str, Any], ...]:
             name, type_code = meta[0], meta[1]
         columns.append({
             "name": name,
-            "type": names[type_code] if type_code is not None else "unknown",
+            "type": type_name(type_code) if type_code is not None else "unknown",
             "precision": getattr(meta, "precision", None),
             "scale": getattr(meta, "scale", None),
             "nullable": getattr(meta, "is_nullable", None),
@@ -232,11 +197,12 @@ def preview(
     """Run ``sql`` on ``connection`` and return at most ``limit`` rows."""
     fetch = max(int(limit), 1) + 1
 
-    if connection.type != SNOWFLAKE:
+    spec = connection.warehouse
+    if spec is None:
         return _blocked(
             connection,
-            f"{connection.id!r} is a {connection.type!r} connection; "
-            f"previewing is implemented for {SNOWFLAKE!r} only",
+            f"{connection.id!r} is a {connection.type!r} connection; only a "
+            f"warehouse connection can run a query",
         )
 
     if missing := connection.missing_for_query:
@@ -262,15 +228,11 @@ def preview(
         )
 
     try:
-        session = open_session(connection.config, credential, connect=connect)
+        session = open_session(spec, connection.config, credential, connect=connect)
     except ImportError as exc:
         return PreviewResult(
             status=UNSUPPORTED,
-            detail=(
-                "the Snowflake driver is not installed in this build, so the query "
-                "could not be run. Install the optional extra: "
-                f"pip install -e '.[snowflake]' ({redactor.text(str(exc))})"
-            ),
+            detail=f"{spec.unsupported_detail(redactor, exc)}; the query could not be run",
             connection_id=connection.id, limit=limit, context=context,
             secret_ref=connection.secret_ref,
         )
@@ -280,10 +242,12 @@ def preview(
     try:
         cursor = session.cursor()
         try:
-            cursor.execute(session_setup_sql(tag))
+            setup = spec.session_setup_sql(tag)
+            if setup:
+                cursor.execute(setup)
             cursor.execute(sql)
             fetched = list(cursor.fetchmany(fetch) or ())
-            columns = describe(cursor)
+            columns = describe(cursor, spec.type_name)
         finally:
             cursor.close()
     except Exception as exc:
