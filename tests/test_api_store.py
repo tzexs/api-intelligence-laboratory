@@ -55,6 +55,16 @@ from lab.store.catalog import (
 from lab.workbench.app import create_app
 from lab.workbench.authorisation import capability_for
 
+
+def _stored_api(root, api_id: str):
+    """What the API row says. An API added through the interface is a row
+    (Proposal 0013 step 4), so this is where its ``api.yaml`` lives now."""
+    from lab.apis import registry as apis_mod
+    from lab.db.records import Records
+
+    return apis_mod.load_api_record(Records.local(root), api_id)
+
+
 pytest.importorskip("sqlalchemy")
 
 BASE = "https://api.demo.invalid"
@@ -615,9 +625,7 @@ def test_approving_a_prepared_entry_builds_the_api_and_offers_it(
     assert row["region"] == "Europe" and row["category"] == "Weather / Meteorology"
     assert row["standing"] == "published" and row["review_note"] == "checked"
 
-    stored = yaml.safe_load(
-        (corpus / "corpus" / "meteo_france_test" / "api.yaml").read_text("utf-8")
-    )
+    stored = _stored_api(corpus, "meteo_france_test").spec
     assert stored["base_url"] == "https://public-api.meteofrance.invalid/public"
     assert stored["allowed_hosts"] == ["public-api.meteofrance.invalid"]
     assert stored["auth"]["mode"] == "api_key_header"
@@ -629,6 +637,7 @@ def test_approving_a_prepared_entry_builds_the_api_and_offers_it(
     assert METEO not in _keys(client.get("/api/library/review").json()["rows"])
 
     taken = client.post(f"/api/store/{METEO}/take").json()
+    assert taken.get("error") is None, taken
     assert taken["already"] is False
     mine = client.get("/api/library/mine", params={"kind": "corpus"}).json()["apis"]
     # `demo` is there too: personal, never offered, and so still the workspace's.
@@ -1031,6 +1040,6 @@ def test_bench_store_prepares_reviews_and_approves(corpus: Path, small_catalog: 
         assert "meteo_france_test" in approved.output
         assert "no OpenAPI document" in approved.output
 
-    assert (corpus / "corpus" / "meteo_france_test" / "endpoints").exists()
+    assert _stored_api(corpus, "meteo_france_test").endpoints
     nothing = runner.invoke(cli, ["store", "approve", "--root", str(corpus)])
     assert nothing.exit_code == 1

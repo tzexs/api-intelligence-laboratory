@@ -802,23 +802,9 @@ def _resolve_user_id(session: Any, holder_key: str | None) -> int | None:
     and the holding keeps the key and no id -- which is the state the column is
     nullable for.
     """
-    if not holder_key:
-        return None
-    from sqlalchemy import select  # noqa: PLC0415
+    from lab.db.audit import resolve_user_id  # noqa: PLC0415
 
-    from lab.db.models import AppUser  # noqa: PLC0415
-
-    if holder_key.startswith("db:"):
-        try:
-            candidate = int(holder_key.removeprefix("db:"))
-        except ValueError:
-            return None
-        return session.execute(
-            select(AppUser.id).filter_by(id=candidate)
-        ).scalar_one_or_none()
-    return session.execute(
-        select(AppUser.id).filter_by(user_key=holder_key).order_by(AppUser.id)
-    ).scalars().first()
+    return resolve_user_id(session, holder_key)
 
 
 def holdings(engine: Any, holder_key: str | None) -> dict[int, dict[str, Any]]:

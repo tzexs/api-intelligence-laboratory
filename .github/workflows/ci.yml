@@ -70,7 +70,7 @@ jobs:
       # gets a file past an ignore rule; this is what gets it back out.
       - name: nothing tracked under the record trees that the allowlist excludes
         run: |
-          forced="$(git ls-files -ci --exclude-standard corpus evidence knowledge runs library)"
+          forced="$(git ls-files -ci --exclude-standard corpus evidence knowledge runs library connections datasets profiles secrets projects)"
           test -z "$forced" || {
             echo "tracked, but excluded by .gitignore — add the API by name there instead:"
             echo "$forced"

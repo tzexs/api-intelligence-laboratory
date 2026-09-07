@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import secrets
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,8 @@ import yaml
 from lab.access import registry as access_mod
 from lab.access.model import ROLES, User
 from lab.access.registry import AccessError
+from lab.apis import materialise as materialise_mod
+from lab.apis import registry as apis_mod
 from lab.bench import evidence as evidence_mod
 from lab.bench import registry as bench_mod
 from lab.bench.constraints import applicable_constraints
@@ -84,6 +86,7 @@ from lab.datasets import Dataset, DatasetError, normalised_sql
 from lab.datasets import registry as datasets_mod
 from lab.datasets.preview import PREVIEW_LIMIT
 from lab.datasets.preview import preview as run_preview
+from lab.db.records import Records, current_workspace, ensure_local_workspace
 from lab.discover import (
     MAX_SPEC_BYTES,
     ApiConfig,
@@ -239,20 +242,164 @@ class Workbench:
     # -- corpus ------------------------------------------------------------
 
     def api_ids(self) -> list[str]:
+        """Every API this workspace can open: the corpus, plus its own.
+
+        Two sources and one namespace, which is safe because they are
+        exclusive -- an API is a corpus entry or a workspace row, never both
+        (Proposal 0013 step 4), and ``apis_mod.create_api`` refuses a key the
+        corpus already owns.
+        """
         base = self.root / "corpus"
-        if not base.exists():
-            return []
-        return sorted(
+        found = {
             p.name
-            for p in base.iterdir()
+            for p in (base.iterdir() if base.exists() else ())
             if p.is_dir() and (p / "api.yaml").exists()
-        )
+        }
+        return sorted(found | set(apis_mod.api_keys(self._records())))
 
     def api(self, api_id: str) -> BenchApi:
+        """One API, however it is stored. The runner sees a directory either way.
+
+        A corpus entry is read where it sits. A workspace API is written out
+        as a directory first (Proposal 0010 §3) and read from there, so the
+        planner, the budget, the recorder and every experiment keep the single
+        way of reading an API they have always had.
+        """
+        root = self.root
+        if not (self.root / "corpus" / api_id / "api.yaml").exists():
+            root = materialise_mod.materialised(
+                self._records(), api_id, sources_from=self.root
+            ) or self.root
         try:
-            return load_bench_api(self.root, api_id)
+            api = load_bench_api(root, api_id)
         except BenchError as exc:
             raise WorkbenchError(str(exc)) from exc
+        if root is self.root or root == self.root:
+            return api
+        # Evidence belongs to the workspace, not to the directory the
+        # definition was written into: `api.root` is what the recorder uses as
+        # its base, and a run whose record landed in a temporary directory
+        # would be a run nobody could read afterwards.
+        return replace(api, root=self.root)
+
+
+    # -- where an API's files are, whichever kind it is --------------------
+
+
+    def _stage_api(self, build, *, user: Any = None):
+        """Create an API in a scratch workspace, then keep it as rows.
+
+        Proposal 0013 step 4. ``build`` is one of ``lab.discover.create``'s
+        two entry points, which write a corpus directory and validate it by
+        loading it -- and that validation is the reason this stages rather
+        than writes rows directly. **The corpus loader is still the validator:**
+        an API created here passes exactly the checks a hand-written entry
+        does, because it is written as one first.
+
+        What is kept from the scratch workspace is the definition, as rows,
+        and the acquisition artefacts, which are moved into this workspace
+        where every other one lives. The scratch directory then goes, so
+        nothing about a customer's API is left beside the research corpus.
+        """
+        import shutil  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="forge-api-new-") as scratch:
+            stage = Path(scratch)
+            result = build(stage)
+            api_id = result.api_id
+            staged = apis_mod.read_files(stage, {api_id})
+            if not staged.apis:
+                raise WorkbenchError(
+                    f"{api_id} was created but produced no definition to keep"
+                )
+            record = staged.apis[0]
+            try:
+                apis_mod.create_api(
+                    self._records(), record, root=self.root,
+                    actor_key=self._holder_key(user),
+                )
+            except apis_mod.ApiRecordError as exc:
+                # A refused id is the person's mistake, not a fault: it reads
+                # the same as the corpus refusing a duplicate directory did.
+                raise WorkbenchError(str(exc)) from exc
+            # The acquisition record -- the bytes of an uploaded document, and
+            # the knowledge store's note of having read them -- is evidence and
+            # belongs to the workspace. It moves; the definition does not.
+            for relative in (f"corpus/{api_id}/sources", f"knowledge/{api_id}"):
+                source = stage / relative
+                if not source.exists():
+                    continue
+                target = self.root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists():
+                    shutil.rmtree(target, ignore_errors=True)
+                shutil.move(str(source), str(target))
+        return result
+
+    def _api_exists(self, api_id: str) -> bool:
+        """Whether this workspace can open the API at all. Either kind counts."""
+        if (self.root / "corpus" / api_id / "api.yaml").exists():
+            return True
+        return apis_mod.origin_of(self._records(), api_id) == apis_mod.WORKSPACE
+
+    def _api_files(self, api_id: str) -> Path:
+        """The directory this API's documents live in, opened for editing.
+
+        A corpus entry is edited where it sits, exactly as before. A workspace
+        API is written out (Proposal 0010 §3) and edited in that directory,
+        and :meth:`_keep_api_files` reads it back into its row afterwards. Two
+        methods rather than one block, because every name containing an API id
+        is refused in this module and the obvious one for a block contains
+        ``nager`` -- see ``tests/test_workbench.py``.
+
+        Yields the API's own directory, because that is what an editor wants;
+        ``Workbench.api`` returns the workspace root instead, because that is
+        what the loader wants.
+        """
+        # What makes a directory a corpus entry is its `api.yaml`, not its
+        # existence: a workspace API keeps its acquisition artefacts under
+        # `corpus/<id>/sources/`, so the directory is there for one of those
+        # too and testing for it would send every editor to the wrong place.
+        corpus_dir = self.root / "corpus" / api_id
+        if (corpus_dir / "api.yaml").exists():
+            return corpus_dir
+        staged = materialise_mod.materialised(
+            self._records(), api_id, sources_from=self.root
+        )
+        if staged is None:
+            raise WorkbenchError(f"no API {api_id!r} in this workspace")
+        return staged / "corpus" / api_id
+
+    def _keep_api_files(self, api_id: str, directory: Path) -> None:
+        """Read an edited directory back into its row. A corpus entry is left alone.
+
+        Called after an editor has finished and not raised: a half-written
+        definition must not reach the record, and the corpus loader running
+        over the directory is what says it is whole.
+        """
+        if (self.root / "corpus" / api_id / "api.yaml").exists():
+            return
+        records = self._records()
+        spec = yaml.safe_load((directory / "api.yaml").read_text("utf-8"))
+        endpoints = {}
+        endpoints_dir = directory / "endpoints"
+        if endpoints_dir.exists():
+            for path in sorted(endpoints_dir.glob("*.yaml")):
+                document = yaml.safe_load(path.read_text("utf-8"))
+                endpoints[document.get("id") or path.stem] = document
+        bench_path = directory / bench_mod.BENCH_CONFIG_FILENAME
+        bench = (
+            yaml.safe_load(bench_path.read_text("utf-8")) if bench_path.exists() else None
+        )
+        apis_mod.update_api(
+            records,
+            apis_mod.ApiRecord(
+                key=api_id, spec=spec, endpoints=endpoints, bench=bench or None
+            ),
+        )
+        # The stamp no longer describes what the row says.
+        materialise_mod.forget(records, api_id)
 
     def endpoint(self, api_id: str, endpoint_id: str) -> tuple[BenchApi, EndpointDefinition]:
         api = self.api(api_id)
@@ -607,7 +754,7 @@ class Workbench:
             return {"project": None, "blocked_by_target": blocked, "profiles": []}
 
         try:
-            loaded = profiles_mod.load_profiles(self.root)
+            loaded = profiles_mod.load_profiles(self._records())
         except ProfileError as exc:
             raise WorkbenchError(str(exc)) from exc
 
@@ -1021,7 +1168,7 @@ class Workbench:
                 f"real answers to which credential this connection should carry."
             )
         try:
-            profile = profiles_mod.load_profile(self.root, request.auth_profile)
+            profile = profiles_mod.load_profile(self._records(), request.auth_profile)
         except ProfileError as exc:
             raise WorkbenchError(str(exc)) from exc
 
@@ -1087,7 +1234,7 @@ class Workbench:
         if not project_id:
             return
         try:
-            project = projects_mod.load_project(self.root, project_id)
+            project = projects_mod.load_project(self._records(), project_id)
         except ProjectError:
             # An origin naming a project that is gone is unattributed, which is
             # not a lock. The run itself is unaffected.
@@ -1420,14 +1567,14 @@ class Workbench:
         """
         out: list[dict[str, Any]] = []
         cache = cache if cache is not None else {}
-        for project_id in projects_mod.project_ids(self.root):
+        for project_id in projects_mod.project_ids(self._records()):
             try:
-                project = projects_mod.load_project(self.root, project_id)
+                project = projects_mod.load_project(self._records(), project_id)
             except ProjectError as exc:
                 out.append({"id": project_id, "name": project_id, "error": str(exc)})
                 continue
             members = [self._member(m.api, cache) for m in project.members]
-            requests = projects_mod.load_requests(self.root, project_id).requests
+            requests = projects_mod.load_requests(self._records(), project_id).requests
             out.append(
                 {
                     "id": project.id,
@@ -1458,7 +1605,9 @@ class Workbench:
             )
         return out
 
-    def set_project_status(self, project_id: str, status: str) -> dict[str, Any]:
+    def set_project_status(
+        self, project_id: str, status: str, user: Any = None
+    ) -> dict[str, Any]:
         """Lock or unlock a project. The lock is checked where sending happens.
 
         Pausing is not a label on a list. ``execute`` and ``run_plan`` both refuse
@@ -1473,12 +1622,13 @@ class Workbench:
             )
         project = self.project(project_id)
         stored = projects_mod.save_project(
-            self.root,
+            self._records(),
             project.model_copy(update={"status": status, "updated_at": datetime.now(UTC)}),
+            actor_key=self._holder_key(user),
         )
         return {"id": stored.id, "status": stored.status}
 
-    def delete_project(self, project_id: str) -> dict[str, Any]:
+    def delete_project(self, project_id: str, user: Any = None) -> dict[str, Any]:
         """Remove a project, its saved requests and its plans. Runs are kept.
 
         Evidence is not the project's to delete: a run recorded what was actually
@@ -1487,14 +1637,16 @@ class Workbench:
         """
         self.project(project_id)
         try:
-            projects_mod.delete_project(self.root, project_id)
+            projects_mod.delete_project(
+                self._records(), project_id, actor_key=self._holder_key(user)
+            )
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
         return {"deleted": project_id}
 
     def project(self, project_id: str) -> Project:
         try:
-            return projects_mod.load_project(self.root, project_id)
+            return projects_mod.load_project(self._records(), project_id)
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
 
@@ -1508,9 +1660,9 @@ class Workbench:
         and what is returned is that reference resolved to a state.
         """
         project = self.project(project_id)
-        loaded = projects_mod.load_requests(self.root, project_id)
-        plans = projects_mod.load_plans(self.root, project_id)
-        all_profiles = profiles_mod.load_profiles(self.root)
+        loaded = projects_mod.load_requests(self._records(), project_id)
+        plans = projects_mod.load_plans(self._records(), project_id)
+        all_profiles = profiles_mod.load_profiles(self._records())
         cache: dict[str, Any] = {}
         members = [self._member(m.api, cache) for m in project.members]
         return {
@@ -1552,7 +1704,7 @@ class Workbench:
     def _project_destination(self, destination_id: str) -> dict[str, Any]:
         """One destination reference, resolved. ``missing`` is a state, not an error."""
         try:
-            destination = connections_mod.load_connection(self.root, destination_id)
+            destination = connections_mod.load_connection(self._records(), destination_id)
         except ConnectionError_:
             return {
                 "destination_id": destination_id,
@@ -1576,9 +1728,9 @@ class Workbench:
         not there at all.
         """
         base = {"api_id": api_id, "name": api_id, "endpoint_count": 0, "run_count": 0}
-        if not (self.root / "corpus" / api_id / "api.yaml").exists():
+        if not self._api_exists(api_id):
             return {**base, "state": "missing",
-                    "detail": f"no corpus entry for {api_id!r} in Forge API"}
+                    "detail": f"no API {api_id!r} in Forge API"}
         try:
             api = self._cached_api(api_id, cache if cache is not None else {})
         except WorkbenchError as exc:
@@ -1614,8 +1766,8 @@ class Workbench:
         cache = cache if cache is not None else {}
         state, detail = "ok", None
         endpoint_ref: str | None = None
-        if not (self.root / "corpus" / request.api_id / "api.yaml").exists():
-            state, detail = "api_missing", f"no corpus entry for {request.api_id!r}"
+        if not self._api_exists(request.api_id):
+            state, detail = "api_missing", f"no API {request.api_id!r} in this workspace"
         else:
             try:
                 api = self._cached_api(request.api_id, cache)
@@ -1636,7 +1788,7 @@ class Workbench:
                     f"default; choose one deliberately."
                 )
         if state == "ok" and request.auth_profile_id:
-            known = {p.id for p in profiles_mod.load_profiles(self.root).profiles}
+            known = {p.id for p in profiles_mod.load_profiles(self._records()).profiles}
             if request.auth_profile_id not in known:
                 # The selection survives the profile it pointed at. Silently
                 # dropping it would send the request unauthenticated without
@@ -1730,7 +1882,7 @@ class Workbench:
 
     def profiles(self) -> dict[str, Any]:
         """Every profile in the workspace. No project is involved."""
-        loaded = profiles_mod.load_profiles(self.root)
+        loaded = profiles_mod.load_profiles(self._records())
         return {
             "profiles": [self._profile(p) for p in loaded.profiles],
             "errors": list(loaded.errors),
@@ -1738,7 +1890,7 @@ class Workbench:
 
     def profile_detail(self, profile_id: str) -> dict[str, Any]:
         try:
-            profile = profiles_mod.load_profile(self.root, profile_id)
+            profile = profiles_mod.load_profile(self._records(), profile_id)
         except ProfileError as exc:
             raise WorkbenchError(str(exc)) from exc
         return self._profile(profile, used_by=self._profile_usage(profile))
@@ -1773,27 +1925,31 @@ class Workbench:
                 endpoints += hits
         return {"endpoints": endpoints, "apis": apis}
 
-    def create_profile(self, config: dict[str, Any]) -> dict[str, Any]:
+    def create_profile(self, config: dict[str, Any], user: Any = None) -> dict[str, Any]:
         try:
             profile = profiles_mod.create_profile(
-                self.root, self._to_profile("pending", config)
+                self._records(), self._to_profile("pending", config),
+                actor_key=self._holder_key(user),
             )
         except (ProfileError, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
         return self._profile(profile)
 
-    def update_profile(self, profile_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    def update_profile(
+        self, profile_id: str, config: dict[str, Any], user: Any = None
+    ) -> dict[str, Any]:
         try:
-            existing = profiles_mod.load_profile(self.root, profile_id)
+            existing = profiles_mod.load_profile(self._records(), profile_id)
             profile = profiles_mod.update_profile(
-                self.root,
+                self._records(),
                 self._to_profile(existing.id, config, created_at=existing.created_at),
+                actor_key=self._holder_key(user),
             )
         except (ProfileError, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
         return self._profile(profile)
 
-    def delete_profile(self, profile_id: str) -> dict[str, Any]:
+    def delete_profile(self, profile_id: str, user: Any = None) -> dict[str, Any]:
         """Remove a profile. Saved requests naming it are left intact.
 
         They report ``profile_missing`` rather than losing the selection: the
@@ -1801,7 +1957,9 @@ class Workbench:
         request survives a vanished endpoint.
         """
         try:
-            profiles_mod.delete_profile(self.root, profile_id)
+            profiles_mod.delete_profile(
+                self._records(), profile_id, actor_key=self._holder_key(user)
+            )
         except ProfileError as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.profiles()
@@ -1861,7 +2019,7 @@ class Workbench:
 
     def destinations(self) -> dict[str, Any]:
         """Every connection that writes. The destination half of the workspace."""
-        loaded = connections_mod.load_connections(self.root)
+        loaded = connections_mod.load_connections(self._records())
         writing = [c for c in loaded.connections if c.direction == DESTINATION]
         return {
             "destinations": [self._destination(c) for c in writing],
@@ -1887,27 +2045,33 @@ class Workbench:
             )
         return connection
 
-    def create_destination(self, config: dict[str, Any]) -> dict[str, Any]:
+    def create_destination(
+        self, config: dict[str, Any], user: Any = None
+    ) -> dict[str, Any]:
         try:
             created = connections_mod.create_connection(
-                self.root, self._to_destination("pending", config)
+                self._records(), self._to_destination("pending", config),
+                actor_key=self._holder_key(user),
             )
         except (ConnectionError_, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
         return self._destination(created)
 
-    def update_destination(self, destination_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    def update_destination(
+        self, destination_id: str, config: dict[str, Any], user: Any = None
+    ) -> dict[str, Any]:
         existing = self._destination_model(destination_id)
         try:
             updated = connections_mod.update_connection(
-                self.root,
+                self._records(),
                 self._to_destination(existing.id, config, created_at=existing.created_at),
+                actor_key=self._holder_key(user),
             )
         except (ConnectionError_, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
         return self._destination(updated)
 
-    def delete_destination(self, destination_id: str) -> dict[str, Any]:
+    def delete_destination(self, destination_id: str, user: Any = None) -> dict[str, Any]:
         """Remove a destination. Projects and plans naming it keep the reference.
 
         They report it as missing rather than losing the selection, for the same
@@ -1915,7 +2079,9 @@ class Workbench:
         the configuration it pointed at.
         """
         try:
-            connections_mod.delete_connection(self.root, destination_id)
+            connections_mod.delete_connection(
+                self._records(), destination_id, actor_key=self._holder_key(user)
+            )
         except ConnectionError_ as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.destinations()
@@ -2006,7 +2172,7 @@ class Workbench:
     def _connection(self, connection: Connection) -> dict[str, Any]:
         """One connection as the interface sees it. Never a credential value."""
         auth = self._connection_auth(connection)
-        datasets = datasets_mod.datasets_on_connection(self.root, connection.id)
+        datasets = datasets_mod.datasets_on_connection(self._records(), connection.id)
         return {
             "id": connection.id,
             "name": connection.name,
@@ -2032,7 +2198,7 @@ class Workbench:
 
     def connections(self, direction: str | None = None) -> dict[str, Any]:
         """Every connection in the workspace, or one direction's worth."""
-        loaded = connections_mod.load_connections(self.root)
+        loaded = connections_mod.load_connections(self._records())
         found = [
             c for c in loaded.connections
             if direction is None or c.direction == direction
@@ -2056,67 +2222,65 @@ class Workbench:
 
     def _connection_model(self, connection_id: str) -> Connection:
         try:
-            return connections_mod.load_connection(self.root, connection_id)
+            return connections_mod.load_connection(self._records(), connection_id)
         except ConnectionError_ as exc:
             raise WorkbenchError(str(exc)) from exc
 
-    def create_connection(self, config: dict[str, Any]) -> dict[str, Any]:
+    def create_connection(
+        self, config: dict[str, Any], user: Any = None
+    ) -> dict[str, Any]:
         try:
             created = connections_mod.create_connection(
-                self.root, self._to_connection("pending", config)
+                self._records(), self._to_connection("pending", config),
+                actor_key=self._holder_key(user),
             )
         except (ConnectionError_, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
         return self._connection(created)
 
     def update_connection(
-        self, connection_id: str, config: dict[str, Any]
+        self, connection_id: str, config: dict[str, Any], user: Any = None
     ) -> dict[str, Any]:
         existing = self._connection_model(connection_id)
         try:
             updated = connections_mod.update_connection(
-                self.root,
+                self._records(),
                 self._to_connection(existing.id, config, created_at=existing.created_at),
+                actor_key=self._holder_key(user),
             )
         except (ConnectionError_, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
         return self._connection(updated)
 
-    def delete_connection(self, connection_id: str) -> dict[str, Any]:
-        """Remove a connection. Datasets built on it keep their query and say so.
+    def delete_connection(self, connection_id: str, user: Any = None) -> dict[str, Any]:
+        """Remove a connection, and every dataset that ran on it.
 
-        **Neither blocked nor cascaded**, which is the same rule a destination
-        follows, and it took using the product to arrive at it.
+        **Cascaded**, by the owner's decision (Proposal 0013 §5, 2026-09-07).
+        This policy has been each of the three things it could be. It began as
+        a refusal — a connection with datasets could not be deleted — which made
+        a connection typed with the wrong username impossible to remove from
+        the screen where somebody had just noticed the mistake. It became a
+        dangling reference, on the argument that a dataset's SQL is authored
+        work and configuration can be typed again. The owner read that the
+        other way: a dataset is a query *on a connection*, and without one it
+        is a note that would still be offered as a pipeline source.
 
-        This started as a refusal: a connection with datasets could not be
-        deleted, on the argument that a dangling dataset would still be offered
-        as a pipeline source and enter one quietly broken. That argument was
-        about a feature that does not exist yet, and the cost it imposed was
-        immediate and real — a connection created with the wrong username could
-        not be removed at all, from the screen where somebody had just noticed
-        the mistake.
-
-        Cascading is the other wrong answer, for the reason the refusal was
-        right about: a dataset's SQL is authored work and a connection is
-        configuration that can be typed again. Deleting the expensive thing to
-        tidy the cheap one is not a trade anybody asked for.
-
-        So the reference is left dangling and *rendered*. ``_dataset`` reports
-        the connection as ``missing`` and sets ``can_preview`` false, so the
-        dataset is visibly broken rather than silently so — which is what made
-        the original worry survivable. The response names what was orphaned, so
-        the interface can say it out loud rather than letting somebody discover
-        it later.
+        What survives from the earlier rounds is the saying of it. The
+        interface names the datasets before the click (``dataset_ids`` on the
+        connection) and this response names what went, so nobody discovers it
+        later.
         """
         connection = self._connection_model(connection_id)
-        orphaned = datasets_mod.datasets_on_connection(self.root, connection.id)
+        going = datasets_mod.datasets_on_connection(self._records(), connection.id)
         try:
-            connections_mod.delete_connection(self.root, connection.id)
+            connections_mod.delete_connection(
+                self._records(), connection.id, actor_key=self._holder_key(user)
+            )
         except ConnectionError_ as exc:
             raise WorkbenchError(str(exc)) from exc
         return {
             **self.connections(),
-            "orphaned": [{"id": d.id, "name": d.name} for d in orphaned],
+            "deleted_datasets": [{"id": d.id, "name": d.name} for d in going],
         }
 
     @staticmethod
@@ -2147,7 +2311,7 @@ class Workbench:
         if not auth_profile_id:
             return None
         try:
-            return profiles_mod.load_profile(self.root, auth_profile_id)
+            return profiles_mod.load_profile(self._records(), auth_profile_id)
         except ProfileError:
             return None
 
@@ -2190,7 +2354,7 @@ class Workbench:
             "ready_to_query": False,
         }
         try:
-            connection = connections_mod.load_connection(self.root, dataset.connection_id)
+            connection = connections_mod.load_connection(self._records(), dataset.connection_id)
         except ConnectionError_:
             connection = None
 
@@ -2230,7 +2394,7 @@ class Workbench:
         }
 
     def datasets(self, connection_id: str | None = None) -> dict[str, Any]:
-        loaded = datasets_mod.load_datasets(self.root)
+        loaded = datasets_mod.load_datasets(self._records())
         found = [
             d for d in loaded.datasets
             if connection_id is None or d.connection_id == connection_id
@@ -2246,33 +2410,39 @@ class Workbench:
 
     def _dataset_model(self, dataset_id: str) -> Dataset:
         try:
-            return datasets_mod.load_dataset(self.root, dataset_id)
+            return datasets_mod.load_dataset(self._records(), dataset_id)
         except DatasetError as exc:
             raise WorkbenchError(str(exc)) from exc
 
-    def create_dataset(self, config: dict[str, Any]) -> dict[str, Any]:
+    def create_dataset(self, config: dict[str, Any], user: Any = None) -> dict[str, Any]:
         try:
             created = datasets_mod.create_dataset(
-                self.root, self._to_dataset("pending", config)
+                self._records(), self._to_dataset("pending", config),
+                actor_key=self._holder_key(user),
             )
         except (DatasetError, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
         return self._dataset(created)
 
-    def update_dataset(self, dataset_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    def update_dataset(
+        self, dataset_id: str, config: dict[str, Any], user: Any = None
+    ) -> dict[str, Any]:
         existing = self._dataset_model(dataset_id)
         try:
             updated = datasets_mod.update_dataset(
-                self.root,
+                self._records(),
                 self._to_dataset(existing.id, config, created_at=existing.created_at),
+                actor_key=self._holder_key(user),
             )
         except (DatasetError, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
         return self._dataset(updated)
 
-    def delete_dataset(self, dataset_id: str) -> dict[str, Any]:
+    def delete_dataset(self, dataset_id: str, user: Any = None) -> dict[str, Any]:
         try:
-            datasets_mod.delete_dataset(self.root, dataset_id)
+            datasets_mod.delete_dataset(
+                self._records(), dataset_id, actor_key=self._holder_key(user)
+            )
         except DatasetError as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.datasets()
@@ -2342,7 +2512,7 @@ class Workbench:
         """
         source: dict[str, Any] = {"saved_request_id": plan.saved_request_id}
         try:
-            request = projects_mod.load_request(self.root, project_id, plan.saved_request_id)
+            request = projects_mod.load_request(self._records(), project_id, plan.saved_request_id)
             source |= {
                 "state": "ok", "name": request.name,
                 "api_id": request.api_id, "endpoint_id": request.endpoint_id,
@@ -2369,7 +2539,7 @@ class Workbench:
             }
         else:
             try:
-                found = connections_mod.load_connection(self.root, plan.destination_id)
+                found = connections_mod.load_connection(self._records(), plan.destination_id)
                 destination |= {
                     "state": "ok", "name": found.name, "type": found.type,
                 }
@@ -2420,35 +2590,45 @@ class Workbench:
             "updated_at": plan.updated_at.isoformat(),
         }
 
-    def create_plan(self, project_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    def create_plan(
+        self, project_id: str, config: dict[str, Any], user: Any = None
+    ) -> dict[str, Any]:
         project = self.project(project_id)
         plan = self._to_plan("pending", config)
         self._check_destination_choice(project, plan.destination_id)
         try:
-            created = projects_mod.create_plan(self.root, project_id, plan)
+            created = projects_mod.create_plan(
+                self._records(), project_id, plan, actor_key=self._holder_key(user)
+            )
         except (ProjectError, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
         return self._plan(project_id, created, project)
 
     def update_plan(
-        self, project_id: str, plan_id: str, config: dict[str, Any]
+        self, project_id: str, plan_id: str, config: dict[str, Any], user: Any = None
     ) -> dict[str, Any]:
         project = self.project(project_id)
         try:
-            existing = projects_mod.load_plan(self.root, project_id, plan_id)
+            existing = projects_mod.load_plan(self._records(), project_id, plan_id)
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
         plan = self._to_plan(existing.id, config, created_at=existing.created_at)
         self._check_destination_choice(project, plan.destination_id)
         try:
-            updated = projects_mod.update_plan(self.root, project_id, plan)
+            updated = projects_mod.update_plan(
+                self._records(), project_id, plan, actor_key=self._holder_key(user)
+            )
         except (ProjectError, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
         return self._plan(project_id, updated, project)
 
-    def delete_plan(self, project_id: str, plan_id: str) -> dict[str, Any]:
+    def delete_plan(
+        self, project_id: str, plan_id: str, user: Any = None
+    ) -> dict[str, Any]:
         try:
-            projects_mod.delete_plan(self.root, project_id, plan_id)
+            projects_mod.delete_plan(
+                self._records(), project_id, plan_id, actor_key=self._holder_key(user)
+            )
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
@@ -2515,7 +2695,7 @@ class Workbench:
         # consequences the lock exists to prevent.
         self._refuse_if_paused(project_id)
         try:
-            plan = projects_mod.load_plan(self.root, project_id, plan_id)
+            plan = projects_mod.load_plan(self._records(), project_id, plan_id)
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
 
@@ -2542,7 +2722,7 @@ class Workbench:
 
         destination = self._destination_model(plan.destination_id)
 
-        request = projects_mod.load_request(self.root, project_id, plan.saved_request_id)
+        request = projects_mod.load_request(self._records(), project_id, plan.saved_request_id)
         run = self.execute(request.api_id, request.endpoint_id, RunRequest(
             parameters=dict(request.parameters),
             headers=dict(request.headers),
@@ -2606,19 +2786,27 @@ class Workbench:
             "evidence_path": run["evidence_path"],
         }
 
-    def add_project_destination(self, project_id: str, destination_id: str) -> dict[str, Any]:
+    def add_project_destination(
+        self, project_id: str, destination_id: str, user: Any = None
+    ) -> dict[str, Any]:
         self.project(project_id)
         try:
-            projects_mod.add_destination(self.root, project_id, destination_id)
+            projects_mod.add_destination(
+                self._records(), project_id, destination_id,
+                actor_key=self._holder_key(user),
+            )
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
 
     def remove_project_destination(
-        self, project_id: str, destination_id: str
+        self, project_id: str, destination_id: str, user: Any = None
     ) -> dict[str, Any]:
         try:
-            projects_mod.remove_destination(self.root, project_id, destination_id)
+            projects_mod.remove_destination(
+                self._records(), project_id, destination_id,
+                actor_key=self._holder_key(user),
+            )
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
@@ -2630,10 +2818,12 @@ class Workbench:
         *,
         description: str | None = None,
         tags: tuple[str, ...] = (),
+        user: Any = None,
     ) -> dict[str, Any]:
         try:
             project = projects_mod.create_project(
-                self.root, name, description=description, tags=tags, notes=notes
+                self._records(), name, description=description, tags=tags, notes=notes,
+                actor_key=self._holder_key(user),
             )
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
@@ -2652,10 +2842,12 @@ class Workbench:
         is the act somebody asked for, and it does not depend on the Store.
         """
         self.project(project_id)
-        if not (self.root / "corpus" / api_id / "api.yaml").exists():
-            raise WorkbenchError(f"unknown API {api_id!r}: no corpus entry for it")
+        if not self._api_exists(api_id):
+            raise WorkbenchError(f"unknown API {api_id!r}: nothing here has one")
         try:
-            projects_mod.add_member(self.root, project_id, api_id)
+            projects_mod.add_member(
+                self._records(), project_id, api_id, actor_key=self._holder_key(user)
+            )
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
         with suppress(Exception):
@@ -2663,23 +2855,27 @@ class Workbench:
                 self.take_listing(api_id, user, origin=store_mod.ORIGIN_PROJECT)
         return self.project_detail(project_id)
 
-    def remove_member(self, project_id: str, api_id: str) -> dict[str, Any]:
+    def remove_member(
+        self, project_id: str, api_id: str, user: Any = None
+    ) -> dict[str, Any]:
         try:
-            projects_mod.remove_member(self.root, project_id, api_id)
+            projects_mod.remove_member(
+                self._records(), project_id, api_id, actor_key=self._holder_key(user)
+            )
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
 
     def saved_request(self, project_id: str, request_id: str) -> dict[str, Any]:
         try:
-            request = projects_mod.load_request(self.root, project_id, request_id)
+            request = projects_mod.load_request(self._records(), project_id, request_id)
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
         return self._saved_request(project_id, request, self.project(project_id))
 
     def create_saved_request(
         self, project_id: str, *, name: str, api_id: str, endpoint_id: str, request: RunRequest,
-        description: str | None = None,
+        description: str | None = None, user: Any = None,
     ) -> dict[str, Any]:
         """Persist the caller layer under a name.
 
@@ -2694,7 +2890,7 @@ class Workbench:
         self.endpoint(api_id, endpoint_id)  # refuses a pointer that does not resolve
         try:
             stored = projects_mod.create_request(
-                self.root,
+                self._records(),
                 project_id,
                 self._to_saved_request(
                     request_id="pending",
@@ -2704,6 +2900,7 @@ class Workbench:
                     endpoint_id=endpoint_id,
                     request=request,
                 ),
+                actor_key=self._holder_key(user),
             )
         except (ProjectError, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
@@ -2711,12 +2908,12 @@ class Workbench:
 
     def update_saved_request(
         self, project_id: str, request_id: str, *, request: RunRequest,
-        name: str | None = None, description: str | None = None,
+        name: str | None = None, description: str | None = None, user: Any = None,
     ) -> dict[str, Any]:
-        existing = projects_mod.load_request(self.root, project_id, request_id)
+        existing = projects_mod.load_request(self._records(), project_id, request_id)
         try:
             stored = projects_mod.update_request(
-                self.root,
+                self._records(),
                 project_id,
                 self._to_saved_request(
                     request_id=existing.id,
@@ -2727,12 +2924,15 @@ class Workbench:
                     request=request,
                     created_at=existing.created_at,
                 ),
+                actor_key=self._holder_key(user),
             )
         except (ProjectError, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
         return self._saved_request(project_id, stored, self.project(project_id))
 
-    def delete_saved_request(self, project_id: str, request_id: str) -> dict[str, Any]:
+    def delete_saved_request(
+        self, project_id: str, request_id: str, user: Any = None
+    ) -> dict[str, Any]:
         """Remove a saved request. Recorded runs are untouched.
 
         A run stores what it actually sent; the saved request id in its origin
@@ -2740,7 +2940,10 @@ class Workbench:
         cannot change a single byte of evidence.
         """
         try:
-            projects_mod.delete_request(self.root, project_id, request_id)
+            projects_mod.delete_request(
+                self._records(), project_id, request_id,
+                actor_key=self._holder_key(user),
+            )
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
@@ -2894,6 +3097,7 @@ class Workbench:
         config: dict[str, Any],
         project: str | None = None,
         selected_endpoints: list[str] | None = None,
+        user: Any = None,
     ) -> dict[str, Any]:
         """Create the API from a reviewed proposal, and add it to a project.
 
@@ -2948,14 +3152,14 @@ class Workbench:
 
         server = config.get("server") or api_config.base_url
         try:
-            result = create_api(
-                root=self.root,
+            result = self._stage_api(lambda stage: create_api(
+                root=stage,
                 config=api_config,
                 spec_bytes=draft.data,
                 spec_uri=draft.uri,
                 media_type=draft.media_type,
                 server=server,
-            )
+            ), user=user)
         except DiscoveryError as exc:
             raise WorkbenchError(str(exc)) from exc
 
@@ -2966,7 +3170,10 @@ class Workbench:
 
         added_to: str | None = None
         if project is not None:
-            projects_mod.add_member(self.root, project, result.api_id)
+            projects_mod.add_member(
+                self._records(), project, result.api_id,
+                actor_key=self._holder_key(user),
+            )
             added_to = project
 
         return {
@@ -3011,8 +3218,8 @@ class Workbench:
         """
         cache: dict[str, Any] = {}
         projects = self.projects(cache=cache)
-        profiles = profiles_mod.load_profiles(self.root)
-        loaded_connections = connections_mod.load_connections(self.root)
+        profiles = profiles_mod.load_profiles(self._records())
+        loaded_connections = connections_mod.load_connections(self._records())
         # The home screen counts the writing half, which is what "destinations"
         # meant before the two merged.
         destinations = [
@@ -3302,6 +3509,45 @@ class Workbench:
         store_mod.ensure_seeded(self._db["engine"])
         return self._db["engine"]
 
+    def _records(self) -> Records:
+        """The rows this request is about: **whose** workspace, not which directory.
+
+        The workspace comes from whoever is signed in
+        (:data:`lab.db.records.current_workspace`, set per request by the
+        middleware in ``lab.workbench.app``). With nobody signed in it is the
+        one the mirror has always written for this directory, which is what a
+        laptop wants and what every command-line path gets.
+
+        That distinction is the whole of it. Until this, one installation was
+        one workspace whatever the browser said, so two accounts on one
+        deployment read each other's projects — the row-level policies were
+        right and there was only ever one value to scope to. Now there are two.
+
+        The local workspace's files are adopted once, on first use, and only
+        the local one: adoption is a migration of what is on this machine's
+        disk, and a person who signs in later has no directory of their own to
+        take in.
+        """
+        engine = self._store_engine()
+        if "records" not in self._db:
+            local = Records(engine, ensure_local_workspace(engine, self.root))
+            # Declarations before profiles, so a profile's reference lands on
+            # the row that carries its declaration; connections before
+            # datasets, so a dataset's connection is a row when it is written.
+            declared_mod.adopt_files(local, self.root)
+            profiles_mod.adopt_files(local, self.root)
+            connections_mod.adopt_files(local, self.root)
+            datasets_mod.adopt_files(local, self.root)
+            apis_mod.adopt_files(local, self.root)
+            projects_mod.adopt_files(local, self.root)
+            self._db["records"] = local
+
+        local = self._db["records"]
+        chosen = current_workspace.get()
+        if chosen is None or chosen == local.workspace_id:
+            return local
+        return Records(engine, chosen)
+
     @staticmethod
     def _holder_key(user: Any) -> str | None:
         """The subject a holding is written under. ``None`` is the local operator.
@@ -3341,9 +3587,9 @@ class Workbench:
     def _in_use(self) -> dict[str, list[str]]:
         """Which projects reference each API. The project files are the record of that."""
         used: dict[str, list[str]] = {}
-        for project_id in projects_mod.project_ids(self.root):
+        for project_id in projects_mod.project_ids(self._records()):
             try:
-                project = projects_mod.load_project(self.root, project_id)
+                project = projects_mod.load_project(self._records(), project_id)
             except ProjectError:
                 continue
             for member in project.members:
@@ -3833,11 +4079,11 @@ class Workbench:
                     )
                 ),
             )
-            result = create_api(
-                root=self.root, config=config, spec_bytes=data,
+            result = self._stage_api(lambda stage: create_api(
+                root=stage, config=config, spec_bytes=data,
                 spec_uri=None if shipped else listing["spec_url"], media_type=media_type,
                 server=base_url,
-            )
+            ))
         except (DiscoveryError, TypeError, ValueError) as exc:
             raise WorkbenchError(f"{listing['name']} could not be built: {exc}") from exc
 
@@ -4085,14 +4331,14 @@ class Workbench:
                     note(f"env:{target.auth.env_var}", "target", label)
                 note(target.auth.secret_ref, "target", label)
 
-        for profile in profiles_mod.load_profiles(self.root).profiles:
+        for profile in profiles_mod.load_profiles(self._records()).profiles:
             note(profile.secret_ref, "profile", profile.name)
 
         # Declared references: the ones a person wrote down before anything used
         # them. They belong in the same inventory as the ones the corpus names --
         # the question "can this machine reach it?" is identical -- so they are
         # noted the same way and then marked, rather than listed separately.
-        loaded = declared_mod.load_secrets(self.root)
+        loaded = declared_mod.load_secrets(self._records())
         for declared in loaded.secrets:
             note(declared.ref, "declared", declared.name)
 
@@ -4118,7 +4364,9 @@ class Workbench:
             "providers": secret_catalog_mod.provider_catalog(),
         }
 
-    def create_declared_secret(self, config: dict[str, Any]) -> dict[str, Any]:
+    def create_declared_secret(
+        self, config: dict[str, Any], user: Any = None
+    ) -> dict[str, Any]:
         """Write down a reference. Nothing is created in any store.
 
         The one write on the secrets screen, and it is worth being exact about
@@ -4141,15 +4389,19 @@ class Workbench:
         if not secret.name:
             raise WorkbenchError("a declared secret needs a name")
         try:
-            stored = declared_mod.create_secret(self.root, secret)
+            stored = declared_mod.create_secret(
+                self._records(), secret, actor_key=self._holder_key(user)
+            )
         except SecretRegistryError as exc:
             raise WorkbenchError(str(exc)) from exc
         return {"id": stored.id, "name": stored.name, "ref": stored.ref}
 
-    def delete_declared_secret(self, secret_id: str) -> dict[str, Any]:
+    def delete_declared_secret(self, secret_id: str, user: Any = None) -> dict[str, Any]:
         """Forget the note. The credential itself is untouched, wherever it lives."""
         try:
-            declared_mod.delete_secret(self.root, secret_id)
+            declared_mod.delete_secret(
+                self._records(), secret_id, actor_key=self._holder_key(user)
+            )
         except SecretRegistryError as exc:
             raise WorkbenchError(str(exc)) from exc
         return {"deleted": secret_id}
@@ -4169,7 +4421,7 @@ class Workbench:
     # -- APIs described by hand --------------------------------------------
 
     def create_api_manual(
-        self, config: dict[str, Any], project: str | None = None
+        self, config: dict[str, Any], project: str | None = None, user: Any = None
     ) -> dict[str, Any]:
         """Create an API from an operator's description rather than a document."""
         if project is not None:
@@ -4204,13 +4456,19 @@ class Workbench:
             raise WorkbenchError(f"the configuration is not usable: {exc}") from exc
 
         try:
-            result = create_api_manually(root=self.root, config=api_config)
+            result = self._stage_api(
+                lambda stage: create_api_manually(root=stage, config=api_config),
+                user=user,
+            )
         except DiscoveryError as exc:
             raise WorkbenchError(str(exc)) from exc
 
         added_to: str | None = None
         if project is not None:
-            projects_mod.add_member(self.root, project, result.api_id)
+            projects_mod.add_member(
+                self._records(), project, result.api_id,
+                actor_key=self._holder_key(user),
+            )
             added_to = project
 
         return {
@@ -4330,10 +4588,16 @@ class Workbench:
         text is restored if it does not load. A half-valid ``api.yaml`` is worse
         than a refused edit: it takes the API out of every list it appears in.
         """
-        path = self.root / "corpus" / api_id / "api.yaml"
-        if not path.exists():
-            raise WorkbenchError(f"no corpus entry for {api_id!r}")
+        if not self._api_exists(api_id):
+            raise WorkbenchError(f"no API {api_id!r} in this workspace")
+        api_dir = self._api_files(api_id)
+        edited = self._edit_api_yaml(api_id, api_dir / "api.yaml", config)
+        self._keep_api_files(api_id, api_dir)
+        return edited
 
+    def _edit_api_yaml(
+        self, api_id: str, path: Path, config: dict[str, Any]
+    ) -> dict[str, Any]:
         original = path.read_text("utf-8")
         raw = yaml.safe_load(original)
         if not isinstance(raw, dict):
@@ -4402,7 +4666,7 @@ class Workbench:
             path.write_text(original, encoding="utf-8")
             raise
 
-    def delete_api(self, api_id: str) -> dict[str, Any]:
+    def delete_api(self, api_id: str, user: Any = None) -> dict[str, Any]:
         """Remove an API's definitions. Recorded runs are kept.
 
         ``corpus/<api>/`` is what Forge API *says* about an API; ``evidence/
@@ -4416,7 +4680,18 @@ class Workbench:
         """
         target = self.root / "corpus" / api_id
         if not (target / "api.yaml").exists():
-            raise WorkbenchError(f"no corpus entry for {api_id!r}")
+            # A workspace API (Proposal 0013 step 4): rows, so the delete is
+            # one, and its endpoints go with it. Everything after this point --
+            # the library entry, the Store listing, the runs that are kept --
+            # is the same for both kinds, and is why this returns through the
+            # same tail rather than early.
+            records = self._records()
+            if apis_mod.origin_of(records, api_id) != apis_mod.WORKSPACE:
+                raise WorkbenchError(f"no API {api_id!r} in this workspace")
+            removed = len(apis_mod.load_api_record(records, api_id).endpoints)
+            apis_mod.delete_api(records, api_id, actor_key=self._holder_key(user))
+            materialise_mod.forget(records, api_id)
+            return self._forget_api_standing(api_id, removed)
 
         removed = 0
         endpoints = target / "endpoints"
@@ -4439,16 +4714,25 @@ class Workbench:
         leftovers = sorted(p.name for p in target.iterdir()) if target.exists() else []
         if not leftovers:
             target.rmdir()
+        return self._forget_api_standing(api_id, removed, leftovers=leftovers)
 
-        # The standing goes with it: an approval is about an API, and keeping a
-        # published record for something no longer in the corpus would leave the
-        # Store offering a shelf with nothing on it. The listing row is
-        # unpublished rather than dropped, so whoever took it keeps the record
-        # of having done so.
+    def _forget_api_standing(
+        self, api_id: str, removed: int, *, leftovers: list[str] | None = None
+    ) -> dict[str, Any]:
+        """What a delete leaves behind, and what it takes with it.
+
+        The standing goes: an approval is about an API, and keeping a published
+        record for something that is gone would leave the Store offering a
+        shelf with nothing on it. The listing row is unpublished rather than
+        dropped, so whoever took it keeps the record of having done so. The
+        runs stay, and are counted, because a run recorded what actually
+        happened.
+        """
         library_mod.delete_entry(self.root, api_id)
         with suppress(Exception):
             store_mod.retire_corpus_listing(self._store_engine(), api_id)
 
+        leftovers = leftovers or []
         runs = len(evidence_mod.run_dirs(self.root, api_id))
         return {
             "deleted": api_id,
@@ -4471,14 +4755,24 @@ class Workbench:
         nothing new is modelled here, a path is opened to a shape the model
         already had.
         """
-        bench_api = self.api(api_id)
+        api_name = self.api(api_id).spec.name
         method = str(config.get("method") or "GET").upper()
         path = str(config.get("path") or "").strip()
         if not path.startswith("/"):
             raise WorkbenchError("the path has to start with '/'")
 
         endpoint_id = bench_slugify(method, path)
-        api_dir = self.root / "corpus" / api_id
+        api_dir = self._api_files(api_id)
+        written = self._write_manual_endpoint(
+            api_id, api_name, api_dir, endpoint_id, method, path, config
+        )
+        self._keep_api_files(api_id, api_dir)
+        return written
+
+    def _write_manual_endpoint(
+        self, api_id: str, api_name: str, api_dir: Path, endpoint_id: str,
+        method: str, path: str, config: dict[str, Any],
+    ) -> dict[str, Any]:
         target = api_dir / "endpoints" / f"{endpoint_id}.yaml"
         if target.exists():
             raise WorkbenchError(
@@ -4532,7 +4826,7 @@ class Workbench:
             "method": method,
             "path": path,
             "protocol": protocol,
-            "name": bench_api.spec.name,
+            "name": api_name,
         }
 
     def _write_endpoint_selection(
@@ -4563,7 +4857,12 @@ class Workbench:
         if not disabled:
             return ()
 
-        api_dir = self.root / "corpus" / api_id
+        api_dir = self._api_files(api_id)
+        merged = self._write_disabled(api_dir, disabled)
+        self._keep_api_files(api_id, api_dir)
+        return merged
+
+    def _write_disabled(self, api_dir: Path, disabled: tuple[str, ...]) -> tuple[str, ...]:
         path = api_dir / bench_mod.BENCH_CONFIG_FILENAME
         existing = bench_mod.load_bench_config(api_dir)
         merged = tuple(dict.fromkeys((*existing.disabled, *disabled)))

@@ -11,10 +11,11 @@ __pycache__/
 .env.*
 !.env.example
 
-# The database mirror. Not tracked, and the reason is the same one that makes
-# the evidence tree tracked: `corpus/`, `projects/` and `evidence/` ARE the
-# record, and this file is a derived copy of them plus accounts and telemetry.
-# Committing it would put password verifiers and a usage trail in git.
+# The database. Not tracked, and since Proposal 0013 the reason is stronger
+# rather than weaker: it holds the workspace record itself -- projects, saved
+# requests, plans, connections, datasets, profiles and declared references --
+# alongside accounts and telemetry. Committing it would put one person's
+# working state, their password verifiers and a usage trail in git.
 workbench.db
 workbench.db-journal
 # WAL mode writes two companions beside it. Same reasoning, same exclusion.
@@ -26,6 +27,18 @@ workbench.db-shm
 *.sqlite3-shm
 
 # runs/, knowledge/ and reports/: see the allowlist at the end of this file.
+
+# Workspace objects are rows, not files, and never the repository's (Proposal
+# 0013, which is 0010 steps 1 to 3). `connections/`, `datasets/`, `profiles/`,
+# `secrets/` and `projects/` are what a workspace had before the flip --
+# adopted into the database once, on the machine that has them, and never read
+# again -- or what an export writes. Either way they are somebody's working
+# notes, and CI fails if one is forced in.
+connections/
+datasets/
+profiles/
+secrets/
+projects/
 
 # macOS
 .DS_Store
@@ -50,9 +63,11 @@ workbench.db-shm
 # were only an api.yaml and one source — entsoe, ocpp, overpass — left with
 # this rule; docs/corpus/candidates.md says what it takes to come back.
 #
-# Untracked rather than deleted: the directories still work on the machine
-# that has them, because the filesystem is still the record until Proposal
-# 0010 step 4 makes them rows.
+# Untracked rather than deleted, and since Proposal 0013 step 4 they are rows:
+# a corpus directory git is ignoring is one the interface wrote, so it is
+# adopted into the database once and never read again. The directories stay on
+# disk -- question 1 chose untracked over deleted and this does not revisit
+# that -- and an API added through the interface never makes one at all.
 corpus/*
 evidence/*
 knowledge/*

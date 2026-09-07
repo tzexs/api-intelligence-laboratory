@@ -1,7 +1,12 @@
 # Proposal 0010 — where the record lives
 
-*Status: design, for review. Nothing implemented. This one changes the oldest
-invariant in the project, so it is written before any code rather than beside it.*
+*Status: design, decided in stages. This one changes the oldest invariant in
+the project, so it was written before any code rather than beside it. Steps 1
+to 4 of §5 shipped with
+[Proposal 0013](0013-the-workspace-leaves-the-repository.md) on 2026-09-07:
+everything a customer owns is a row, the corpus is still files in git, and
+§3's materialisation is `lab.apis.materialise`. Step 5, `bench export`, is
+what remains.*
 
 ---
 

@@ -177,31 +177,27 @@ def test_deleting_a_project_takes_its_saved_requests_with_it(
     assert not (project_dir(corpus, project)).exists()
 
 
-def test_a_ds_store_does_not_make_a_delete_look_half_done(
+def test_deleting_a_project_removes_the_record_and_touches_no_file(
     client: TestClient, project: str, corpus: Path
 ):
-    """The real case, found by deleting a real project on a Mac.
+    """What a delete is, now that a project is a row (Proposal 0013 step 3).
 
-    Finder leaves a ``.DS_Store`` in every directory somebody has looked at, and
-    the guard against removing files Forge API did not write was reporting
-    the delete as incomplete because of one. Removing what an operating system
-    littered is not the same as removing somebody's work.
+    This replaces two tests about a guard that no longer has anything to
+    guard. Deleting a project used to remove a directory, and it had to
+    distinguish the files Forge API wrote from the ones somebody else did --
+    a ``.DS_Store`` Finder left behind was making a complete delete report
+    itself as half done. Nothing on disk is the record any more, so the
+    delete removes the row and leaves every file exactly where it was,
+    whoever wrote it.
     """
-    (project_dir(corpus, project) / ".DS_Store").write_bytes(b"\x00")
-    result = client.delete(f"/api/projects/{project}")
-    assert result.status_code == 200
-    assert not project_dir(corpus, project).exists()
+    directory = project_dir(corpus, project)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / ".DS_Store").write_bytes(b"\x00")
+    (directory / "notes.md").write_text("mine", encoding="utf-8")
 
-
-def test_a_file_somebody_actually_wrote_still_stops_the_directory_going(
-    client: TestClient, project: str, corpus: Path
-):
-    """The guard is not weakened: anything unexplained keeps the directory."""
-    (project_dir(corpus, project) / "notes.md").write_text("mine", encoding="utf-8")
-    refused = client.delete(f"/api/projects/{project}")
-    assert refused.status_code == 400
-    assert "did not write" in refused.json()["error"]
-    assert (project_dir(corpus, project) / "notes.md").exists()
+    assert client.delete(f"/api/projects/{project}").status_code == 200
+    assert client.get(f"/api/projects/{project}").status_code == 400
+    assert (directory / "notes.md").read_text("utf-8") == "mine"
 
 
 def test_deleting_an_api_keeps_its_evidence_and_leaves_the_project_standing(

@@ -25,6 +25,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
+from lab.db.records import Records
 from lab.runtime.secrets import SecretRef, SecretStatus, SecretUnavailable, vaults
 from lab.runtime.secrets.registry import (
     build_provider,
@@ -36,7 +37,10 @@ from lab.secrets import SecretCatalogError, browse, provider_catalog
 from lab.secrets.model import DeclaredSecret
 from lab.secrets.registry import (
     SecretRegistryError,
+    adopt_files,
     create_secret,
+    dump_secret,
+    load_secret,
     load_secrets,
     secrets_dir,
 )
@@ -130,18 +134,24 @@ def test_a_declaration_names_a_provider_this_build_implements(client: TestClient
         assert provider in refused.text
 
 
-def test_the_file_on_disk_is_committable(client: TestClient, corpus: Path):
+def test_a_declaration_is_a_row_and_its_export_is_committable(
+    client: TestClient, corpus: Path
+):
     client.post("/api/secrets", json={
         "name": "Yardi SOAP password", "ref": "aws:prod/lab/yardi#password",
         "tags": ["yardi"],
     })
-    path = secrets_dir(corpus) / "yardi-soap-password.yaml"
-    text = path.read_text("utf-8")
-    assert "aws:prod/lab/yardi#password" in text
-    # The header exists to answer the question somebody opening this file has.
+    # A row, not a file (Proposal 0013 step 2) ...
+    assert not secrets_dir(corpus).exists()
+    stored = load_secret(Records.local(corpus), "yardi-soap-password")
+    assert stored.ref == "aws:prod/lab/yardi#password"
+    # ... and what an export of it would say answers the question somebody
+    # opening that file has.
+    text = dump_secret(stored)
     assert "NOT a credential" in text
-    stored = yaml.safe_load(text.split("\n\n", 1)[1])
-    assert set(stored) == {
+    assert "EXPORT ONLY" in text
+    exported = yaml.safe_load(text.split("\n\n", 1)[1])
+    assert set(exported) == {
         "id", "name", "ref", "description", "tags", "notes",
         "created_at", "updated_at",
     }
@@ -149,25 +159,69 @@ def test_the_file_on_disk_is_committable(client: TestClient, corpus: Path):
 
 def test_one_reference_is_one_credential(root: Path):
     """Two names for one reference would be two answers to where it comes from."""
-    create_secret(root, DeclaredSecret(id="a", name="First", ref="env:SHARED"))
+    records = Records.local(root)
+    create_secret(records, DeclaredSecret(id="a", name="First", ref="env:SHARED"))
     with pytest.raises(SecretRegistryError) as exc:
-        create_secret(root, DeclaredSecret(id="b", name="Second", ref="env:SHARED"))
+        create_secret(records, DeclaredSecret(id="b", name="Second", ref="env:SHARED"))
     assert "already declared" in str(exc.value)
-    assert len(load_secrets(root).secrets) == 1
+    assert len(load_secrets(records).secrets) == 1
 
 
 def test_a_duplicate_name_is_refused_rather_than_suffixed(root: Path):
-    create_secret(root, DeclaredSecret(id="a", name="Yardi", ref="env:ONE"))
+    records = Records.local(root)
+    create_secret(records, DeclaredSecret(id="a", name="Yardi", ref="env:ONE"))
     with pytest.raises(SecretRegistryError):
-        create_secret(root, DeclaredSecret(id="b", name="Yardi", ref="env:TWO"))
+        create_secret(records, DeclaredSecret(id="b", name="Yardi", ref="env:TWO"))
 
 
-def test_a_broken_file_is_named_rather_than_hiding_the_whole_list(root: Path):
-    create_secret(root, DeclaredSecret(id="a", name="Good", ref="env:GOOD"))
+def test_a_broken_file_is_named_at_adoption_rather_than_hiding_the_rest(root: Path):
+    """The files a workspace had are taken in once; one that cannot be read is named."""
+    secrets_dir(root).mkdir()
+    (secrets_dir(root) / "good.yaml").write_text(
+        dump_secret(DeclaredSecret(id="good", name="Good", ref="env:GOOD")), "utf-8")
     (secrets_dir(root) / "broken.yaml").write_text("id: broken\nref: ''\n", "utf-8")
-    loaded = load_secrets(root)
-    assert [s.id for s in loaded.secrets] == ["good"]
-    assert any("broken.yaml" in e for e in loaded.errors)
+    records = Records.local(root)
+    report = adopt_files(records, root)
+    assert report.adopted == 1
+    assert any("broken.yaml" in e for e in report.errors)
+    assert [s.id for s in load_secrets(records).secrets] == ["good"]
+
+
+def test_declaring_a_reference_the_corpus_names_lands_on_its_row(
+    client: TestClient, corpus: Path
+):
+    """One reference is one row, whichever came first.
+
+    The mirror creates a `secret_ref` row for every reference an api.yaml
+    names. Declaring that reference afterwards does not make a second row: the
+    declaration lands on the one the corpus made, and undeclaring leaves it
+    there for as long as the API still names it.
+    """
+    from sqlalchemy import func, select
+
+    from lab.db.models import SecretRef
+    from lab.db.sync import sync_workspace
+
+    records = Records.local(corpus)
+    sync_workspace(corpus, records.engine)  # the api.yaml names demo/api-key
+    with records.session() as session:
+        before = session.execute(
+            select(func.count()).select_from(SecretRef)).scalar_one()
+
+    assert client.post("/api/secrets", json={
+        "name": "Demo key", "ref": "demo/api-key"}).status_code == 200
+    with records.session() as session:
+        assert session.execute(
+            select(func.count()).select_from(SecretRef)).scalar_one() == before
+        row = session.execute(
+            select(SecretRef).filter_by(reference="demo/api-key")).scalar_one()
+        assert row.secret_key == "demo-key"
+
+    assert client.delete("/api/secrets/demo-key").status_code == 200
+    with records.session() as session:
+        row = session.execute(
+            select(SecretRef).filter_by(reference="demo/api-key")).scalar_one()
+        assert row.secret_key is None  # merely seen again; the API still names it
 
 
 # ---------------------------------------------------------------------------
@@ -443,13 +497,16 @@ def test_a_project_row_names_the_apis_it_holds(client: TestClient, corpus: Path)
     client.post("/api/projects", json={"name": "Rent roll"})
     client.post("/api/projects/rent-roll/apis", json={"api_id": "demo"})
 
-    # A membership whose API has since left the corpus. Written to the file
-    # rather than posted, because adding one is refused at the boundary — which
-    # is exactly why the dangling case has to be constructed to be tested.
-    path = corpus / "projects" / "rent-roll" / "project.yaml"
-    stored = yaml.safe_load(path.read_text("utf-8"))
-    stored["members"].append({"api": "gone"})
-    path.write_text(yaml.safe_dump(stored), encoding="utf-8")
+    # A membership whose API has since left the corpus. Written through the
+    # registry rather than posted, because adding one is refused at the
+    # boundary — which is exactly why the dangling case has to be constructed.
+    from lab.db.records import Records
+    from lab.projects import registry as projects_mod
+
+    records = Records.local(corpus)
+    projects_mod.save_project(
+        records, projects_mod.load_project(records, "rent-roll").with_member("gone")
+    )
 
     row = client.get("/api/projects").json()["projects"][0]
     assert row["api_count"] == 2

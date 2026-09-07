@@ -25,8 +25,20 @@ import respx
 import yaml
 from fastapi.testclient import TestClient
 
+from lab.apis import registry as apis_mod
 from lab.bench import evidence as evidence_mod
+from lab.db.records import Records
 from lab.workbench.app import create_app
+
+
+def _record(root: Path, api_id: str = "acme_weather"):
+    """What the API row says. An API added here is a row (Proposal 0013 step 4)."""
+    return apis_mod.load_api_record(Records.local(root), api_id)
+
+
+def _api_yaml(root: Path, api_id: str = "acme_weather") -> str:
+    """The ``api.yaml`` the row carries, as text -- what a materialised copy holds."""
+    return yaml.safe_dump(_record(root, api_id).spec, sort_keys=False, allow_unicode=True)
 
 SPEC_HOST = "https://specs.example.invalid"
 API_HOST = "https://api.example.invalid"
@@ -246,8 +258,8 @@ def test_an_uploaded_api_is_created_with_a_local_source_and_no_filename(
     draft = _upload(client, json.dumps(SPEC).encode()).json()
     assert _create(client, draft, project=project).status_code == 200
 
-    written = (root / "corpus" / "acme_weather" / "api.yaml").read_text("utf-8")
-    raw = yaml.safe_load(written)
+    written = _api_yaml(root)
+    raw = _record(root).spec
     assert raw["sources"][0]["local"] is True
     assert raw["sources"][0]["uri"].startswith("sources/openapi-")
     for leaked in ("/Users/", "/home/", "Downloads", "C:\\", ".json\"", "file://"):
@@ -353,8 +365,7 @@ def test_a_host_that_was_not_approved_cannot_be_called(
     assert preview["url"].startswith("https://sandbox.example.invalid")
 
     # And the host that was NOT approved is refused rather than contacted.
-    api_yaml = client.app.state.workbench.root / "corpus" / "acme_weather" / "api.yaml"
-    raw = yaml.safe_load(api_yaml.read_text("utf-8"))
+    raw = _record(client.app.state.workbench.root).spec
     assert raw["allowed_hosts"] == ["sandbox.example.invalid"]
 
 
@@ -463,7 +474,7 @@ def test_an_api_key_is_created_as_a_reference_and_never_a_value(
     assert auth["env_var"] == "ACME_WEATHER_API_KEY"
 
     _create(client, draft, project=project)
-    raw = yaml.safe_load((root / "corpus" / "acme_weather" / "api.yaml").read_text("utf-8"))
+    raw = _record(root).spec
     assert raw["auth"]["secret_ref"] == "acme_weather/api-key"
     assert raw["auth"]["header_name"] == "X-API-Key"
 
@@ -558,8 +569,7 @@ def test_the_budget_of_a_created_api_is_enforced(
 ):
     draft = _analyze(client)
     _create(client, draft, project=project, max_requests=1)
-    spec = yaml.safe_load(
-        (root / "corpus" / "acme_weather" / "api.yaml").read_text("utf-8"))
+    spec = _record(root).spec
     assert spec["budget"]["max_requests"] == 1
 
     run = client.post(
@@ -654,11 +664,9 @@ def test_unselected_operations_are_imported_and_switched_off(
     assert body["endpoint_count"] == 3
     assert body["disabled_count"] == 2
 
-    api_dir = root / "corpus" / body["api_id"]
-    assert len(list((api_dir / "endpoints").glob("*.yaml"))) == 3
-
-    bench = yaml.safe_load((api_dir / "bench.yaml").read_text("utf-8"))
-    assert sorted(bench["disabled"]) == ["get__also_unwanted", "get__unwanted"]
+    record = _record(root, body["api_id"])
+    assert len(record.endpoints) == 3
+    assert sorted(record.bench["disabled"]) == ["get__also_unwanted", "get__unwanted"]
 
 
 def test_sending_no_selection_still_enables_everything(
@@ -673,4 +681,4 @@ def test_sending_no_selection_still_enables_everything(
     body = _create(client, draft).json()
 
     assert body["disabled_count"] == 0
-    assert not (root / "corpus" / body["api_id"] / "bench.yaml").exists()
+    assert _record(root, body["api_id"]).bench is None

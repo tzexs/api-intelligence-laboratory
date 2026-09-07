@@ -15,10 +15,19 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-import yaml
 from fastapi.testclient import TestClient
 
 from lab.workbench.app import create_app
+
+
+def _stored_api(root, api_id: str):
+    """What the API row says. An API added through the interface is a row
+    (Proposal 0013 step 4), so this is where its ``api.yaml`` lives now."""
+    from lab.apis import registry as apis_mod
+    from lab.db.records import Records
+
+    return apis_mod.load_api_record(Records.local(root), api_id)
+
 
 
 @pytest.fixture
@@ -51,7 +60,7 @@ def test_an_api_can_be_created_with_no_document(client: TestClient, root: Path):
     assert body["api_id"] == "yardi_manual"
     assert body["endpoint_count"] == 0
 
-    raw = yaml.safe_load((root / "corpus" / "yardi_manual" / "api.yaml").read_text("utf-8"))
+    raw = _stored_api(root, "yardi_manual").spec
     # Empty rather than a fabricated source declaration: nothing was acquired,
     # and `lab acquire` must not be pointed at a URI that was never fetched.
     assert raw["sources"] == []
@@ -87,10 +96,7 @@ def test_a_soap_endpoint_can_be_described_by_hand(client: TestClient, root: Path
     assert response.status_code == 200, response.text
     endpoint_id = response.json()["endpoint_id"]
 
-    raw = yaml.safe_load(
-        (root / "corpus" / "yardi_manual" / "endpoints" / f"{endpoint_id}.yaml")
-        .read_text("utf-8")
-    )
+    raw = _stored_api(root, "yardi_manual").endpoints[endpoint_id]
     assert raw["source"]["kind"] == "manual"
     assert raw["operation"]["method"] == "POST"
     # SOAPAction is a header and the one a SOAP endpoint cannot be called

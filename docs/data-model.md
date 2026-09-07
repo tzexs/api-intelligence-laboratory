@@ -11,11 +11,20 @@ last section lists where the two no longer agree.*
 
 > **The filesystem is the record. The database is a mirror of it.**
 
-`corpus/`, `connections/`, `datasets/`, `projects/`, `profiles/`, `runs/` and
-`evidence/` are the truth. `lab/db/sync.py` reads them into tables and never
-writes back — and nothing in Forge API reads a row to decide anything. A database
-that is empty, stale or entirely absent changes **what we can ask**, never what
-the instrument does.
+`corpus/`, `runs/` and `evidence/` are the truth.
+`lab/db/sync.py` reads them into tables and never writes back — and nothing in
+Forge API reads a row to decide anything. A database that is empty, stale or
+entirely absent changes **what we can ask**, never what the instrument does.
+
+**And the exception is now most of the schema.** Since
+[Proposal 0013](proposals/0013-the-workspace-leaves-the-repository.md) every
+workspace object is the record — `connection`, `dataset`, `auth_profile`, a
+declared `secret_ref`, `project`, `project_api`, `project_destination`,
+`saved_request`, `plan`, and an `api` whose `origin` is `workspace` — written
+by their registries, attributed, never files. The sync counts them, settles
+the ids that point at the corpus, and changes nothing else. What it still
+mirrors is the research corpus, the people and the evidence tree, and the rule
+above holds for those: the research record does not move.
 
 That is why the schema can be discussed calmly: getting a column wrong here
 costs a re-sync, not a migration and not a data loss.
@@ -38,12 +47,14 @@ Everything else in the model exists so those two are answerable without guessing
 because only an `INTEGER PRIMARY KEY` gets the rowid alias that makes
 autoincrement work — one machine and one product, same code.
 
-**`workspace_id` is on seven tables and deliberately nowhere else.** `api`,
-`project`, `secret_ref`, `auth_profile`, `connection`, `run`, `input_event` —
-the tables a query ever *starts from*. Every other row reaches its workspace
-through its parent, and therefore **cannot end up in a different one**. The trade
-is a join on deep queries; what it buys is that the disagreement is not
-representable.
+**`workspace_id` is on nine tables and deliberately nowhere else.** `api`,
+`project`, `secret_ref`, `auth_profile`, `connection`, `dataset`, `run`,
+`input_event`, `change_event` — the tables a query ever *starts from*. Every
+other row reaches its workspace through its parent, and therefore **cannot end
+up in a different one**. The trade is a join on deep queries; what it buys is
+that the disagreement is not representable. `dataset` joined the list when it
+became the record (Proposal 0013): "every dataset in the workspace" is a query
+that starts there.
 
 **No column can hold a credential.** Not "we are careful not to put one there" —
 there is no field shaped like a value. `secret_ref.reference` is a reference,
@@ -59,7 +70,7 @@ nowhere else.
 ![The Forge API schema as an isolation tree](data-model.svg)
 
 Two kinds of edge, and the distinction is the design. **Solid** is ownership: a
-row's workspace is its parent's workspace, which is why only the seven tables
+row's workspace is its parent's workspace, which is why only the tables
 marked ◆ carry `workspace_id` at all. **Dashed** is a reference that is allowed
 to dangle — the id goes NULL and the slug survives, so "this project references
 an API that is gone" stays representable rather than lost. `saved_request` →
@@ -211,6 +222,11 @@ One place work happens. **The unit isolation is enforced on.**
 | `root_path` | text | nullable. Where this workspace's files are, when it mirrors a filesystem workspace |
 
 ### `workspace_member`
+Since Proposal 0013 §5.4 this is what a request scopes to: the middleware
+resolves the signed-in person to their workspace through this table, and the
+first account on an installation becomes a member of the one that is already
+there so nothing made before anybody signed up appears to be lost.
+
 One person's standing in one workspace. `(workspace_id, user_id)` **UK** —
 one person, several workspaces, different privileges in each.
 
@@ -226,9 +242,32 @@ A credential reference. **Never a credential.**
 | `workspace_id` | bigint FK | isolation boundary |
 | `reference` | text | `env:SNOWFLAKE_PASSWORD`, `aws:path#key`. **UK** with `workspace_id` |
 | `provider` | varchar(32) | `env` \| `aws` \| `azure` \| `gcp` \| `databricks` \| `snowflake` |
-| `name` | text | nullable |
+| `secret_key` | varchar(80) | nullable. The declaration's id; **UK** with `workspace_id`. NULL for a reference merely seen |
+| `name`, `description`, `notes` | text | nullable. The declaration |
+| `tags` | json | nullable |
+| `updated_at` | timestamptz | nullable; set by a declaration |
+
+One row per reference anything names, created on first sight. Since
+[Proposal 0013](proposals/0013-the-workspace-leaves-the-repository.md) step 2
+a *declaration* is the same row with `secret_key` set — the record, written by
+`lab.secrets.registry`, attributed, never a file — so one reference can never
+be two rows, and "declared" is a predicate rather than a second table.
+Undeclaring clears those columns and keeps the row while an API or a profile
+still names the reference.
 
 ### `api`
+`origin` is `corpus` or `workspace`, and the two are exclusive
+([Proposal 0013](proposals/0013-the-workspace-leaves-the-repository.md) step
+4): a `corpus` row is the mirror it has always been, regenerated by the sync
+from `corpus/<id>/`; a `workspace` row is the record — somebody added the API
+through the interface, it is attributed to them, and nothing about it is in
+git. `spec` and `bench` carry the `api.yaml` and `bench.yaml` documents for a
+workspace API, and `endpoint.definition` each endpoint's, all as JSON. The
+columns beside them are the projection a query starts from, read off the
+document so the two cannot disagree. `lab.apis.materialise` writes them back
+out as a directory when something runs, which is how the runner keeps one way
+to read an API.
+
 One API's configuration — the corpus entry, mirrored.
 
 | column | type | note |
@@ -296,8 +335,19 @@ What we can present to an API, by reference.
 | `profile_key` | varchar(80) | **UK** with `workspace_id` |
 | `type` | varchar(40) | `bearer`, `api_key_header`, `oauth2_client_credentials`, … |
 | `category` | varchar(16) | `source` \| `destination` \| `both` |
-| `bound_api_id` | bigint FK → `api` (SET NULL) | nullable |
-| `secret_ref_id` | bigint FK → `secret_ref` (SET NULL) | nullable |
+| `parameter`, `scheme`, `scopes` | text, varchar(40), json | what a header, query or OAuth profile carries |
+| `secret_ref` | text | nullable. The reference the profile *says* — a string, never a value |
+| `secret_ref_id` | bigint FK → `secret_ref` (SET NULL) | nullable; resolved from `secret_ref` at write time, the row created on first sight |
+| `bound_api_key` | varchar(80) | nullable. The API the profile *says* it is bound to |
+| `bound_api_id` | bigint FK → `api` (SET NULL) | nullable; resolved from `bound_api_key` when the corpus has been mirrored, and settled by the sync when it is mirrored later |
+| `description`, `notes` | text | nullable |
+| `tags` | json | nullable |
+| `updated_at` | timestamptz | |
+
+**The record, not a mirror**, since Proposal 0013 step 2 — written by
+`lab.profiles.registry`, attributed, with a `change_event` per write. The
+strings are what the profile says; the two ids are what the database can
+resolve them to, and either may be NULL without the profile being wrong.
 
 ### `connection`
 How a system is reached. **One table for both directions.**
@@ -310,6 +360,13 @@ How a system is reached. **One table for both directions.**
 | `type` | varchar(32) | `snowflake` \| `http` |
 | `config` | json | account, user, warehouse, database, schema, role. **No credential** |
 | `secret_ref` | text | nullable. A reference, never a value — and note it is a *string*, not an FK to `secret_ref`: a connection names its own credential |
+| `description`, `notes` | text | nullable. What the file carried and the mirror never copied; here since the row became the record (0013) |
+| `updated_at` | timestamptz | |
+
+**This table is the record, not a mirror** (Proposal 0013). The registry
+writes it, `created_by_id` and `updated_by_id` are filled from the session,
+and every write has a `change_event`. The sync counts these rows and never
+touches them.
 
 There was briefly a separate `destination` table. It went when the file model
 merged, for the reason the merge happened at all: keeping them apart made
@@ -323,12 +380,15 @@ One saved SQL query, and the connection it runs on.
 
 | column | type | note |
 |---|---|---|
+| `workspace_id` | bigint FK | isolation boundary — the eighth table to carry it, see below |
 | `connection_id` | bigint FK → `connection` (CASCADE) | **NOT NULL** |
-| `dataset_key` | varchar(80) | **UK** with `connection_id` |
+| `dataset_key` | varchar(80) | **UK** with `workspace_id` |
 | `sql` | text | must begin `SELECT` or `WITH`, single statement |
-| `description` | text | nullable |
+| `description`, `notes` | text | nullable |
+| `updated_at` | timestamptz | |
 
-Two things worth knowing.
+The record, not a mirror, since Proposal 0013 — the same as `connection`
+above. Two things worth knowing.
 
 **The name used to collide.** `dataset` had an older, unrelated sense in this
 schema — `plan.dataset_path`, the JSON path inside an API response where records
@@ -336,12 +396,15 @@ live (`$.data`). That column is `record_path` now (§12, question 4). The table
 name stays plain because that is what somebody writing SQL reaches for; the
 Python class is `SourceDataset`.
 
-**`connection_id` is the one place this mirror departs from "a reference may
-dangle".** Everywhere else a deleted parent leaves a NULL id and a surviving
-slug. Here it cascades, because a dataset without a connection cannot run, cannot
-resolve its columns, and would still be offered as a pipeline source. The service
-refuses to delete a connection that has datasets; the cascade is the mirror
-agreeing with that, not a second policy.
+**`connection_id` is the one place this schema departs from "a reference may
+dangle", and it is a decision rather than an accident.** The service once
+refused to delete a connection with datasets, then briefly let the reference
+dangle so a dataset would keep its SQL; the owner settled it on 2026-09-07
+(Proposal 0013 §5): a dataset is a query *on a connection*, and it goes with
+it. The database cascades, and the interface names the datasets before the
+click and after. `workspace_id` is here because a record is queried by
+tenant — "every dataset in the workspace" starts at this table, and the
+isolation policy filters on the column rather than through a join.
 
 ---
 
@@ -350,22 +413,30 @@ agreeing with that, not a second policy.
 ### `project`
 An investigation. `status` (`active` \| `paused`) **carries the pause lock**, and
 it is checked where a request is sent rather than where a button is drawn.
-`project_key` **UK** with `workspace_id`. `tags` json.
+`project_key` **UK** with `workspace_id`. `tags` json, `notes` text.
+
+The record since Proposal 0013 step 3, and the parent of four tables that go
+with it: deleting a project deletes its memberships, its destination
+references, its saved requests and its plans, and leaves every run alone —
+a run recorded what actually happened, and deleting whoever asked cannot make
+it un-happen.
 
 ### `project_api`
-A project referencing an API — a reference, never a copy.
+A project referencing an API — a reference, never a copy. **UK** on
+(`project_id`, `api_key`), and `notes` beside `added_at`.
 
 `api_id` is **nullable** (SET NULL), because a project is allowed to reference an
 API that is no longer in the corpus. That is a state to render, not an error to
 raise. `api_key` is stored beside the FK so the slug survives the id going NULL:
 **"this project references an API that is gone" is representable rather than
-lost.** The same pattern appears on `run`.
+lost.** The same pattern appears on `run`, and on every pointer the record grew
+in step 3.
 
 ### `project_destination`
-A project referencing a connection it writes to. `destination_id` points at
-`connection` — a destination *is* a connection with `direction='destination'` —
-and the column keeps its name because that is what the project files and the plan
-screens call it.
+A project referencing a connection it writes to. **UK** on (`project_id`,
+`destination_key`). `destination_id` points at `connection` — a destination *is*
+a connection with `direction='destination'` — and the column keeps its name
+because that is what the plan screens call it.
 
 ### `saved_request`
 The caller layer, persisted. **Never a snapshot of the endpoint.**
@@ -373,16 +444,19 @@ The caller layer, persisted. **Never a snapshot of the endpoint.**
 | column | type | note |
 |---|---|---|
 | `project_id` | bigint FK → `project` (CASCADE) | |
-| `endpoint_id` | bigint FK → `endpoint` (SET NULL) | nullable |
 | `request_key` | varchar(120) | **UK** with `project_id` |
-| `api_key`, `endpoint_key` | | natural keys kept beside the FKs |
-| `auth_profile_id` | bigint FK (SET NULL) | nullable |
+| `name`, `description` | text | |
+| `api_key`, `endpoint_key`, `target_key`, `auth_profile_key` | varchar | what the request *says*. `target_key` NULL means the API's own configuration, explicitly |
+| `endpoint_id` | bigint FK → `endpoint` (SET NULL) | nullable; resolved from the two keys above |
+| `auth_profile_id` | bigint FK (SET NULL) | nullable; resolved from `auth_profile_key` |
 | `parameters`, `headers` | json | credential-shaped header names are refused before they arrive |
 | `accept` | varchar(120) | |
+| `body`, `date_window`, `experiments`, `experiment_config` | json | the rest of the caller layer, which the mirror never carried |
 
 "Never a snapshot" is the point: it stores what the *caller* chose, so
 re-importing a spec corrects every saved request at once instead of leaving a
-hundred stale copies of an endpoint definition.
+hundred stale copies of an endpoint definition. The record since Proposal 0013
+step 3, with the string-before-id rule the pointers all follow.
 
 ### `plan`
 A source, a destination, and the decision a person confirmed.
@@ -390,10 +464,14 @@ A source, a destination, and the decision a person confirmed.
 | column | type | note |
 |---|---|---|
 | `plan_key` | varchar(120) | **UK** with `project_id` |
-| `saved_request_id` | bigint FK (SET NULL) | nullable |
-| `destination_id` | bigint FK → `connection` (SET NULL) | nullable |
+| `name`, `description`, `notes` | text | |
+| `saved_request_key` | varchar(120) | **NOT NULL** — a plan with no source could never resolve into anything, and the registry refuses one |
+| `saved_request_id` | bigint FK (SET NULL) | nullable; resolved from the key |
+| `destination_key` | varchar(80) | nullable: a plan with no destination chosen yet is an ordinary draft |
+| `destination_id` | bigint FK → `connection` (SET NULL) | nullable; resolved from the key |
 | `record_path` | text | **what the user confirmed, not what we concluded** |
 | `destination_table` | text | |
+| `updated_at` | timestamptz | |
 
 ---
 
