@@ -22,6 +22,7 @@ from lab.warehouse.base import (
     OK,
     PROBE,
     UNSUPPORTED,
+    AuthMethod,
     Credential,
     CredentialUnavailable,
     Dialect,
@@ -64,6 +65,7 @@ def catalog() -> list[dict]:
 
 
 __all__ = [
+    "AuthMethod",
     "BLOCKED",
     "FAILED",
     "OK",

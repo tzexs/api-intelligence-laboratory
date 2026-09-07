@@ -99,8 +99,19 @@ def test_connection(
             f"connection can be attempted",
         )
 
+    method = spec.method(connection.config.get("auth_method"))
+    if method.interactive:
+        return _blocked(
+            connection,
+            f"{method.label} needs a browser on the machine running Forge API, and a "
+            f"server has none. Use a method a service can complete: "
+            f"{', '.join(m.label for m in spec.auth_methods if not m.interactive)}",
+        )
+
     try:
-        credential = credential_for(connection.secret_ref, resolve_secret=resolve_secret)
+        credential = credential_for(
+            connection.secret_ref, resolve_secret=resolve_secret, required=method.needs_secret
+        )
     except CredentialUnavailable as exc:
         return _blocked(connection, str(exc))
 

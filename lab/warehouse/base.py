@@ -14,8 +14,17 @@ this module asks the record and never the name.
 secret lives in ``secret_ref`` and resolves it once, at the moment of connecting,
 behind a redactor armed before the driver is imported. What the secret *is*
 differs — a password, a personal access token, a service-account key — and each
-warehouse says which, so the form can ask for the right thing and the redactor
-knows what to hide.
+:class:`AuthMethod` says which, so the form can ask for the right thing and the
+redactor knows what to hide. A method may need no secret at all (a managed
+identity, application-default credentials, an AWS profile), or more than one
+(a private key and its passphrase, an access key and a session token): the
+extras are *references* in the configuration, resolved the same way and hidden
+the same way at the moment of connecting, and never values.
+
+**Every method a driver documents is listed, and not every one can run here.**
+A browser sign-in needs a browser on the machine the server is not; those
+methods are marked interactive, offered so the answer to "does it support X" is
+honest, and refused with a sentence rather than a hang.
 
 **Four outcomes, not two.** ``ok`` and ``failed`` are the obvious pair.
 ``blocked`` means Forge API declined to try — no reference, no secret, missing
@@ -60,22 +69,56 @@ class CredentialUnavailable(RuntimeError):
 
 @dataclass(frozen=True)
 class Credential:
-    """A resolved secret and a redactor that already knows it.
+    """A resolved secret, a redactor that already knows it, and the way to more.
 
-    The two travel together on purpose. A secret without its redactor is a value
-    somebody has to remember to scrub, and "somebody has to remember" is how a
-    credential ends up in a log. ``password`` is the field's name for history's
-    sake; for some warehouses it is a token or a key.
+    The three travel together on purpose. A secret without its redactor is a
+    value somebody has to remember to scrub, and "somebody has to remember" is
+    how a credential ends up in a log. ``password`` is the field's name for
+    history's sake; for some methods it is a token, a key, or empty. A method
+    that names a second secret — a passphrase, a session token, a certificate —
+    gets it through :meth:`resolve`, which hides it before returning it.
     """
 
     password: str
     redactor: Redactor
+    resolver: Callable[[str], str | None] | None = None
+
+    def resolve(self, reference: str | None) -> str | None:
+        """Another secret this connection names, resolved and hidden the same way.
+
+        ``None`` for an empty reference, so an optional passphrase is simply
+        not given. Anything that resolves is registered with the redactor
+        before it is returned.
+
+        :raises CredentialUnavailable: when the reference will not resolve.
+        """
+        if not reference:
+            return None
+        resolver = self.resolver
+        if resolver is None:  # pragma: no cover - exercised via injection in tests
+            from lab.runtime.secrets import default_resolver  # noqa: PLC0415
+
+            resolver = default_resolver().resolve
+        try:
+            value = resolver(reference)
+        except Exception as exc:
+            raise CredentialUnavailable(
+                f"the credential behind {reference!r} could not be resolved: "
+                f"{self.redactor.text(f'{type(exc).__name__}: {exc}')}. Nothing was sent"
+            ) from exc
+        if not value:
+            raise CredentialUnavailable(
+                f"no value is available at {reference!r}. Nothing was sent"
+            )
+        self.redactor.register(value)
+        return value
 
 
 def credential_for(
     secret_ref: str | None,
     *,
     resolve_secret: Callable[[str], str | None] | None = None,
+    required: bool = True,
 ) -> Credential:
     """Resolve ``secret_ref``, and arm a redactor with what comes back.
 
@@ -84,15 +127,13 @@ def credential_for(
     Whether the entity is configured enough to attempt anything is the caller's
     decision — those refusals need to name the thing being connected.
 
+    ``required=False`` is for a method that needs no secret of its own: a
+    managed identity, application-default credentials, an AWS profile. The
+    credential then carries an empty password and a redactor that is still
+    armed by whatever :meth:`Credential.resolve` is asked for later.
+
     :raises CredentialUnavailable: with a detail already safe to display.
     """
-    if not secret_ref:
-        raise CredentialUnavailable(
-            "no credential reference is set on this connection, so there is no "
-            "secret to present. This is a configuration gap, not a failure to "
-            "connect"
-        )
-
     resolver = resolve_secret
     if resolver is None:  # pragma: no cover - exercised via injection in tests
         from lab.runtime.secrets import default_resolver  # noqa: PLC0415
@@ -102,6 +143,16 @@ def credential_for(
     # A fresh redactor per call. It is armed below with this secret and nothing
     # else, so it cannot outlive the value it exists to hide.
     redactor = Redactor()
+
+    if not secret_ref:
+        if not required:
+            return Credential(password="", redactor=redactor, resolver=resolver)
+        raise CredentialUnavailable(
+            "no credential reference is set on this connection, so there is no "
+            "secret to present. This is a configuration gap, not a failure to "
+            "connect"
+        )
+
     try:
         secret = resolver(secret_ref)
     except Exception as exc:
@@ -118,7 +169,63 @@ def credential_for(
     # Registered before the driver exists, so a driver exception that quotes the
     # secret cannot carry it out of the calling function.
     redactor.register(secret)
-    return Credential(password=secret, redactor=redactor)
+    return Credential(password=secret, redactor=redactor, resolver=resolver)
+
+
+@dataclass(frozen=True)
+class AuthMethod:
+    """One way a warehouse accepts a credential, as its driver documents it.
+
+    A method adds configuration keys to the warehouse's own — a client id, a
+    region, an identity provider — and says what ``secret_ref`` points at, or
+    that it points at nothing. Keys ending in ``_ref`` are references to further
+    secrets, resolved at the moment of connecting; a value never sits in a
+    configuration file under any name.
+    """
+
+    #: The ``auth_method`` a connection carries. Stable, in the files.
+    id: str
+    label: str
+    required: tuple[str, ...] = ()
+    optional: tuple[str, ...] = ()
+    #: Configuration keys whose value is a *reference* to a further secret.
+    references: tuple[str, ...] = ()
+    help: dict[str, str] = field(default_factory=dict)
+    placeholders: dict[str, str] = field(default_factory=dict)
+    #: What ``secret_ref`` points at: ``password``, ``personal access token``,
+    #: ``private key (PEM)``... ``None`` when the method needs no secret of its
+    #: own, and the form then has no reference to ask for.
+    secret_kind: str | None = "password"
+    secret_placeholder: str = ""
+    secret_help: str = ""
+    #: Needs a browser on this machine. Listed so the answer to "does it
+    #: support X" is honest; refused at the moment of connecting, by name.
+    interactive: bool = False
+    notes: str = ""
+
+    @property
+    def keys(self) -> frozenset[str]:
+        return frozenset(self.required + self.optional + self.references)
+
+    @property
+    def needs_secret(self) -> bool:
+        return self.secret_kind is not None
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "label": self.label,
+            "required": list(self.required),
+            "optional": list(self.optional),
+            "references": list(self.references),
+            "help": dict(self.help),
+            "placeholders": dict(self.placeholders),
+            "secret_kind": self.secret_kind,
+            "secret_placeholder": self.secret_placeholder,
+            "secret_help": self.secret_help,
+            "interactive": self.interactive,
+            "notes": self.notes,
+        }
 
 
 @dataclass(frozen=True)
@@ -178,19 +285,18 @@ class Warehouse:
     query_required: tuple[str, ...]
     #: One sentence per key, for the form.
     help: dict[str, str]
-    #: What the secret behind ``secret_ref`` is: ``password``, ``personal
-    #: access token``, ``service-account key``. The form's label.
-    secret_kind: str
-    secret_placeholder: str
-    secret_help: str
-    #: The keyword the driver takes the secret under. An injected ``connect`` in
-    #: a test receives it under this name too, so a fake sees what the driver
-    #: would.
+    #: The keyword the driver takes the primary secret under. An injected
+    #: ``connect`` in a test receives it under this name too, so a fake sees
+    #: what the driver would.
     secret_parameter: str
-    #: ``(config, secret)`` to an open DB-API connection. Imports the driver
-    #: inside, so an ``ImportError`` here means ``unsupported``.
-    connect: Callable[[dict[str, Any], str], Any]
+    #: ``(config, credential)`` to an open DB-API connection, dispatching on
+    #: ``config["auth_method"]``. Imports the driver inside, so an
+    #: ``ImportError`` here means ``unsupported``.
+    connect: Callable[[dict[str, Any], Credential], Any]
     dialect: Dialect
+    #: Every way the driver documents to present a credential. The first is
+    #: the default, and what a connection written before methods existed uses.
+    auth_methods: tuple[AuthMethod, ...]
     #: A statement run before the person's query — a timeout, a tag — or
     #: ``None`` where the system offers nothing worth setting.
     session_setup_sql: Callable[[str], str | None] = lambda tag: None
@@ -200,9 +306,47 @@ class Warehouse:
     #: A paragraph for the guide: what is worth knowing before the first test.
     notes: str = ""
 
+    def __post_init__(self) -> None:
+        if not self.auth_methods:
+            raise ValueError(f"{self.id}: a warehouse needs at least one auth method")
+
     @property
     def keys(self) -> frozenset[str]:
+        """The warehouse's own keys, before any method adds its own."""
         return frozenset(self.required + self.optional)
+
+    @property
+    def default_method(self) -> AuthMethod:
+        return self.auth_methods[0]
+
+    def method(self, method_id: str | None) -> AuthMethod:
+        """The method a connection names, the default when it names none."""
+        if not method_id:
+            return self.default_method
+        for candidate in self.auth_methods:
+            if candidate.id == method_id:
+                return candidate
+        raise LookupError(
+            f"unknown auth_method {method_id!r} for {self.id}; known: "
+            f"{[m.id for m in self.auth_methods]}"
+        )
+
+    def keys_for(self, method: AuthMethod) -> frozenset[str]:
+        """Everything a connection using ``method`` may carry in ``config``."""
+        return self.keys | {"auth_method"} | method.keys
+
+    # The default method's answers, by the names the interface learnt first.
+    @property
+    def secret_kind(self) -> str | None:
+        return self.default_method.secret_kind
+
+    @property
+    def secret_placeholder(self) -> str:
+        return self.default_method.secret_placeholder
+
+    @property
+    def secret_help(self) -> str:
+        return self.default_method.secret_help
 
     def installed(self) -> bool:
         """Whether the driver can be imported in this build."""
@@ -233,6 +377,7 @@ class Warehouse:
             "secret_kind": self.secret_kind,
             "secret_placeholder": self.secret_placeholder,
             "secret_help": self.secret_help,
+            "auth_methods": [m.describe() for m in self.auth_methods],
             "record_type": self.dialect.record_type,
             "notes": self.notes,
         }
@@ -256,10 +401,11 @@ def open_session(
     """
     if connect is not None:
         return connect(**{**config, warehouse.secret_parameter: credential.password})
-    return warehouse.connect(config, credential.password)
+    return warehouse.connect(config, credential)
 
 
 __all__ = [
+    "AuthMethod",
     "BLOCKED",
     "FAILED",
     "OK",

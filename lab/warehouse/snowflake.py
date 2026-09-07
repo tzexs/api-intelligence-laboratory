@@ -22,6 +22,7 @@ from lab.warehouse.base import (
     OK,
     PROBE,
     UNSUPPORTED,
+    AuthMethod,
     Credential,
     CredentialUnavailable,
     Dialect,
@@ -80,10 +81,140 @@ def type_name(code: Any) -> str:
         return str(code)
 
 
-def _connect(config: dict[str, Any], secret: str) -> Any:  # pragma: no cover - needs the driver
+#: The keys that describe the session rather than the credential.
+SESSION_KEYS: tuple[str, ...] = ("account", "user", "warehouse", "database", "schema", "role")
+
+
+def _private_key(pem: str, passphrase: str | None) -> Any:
+    """A PEM private key, as the object the connector's key-pair path takes.
+
+    The connector reads a *file* for key-pair sign-in; a secret here is a value,
+    so the PEM is parsed with the same library the connector uses and handed
+    over as a key. A PEM copied into an environment variable often carries
+    literal ``\\n`` where its line breaks were; those are put back.
+    """
+    from cryptography.hazmat.primitives import serialization  # noqa: PLC0415
+
+    text = pem.replace("\\n", "\n").strip().encode("utf-8")
+    return serialization.load_pem_private_key(
+        text, password=passphrase.encode("utf-8") if passphrase else None
+    )
+
+
+def _connect(  # pragma: no cover - needs the driver
+    config: dict[str, Any], credential: Credential
+) -> Any:
     import snowflake.connector  # noqa: PLC0415  (optional extra, imported on use)
 
-    return snowflake.connector.connect(**config, password=secret)
+    method = config.get("auth_method") or "password"
+    parameters: dict[str, Any] = {k: v for k, v in config.items() if k in SESSION_KEYS}
+    if method == "password":
+        parameters["password"] = credential.password
+    elif method == "okta":
+        parameters["authenticator"] = config["okta_url"]
+        parameters["password"] = credential.password
+    elif method == "key_pair":
+        parameters["authenticator"] = "SNOWFLAKE_JWT"
+        parameters["private_key"] = _private_key(
+            credential.password, credential.resolve(config.get("passphrase_ref"))
+        )
+    elif method == "oauth_token":
+        parameters["authenticator"] = "oauth"
+        parameters["token"] = credential.password
+    elif method == "pat":
+        parameters["authenticator"] = "PROGRAMMATIC_ACCESS_TOKEN"
+        parameters["token"] = credential.password
+    elif method == "oauth_client_credentials":
+        parameters["authenticator"] = "OAUTH_CLIENT_CREDENTIALS"
+        parameters["oauth_client_id"] = config["oauth_client_id"]
+        parameters["oauth_client_secret"] = credential.password
+        parameters["oauth_token_request_url"] = config["oauth_token_request_url"]
+        if config.get("oauth_scope"):
+            parameters["oauth_scope"] = config["oauth_scope"]
+    elif method == "workload_identity":
+        parameters["authenticator"] = "WORKLOAD_IDENTITY"
+        parameters["workload_identity_provider"] = config["workload_identity_provider"]
+        if credential.password:
+            parameters["token"] = credential.password
+    elif method == "external_browser":
+        parameters["authenticator"] = "externalbrowser"
+    else:
+        raise LookupError(f"unknown auth_method {method!r} for snowflake")
+    return snowflake.connector.connect(**parameters)
+
+
+AUTH_METHODS: tuple[AuthMethod, ...] = (
+    AuthMethod(
+        id="password", label="Password",
+        secret_kind="password", secret_placeholder="env:SNOWFLAKE_PASSWORD",
+        secret_help="The password of the user above.",
+    ),
+    AuthMethod(
+        id="key_pair", label="Key pair (JWT)",
+        references=("passphrase_ref",),
+        help={"passphrase_ref": "Optional. Where the private key's passphrase lives, "
+                                "if the key is encrypted."},
+        placeholders={"passphrase_ref": "env:SNOWFLAKE_KEY_PASSPHRASE"},
+        secret_kind="private key (PEM)", secret_placeholder="env:SNOWFLAKE_PRIVATE_KEY",
+        secret_help="The user's RSA private key, PEM, whole. Register the matching "
+                    "public key on the user with ALTER USER ... SET RSA_PUBLIC_KEY.",
+        notes="Snowflake's recommended method for a service: no password to rotate "
+              "in two places, and MFA does not apply.",
+    ),
+    AuthMethod(
+        id="pat", label="Programmatic access token",
+        secret_kind="programmatic access token", secret_placeholder="env:SNOWFLAKE_PAT",
+        secret_help="A programmatic access token generated for the user, with its "
+                    "own expiry and role restriction.",
+    ),
+    AuthMethod(
+        id="oauth_token", label="OAuth access token",
+        secret_kind="OAuth access token", secret_placeholder="env:SNOWFLAKE_OAUTH_TOKEN",
+        secret_help="An access token from Snowflake's own OAuth or an external "
+                    "provider, obtained elsewhere; Forge API does not refresh it.",
+    ),
+    AuthMethod(
+        id="oauth_client_credentials", label="OAuth client credentials",
+        required=("oauth_client_id", "oauth_token_request_url"),
+        optional=("oauth_scope",),
+        help={
+            "oauth_client_id": "The client id of the OAuth application.",
+            "oauth_token_request_url": "The provider's token endpoint.",
+            "oauth_scope": "Optional. The scope to request; the provider's default otherwise.",
+        },
+        placeholders={"oauth_token_request_url": "https://login.example.com/oauth2/v2.0/token"},
+        secret_kind="OAuth client secret", secret_placeholder="env:SNOWFLAKE_OAUTH_CLIENT_SECRET",
+        secret_help="The client secret; the connector fetches a token with it before "
+                    "every session.",
+    ),
+    AuthMethod(
+        id="okta", label="Okta (native SSO)",
+        required=("okta_url",),
+        help={"okta_url": "Your Okta account URL, e.g. https://acme.okta.com."},
+        placeholders={"okta_url": "https://acme.okta.com"},
+        secret_kind="Okta password", secret_placeholder="env:SNOWFLAKE_OKTA_PASSWORD",
+        secret_help="The password of the Okta user named above. Snowflake talks to "
+                    "Okta directly; no browser is involved.",
+    ),
+    AuthMethod(
+        id="workload_identity", label="Workload identity federation",
+        required=("workload_identity_provider",),
+        help={"workload_identity_provider": "AWS, AZURE, GCP or OIDC: whose identity this "
+                                            "process runs under."},
+        placeholders={"workload_identity_provider": "AWS"},
+        secret_kind=None,
+        secret_help="No secret for AWS, AZURE and GCP: the connector reads the "
+                    "platform's own identity. For OIDC, put the token behind the "
+                    "reference.",
+        notes="For OIDC a secret reference is still needed, holding the identity token.",
+    ),
+    AuthMethod(
+        id="external_browser", label="Browser (SSO)",
+        secret_kind=None, interactive=True,
+        notes="Opens the identity provider in a browser on the machine running "
+              "the connector, which the server is not.",
+    ),
+)
 
 
 WAREHOUSE = Warehouse(
@@ -105,9 +236,6 @@ WAREHOUSE = Warehouse(
                 "Snowflake rather than by us.",
     },
     placeholders={"account": "ab12345.eu-west-1"},
-    secret_kind="password",
-    secret_placeholder="env:SNOWFLAKE_PASSWORD",
-    secret_help="The password of the user above.",
     secret_parameter="password",
     connect=_connect,
     dialect=Dialect(
@@ -118,6 +246,7 @@ WAREHOUSE = Warehouse(
         json_expression="PARSE_JSON({p})",
         select_from_values=True,
     ),
+    auth_methods=AUTH_METHODS,
     session_setup_sql=session_setup_sql,
     type_name=type_name,
     notes="Records land in a VARIANT column. Setting up the user, the role and the "
@@ -136,12 +265,14 @@ def open_session(
 
 
 __all__ = [
+    "AUTH_METHODS",
     "BLOCKED",
     "FAILED",
     "FIELD_TYPE_NAMES",
     "OK",
     "PROBE",
     "QUERY_TAG_PREFIX",
+    "SESSION_KEYS",
     "STATEMENT_TIMEOUT_SECONDS",
     "UNSUPPORTED",
     "USABLE_PROFILE_TYPES",

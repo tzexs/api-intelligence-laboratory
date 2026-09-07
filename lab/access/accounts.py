@@ -40,7 +40,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from lab.access.model import ADMIN, USER, slugify
+from lab.access.model import ADMIN, ROLES, USER, slugify
 from lab.access.registry import AccessError
 from lab.access.session import hash_password, verify_password
 
@@ -117,12 +117,16 @@ class Account:
 
 
 def _account(row: Any) -> Account:
+    # `user` was the name before the vocabulary existed and means operator;
+    # the migration that renamed it rewrote the rows it found, and this covers
+    # one written since by anything that did not check. A row that cannot be
+    # read is a person who cannot sign in, which is the wrong failure.
     return Account(
         id=row.id,
         key=f"db:{row.id}",
         name=row.name,
         email=row.email or "",
-        role=row.role,
+        role=USER if row.role == "user" else row.role,
         provider=row.auth_provider,
         confirmed=row.email_confirmed_at is not None,
         platform_role=row.platform_role,
@@ -603,12 +607,19 @@ def load(root: Path, key: str) -> Account | None:
 
 
 def set_role(root: Path, key: str, role: str) -> Account:
-    """Change a database account's role."""
+    """Change a database account's role. Only to a role the model knows.
+
+    A row holding a role outside the vocabulary is a row :func:`load` cannot
+    turn into an account, and that account is then signed out of everything
+    with no message. Refusing here keeps the store loadable whoever calls it.
+    """
     from sqlalchemy import select
 
     from lab.db.engine import session_scope
     from lab.db.models import AppUser
 
+    if role not in ROLES:
+        raise AccessError(f"unknown role {role!r}; known: {sorted(ROLES)}")
     with session_scope(engine(root)) as session:
         row = session.execute(
             select(AppUser).filter_by(id=int(key.removeprefix("db:")))

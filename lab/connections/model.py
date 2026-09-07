@@ -30,7 +30,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from lab.warehouse import WAREHOUSE_TYPES, Warehouse, warehouse_for
+from lab.warehouse import WAREHOUSE_TYPES, AuthMethod, Warehouse, warehouse_for
 
 #: Kept by name because the first integration taught everything else this
 #: word. Every other warehouse is reached through :mod:`lab.warehouse`.
@@ -153,12 +153,18 @@ class Connection(BaseModel):
         if spec is None:
             return self
 
-        unknown = sorted(set(self.config) - spec.keys)
+        try:
+            method = spec.method(self.config.get("auth_method"))
+        except LookupError as exc:
+            raise ValueError(str(exc)) from None
+        known = spec.keys_for(method)
+        unknown = sorted(set(self.config) - known)
         if unknown:
             raise ValueError(
-                f"unknown {spec.id} config key(s) {unknown}; known: {sorted(spec.keys)}. "
-                f"Credentials are not configuration: the {spec.secret_kind} comes from "
-                f"secret_ref."
+                f"unknown {spec.id} config key(s) {unknown} for auth_method "
+                f"{method.id!r}; known: {sorted(known)}. Credentials are not "
+                f"configuration: what {method.label} needs comes from secret_ref, and "
+                f"a key ending in _ref names a further reference."
             )
         for key in self.config:
             if not isinstance(self.config[key], str) or not self.config[key].strip():
@@ -169,6 +175,13 @@ class Connection(BaseModel):
     def warehouse(self) -> Warehouse | None:
         """The system this connection reaches, or ``None`` for the HTTP endpoint."""
         return warehouse_for(self.type) if self.type in WAREHOUSE_TYPES else None
+
+    @property
+    def auth_method(self) -> AuthMethod | None:
+        """How this connection presents its credential: the system's default
+        when the file names none, which is every file from before methods."""
+        spec = self.warehouse
+        return spec.method(self.config.get("auth_method")) if spec is not None else None
 
     @property
     def missing_config(self) -> tuple[str, ...]:
@@ -182,7 +195,8 @@ class Connection(BaseModel):
         spec = self.warehouse
         if spec is None:
             return ()
-        return tuple(k for k in spec.required if not self.config.get(k))
+        method = spec.method(self.config.get("auth_method"))
+        return tuple(k for k in spec.required + method.required if not self.config.get(k))
 
     @property
     def missing_for_query(self) -> tuple[str, ...]:
@@ -195,12 +209,23 @@ class Connection(BaseModel):
         )
 
     @property
+    def needs_secret(self) -> bool:
+        """Whether this connection's method wants anything behind ``secret_ref``.
+
+        A managed identity, application-default credentials or an AWS profile
+        want nothing, and a form that insisted on a reference for them would be
+        asking for a value that does not exist.
+        """
+        method = self.auth_method
+        return method.needs_secret if method is not None else True
+
+    @property
     def ready_to_test(self) -> bool:
-        return not self.missing_config and bool(self.secret_ref)
+        return not self.missing_config and (bool(self.secret_ref) or not self.needs_secret)
 
     @property
     def ready_to_query(self) -> bool:
-        return not self.missing_for_query and bool(self.secret_ref)
+        return not self.missing_for_query and (bool(self.secret_ref) or not self.needs_secret)
 
     @property
     def reads(self) -> bool:
