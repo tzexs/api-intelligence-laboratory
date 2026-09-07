@@ -181,6 +181,7 @@ class ManualApiPayload(BaseModel):
     auth_required: bool = False
     max_requests: int = 20
     min_interval_seconds: float = 1.0
+    documentation_url: str | None = None
     notes: str | None = None
     approved_hosts: bool = False
     project: str | None = None
@@ -202,6 +203,36 @@ class ManualEndpointPayload(BaseModel):
     body: Any = None
     accept: str = "application/json"
     auth_note: str | None = None
+
+
+class BuildListingPayload(BaseModel):
+    """A catalog entry described by hand, from the queue.
+
+    The same shape :class:`ManualApiPayload` has, with the fields the queue can
+    fill left optional -- id, name, provider, documentation, authentication
+    default to what the listing knows -- and the two it cannot fill required
+    of the person: the base URL, and (optionally, but usually) the first
+    endpoints. No field for a secret, as everywhere.
+    """
+
+    api_id: str | None = None
+    name: str | None = None
+    provider: str | None = None
+    base_url: str
+    allowed_hosts: list[str] = Field(default_factory=list)
+    tier: str = "C"
+    auth_mode: str | None = None
+    auth_secret_ref: str | None = None
+    auth_header_name: str | None = None
+    auth_query_param: str | None = None
+    auth_required: bool = False
+    max_requests: int = 20
+    min_interval_seconds: float = 1.0
+    documentation_url: str | None = None
+    notes: str | None = None
+    approved_hosts: bool = False
+    endpoints: list[ManualEndpointPayload] = Field(default_factory=list)
+    note: str | None = None
 
 
 class ProfilePayload(BaseModel):
@@ -1615,6 +1646,26 @@ def create_app(root: Path | None = None) -> FastAPI:
         """Not this one. Kept as a state with its reason, not deleted."""
         return workbench.decline_listing(
             listing_key, signed_in(request), note=payload.note if payload else None,
+        )
+
+    @app.get("/api/store/{listing_key}/build")
+    def build_prefill(listing_key: str) -> dict[str, Any]:
+        """What describing this catalog entry by hand starts from: every field the
+        queue can fill, each with its basis. The base URL is never one of them."""
+        return workbench.build_prefill(listing_key)
+
+    @app.post("/api/store/{listing_key}/build")
+    def build_listing(
+        listing_key: str, request: Request, payload: BuildListingPayload,
+    ) -> dict[str, Any]:
+        """Build the entry from what the owner typed -- the base URL, the hosts, the
+        first endpoints -- vouch for it, and make the listing its. The hosts are
+        the owner's word, approved by pressing this."""
+        data = payload.model_dump()
+        endpoints = data.pop("endpoints", [])
+        note = data.pop("note", None)
+        return workbench.build_listing(
+            listing_key, data, signed_in(request), endpoints=endpoints, note=note,
         )
 
     @app.post("/api/library/{api_id}/withdraw")

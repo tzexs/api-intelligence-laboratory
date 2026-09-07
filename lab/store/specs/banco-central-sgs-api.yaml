@@ -1,0 +1,116 @@
+# Written by hand by Forge API's maintainers from the provider's documentation
+# (https://dadosabertos.bcb.gov.br/dataset/ -- "Sistema Gerenciador de Séries
+# Temporais", and the help page of the SGS at
+# https://www3.bcb.gov.br/sgspub/), 2026-09-07. The Banco Central publishes no
+# OpenAPI document for the SGS. This one names the server, the two operations
+# every series is read through, and the absence of authentication; nothing the
+# documentation does not state is claimed. Delete it the day the provider
+# publishes its own -- preparation reads this file first.
+openapi: 3.0.3
+info:
+  title: Banco Central SGS API
+  version: v1
+  description: >-
+    The Banco Central do Brasil's time-series system: every series has a
+    numeric code (1 is the USD/BRL PTAX selling rate, 433 the monthly IPCA,
+    11 the daily Selic rate, 4390 the monthly Selic rate) and is read by that
+    code. For daily series a request may span at most ten years.
+    Hand-written minimal description; see the comment at the top of the file.
+  contact:
+    url: https://www.bcb.gov.br/estabilidadefinanceira/sgs
+servers:
+  - url: https://api.bcb.gov.br/dados/serie
+# No credential of any kind: the documentation describes an open API.
+security: []
+paths:
+  /bcdata.sgs.{codigo}/dados:
+    get:
+      operationId: getSeries
+      summary: The values of one series, optionally within a period
+      parameters:
+        - name: codigo
+          in: path
+          required: true
+          description: The series code, as the SGS lists it.
+          schema:
+            type: integer
+        - name: formato
+          in: query
+          required: false
+          description: json, csv or xml. Defaults to json.
+          schema:
+            type: string
+            enum: [json, csv, xml]
+            default: json
+        - name: dataInicial
+          in: query
+          required: false
+          description: First date of the period, dd/MM/yyyy.
+          schema:
+            type: string
+            example: 01/01/2024
+        - name: dataFinal
+          in: query
+          required: false
+          description: Last date of the period, dd/MM/yyyy. At most ten years after dataInicial for a daily series.
+          schema:
+            type: string
+            example: 31/12/2024
+      responses:
+        '200':
+          description: One object per observation, oldest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Observation'
+            text/csv:
+              schema:
+                type: string
+            application/xml:
+              schema:
+                type: string
+  /bcdata.sgs.{codigo}/dados/ultimos/{n}:
+    get:
+      operationId: getLatestOfSeries
+      summary: The last n values of one series
+      parameters:
+        - name: codigo
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: n
+          in: path
+          required: true
+          description: How many of the most recent observations to return.
+          schema:
+            type: integer
+        - name: formato
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [json, csv, xml]
+            default: json
+      responses:
+        '200':
+          description: The n most recent observations, oldest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Observation'
+components:
+  schemas:
+    Observation:
+      type: object
+      properties:
+        data:
+          type: string
+          description: dd/MM/yyyy
+        valor:
+          type: string
+          description: The value, as a decimal string

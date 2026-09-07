@@ -128,6 +128,8 @@ from lab.secrets import catalog as secret_catalog_mod
 from lab.secrets import registry as declared_mod
 from lab.secrets.model import DeclaredSecret
 from lab.secrets.registry import SecretRegistryError
+from lab.store import build as store_build
+from lab.store import bundled as store_bundled
 from lab.store import prepare as store_prepare
 from lab.store import registry as store_mod
 from lab.store import search as store_search
@@ -3451,10 +3453,17 @@ class Workbench:
             # whose endpoints nobody has imported, because a shelf with a name
             # and nothing behind it is the thing the Store must not show.
             vouched = entry.state == PUBLISHED
+            described = False
             try:
                 api = self._corpus_api(api_id)
                 base = self._catalog_entry(api)
                 facts = self._corpus_listing_values(api)
+                # Described by hand when every endpoint is: `source.kind: manual`
+                # is the endpoint writer's mark, and an API whose surface is all
+                # operator assertions has no document's word on its row.
+                described = bool(api.endpoints) and all(
+                    e.source.kind == "manual" for e in api.endpoints
+                )
             except WorkbenchError as exc:
                 base = {
                     "id": api_id, "name": api_id, "error": str(exc),
@@ -3496,8 +3505,12 @@ class Workbench:
                 "suggested_project": listing["suggested_project"] if listing else None,
                 "difficulty": listing["difficulty"] if listing else None,
                 "difficulty_level": listing["difficulty_level"] if listing else None,
-                # What is read off imported endpoints is documented by definition.
-                "basis": store_mod.DOCUMENTED if ready else (listing or {}).get("basis"),
+                # What is read off imported endpoints is documented by definition;
+                # what an operator typed, with no document behind it, is theirs.
+                "basis": (
+                    (store_mod.OPERATOR if described else store_mod.DOCUMENTED) if ready
+                    else (listing or {}).get("basis")
+                ),
                 "spec_url": (listing or {}).get("spec_url"),
                 "preparation": (listing or {}).get("preparation"),
                 "preparation_note": (listing or {}).get("preparation_note"),
@@ -3682,12 +3695,17 @@ class Workbench:
                 f"({listing.get('documentation_url') or 'no URL'})."
             )
 
+        # A document this package ships, written by hand from the provider's
+        # documentation, is read off the disk and recorded as a local source:
+        # there is no URL `lab acquire` could go back to, and the note on the
+        # API says whose word it is.
+        shipped = store_bundled.is_bundled(listing["spec_url"])
         try:
-            data, media_type = fetch_spec(listing["spec_url"])
+            data, media_type = store_bundled.read_spec(listing["spec_url"])
             doc = parse_spec(data)
         except DiscoveryError as exc:
             raise WorkbenchError(f"{listing['name']}: {exc}") from exc
-        analysis = analyse(doc, spec_url=listing["spec_url"])
+        analysis = analyse(doc, spec_url=None if shipped else listing["spec_url"])
         try:
             # From the key rather than the name: the key already has its
             # accents folded, and `Météo-France API` would otherwise become an
@@ -3736,11 +3754,18 @@ class Workbench:
                     f"Built from the Store's catalog entry {key}"
                     + (f" ({listing['region']}, {listing['category']})."
                        if listing.get("region") and listing.get("category") else ".")
+                    + (
+                        f" The document is one Forge API's maintainers wrote by hand from "
+                        f"the provider's documentation ({listing['spec_url']}), not the "
+                        f"provider's own."
+                        if shipped else ""
+                    )
                 ),
             )
             result = create_api(
                 root=self.root, config=config, spec_bytes=data,
-                spec_uri=listing["spec_url"], media_type=media_type, server=base_url,
+                spec_uri=None if shipped else listing["spec_url"], media_type=media_type,
+                server=base_url,
             )
         except (DiscoveryError, TypeError, ValueError) as exc:
             raise WorkbenchError(f"{listing['name']} could not be built: {exc}") from exc
@@ -4091,6 +4116,7 @@ class Workbench:
                 auth_required=bool(config.get("auth_required", False)),
                 max_requests=int(config.get("max_requests") or 20),
                 min_interval_seconds=float(config.get("min_interval_seconds") or 1.0),
+                documentation_url=(config.get("documentation_url") or None),
                 notes=(config.get("notes") or None),
             )
         except (TypeError, ValueError) as exc:
@@ -4113,6 +4139,92 @@ class Workbench:
             "warnings": result.warnings,
             "project": added_to,
             "api": self._catalog_entry(self.api(result.api_id)),
+        }
+
+    # -- a catalog entry, built by hand from the queue -----------------------
+
+    def build_prefill(self, key: str) -> dict[str, Any]:
+        """What describing this catalog entry by hand starts from, each value with its basis.
+
+        Everything the queue knows travels: the name, the documentation, the
+        authentication a pass read off a document or a page, beside where it
+        came from. Two things never do -- the base URL, because the catalog's
+        website is where people read about an API and not where requests go,
+        and the endpoints, because a listing has none. A person types both.
+        """
+        engine = self._store_engine()
+        listing = store_mod.listing(engine, key)
+        if listing is None:
+            raise WorkbenchError(f"nothing in the Store or its queue is {key!r}")
+        if listing["kind"] == store_mod.CORPUS and listing["api_id"]:
+            raise WorkbenchError(
+                f"{listing['name']} is already built, as {listing['api_id']!r}. Open its "
+                f"endpoints instead."
+            )
+        try:
+            api_id = free_api_id(self.root, key.replace("-", " "))
+        except DiscoveryError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return store_build.prefill(listing, api_id)
+
+    def build_listing(
+        self, key: str, config: dict[str, Any], user: Any, *,
+        endpoints: list[dict[str, Any]] | None = None, note: str | None = None,
+    ) -> dict[str, Any]:
+        """Build a catalog entry by hand, vouch for it, and make the listing its.
+
+        The owner's act, and the second way a catalog entry becomes something a
+        request can be sent to. What :meth:`approve_listing` reads off a
+        document this reads off a person: the base URL and the hosts are
+        theirs, approved by them, and every endpoint is an operator assertion
+        (``source.kind: manual``) through the same writer the endpoint screen
+        uses. The listing keeps its catalog columns and now names the API, the
+        way an approval does. With an endpoint it is on the shelf; without one
+        it waits in the queue as "needs endpoints", which is a real state and
+        the one `github` and `pokeapi` are in.
+
+        Everything typed is checked before anything is written, so a slip in
+        the third endpoint cannot leave an API with two and no listing.
+        """
+        engine = self._store_engine()
+        starting = self.build_prefill(key)
+        try:
+            wanted = store_build.endpoint_requests(endpoints)
+        except store_build.BuildError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        auth = starting["auth"]
+        merged = {
+            "api_id": starting["api_id"],
+            "name": starting["name"],
+            "provider": starting["provider"],
+            "documentation_url": starting["documentation_url"],
+            "notes": starting["notes"],
+            "auth_mode": auth["mode"],
+            "auth_secret_ref": auth["secret_ref"],
+            "auth_header_name": auth["header_name"],
+            "auth_query_param": auth["query_param"],
+            **{k: v for k, v in config.items() if v not in (None, "", [])},
+        }
+        created = self.create_api_manual(merged, None)
+        api_id = created["api_id"]
+        written = [self.create_endpoint_manual(api_id, request) for request in wanted]
+
+        library_mod.save_entry(self.root, LibraryEntry(
+            api_id=api_id, state=PUBLISHED, owner=None,
+            reviewed_by=self._holder_key(user), reviewed_at=datetime.now(UTC),
+            review_note=note or f"Built by hand from the Store's catalog entry ({key}).",
+        ))
+        store_mod.approve_listing(engine, key, api_key=api_id, note=note)
+        store_mod.ensure_corpus_listing(
+            engine, api_id, **self._corpus_listing_values(self.api(api_id))
+        )
+        return {
+            **self.listing_detail(key, user),
+            "created": {
+                "api_id": api_id,
+                "endpoints": written,
+                "warnings": created["warnings"],
+            },
         }
 
     def update_api_config(self, api_id: str, config: dict[str, Any]) -> dict[str, Any]:

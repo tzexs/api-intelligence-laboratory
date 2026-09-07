@@ -1,0 +1,222 @@
+# Written by hand by Forge API's maintainers from the provider's documentation
+# (https://dadosabertos.bcb.gov.br/dataset/dolar-americano-usd-todos-os-boletins-diarios
+# and the Olinda service's own listing at
+# https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/documentacao),
+# 2026-09-07. The Banco Central publishes an OData service description for
+# PTAX and no OpenAPI document. This one names the server, the operations most
+# pipelines read, and the absence of authentication; nothing the documentation
+# does not state is claimed. Delete it the day the provider publishes its own
+# -- preparation reads this file first.
+#
+# The paths are OData function calls and are literal: the parameters inside the
+# parentheses are aliases, and their values travel as query parameters of the
+# same name prefixed with "@". Dates are quoted, MM-DD-YYYY.
+openapi: 3.0.3
+info:
+  title: Banco Central PTAX API
+  version: v1
+  description: >-
+    The official daily exchange-rate bulletins (PTAX) of the Banco Central do
+    Brasil, served by its Olinda OData platform. Hand-written minimal
+    description; see the comment at the top of the file.
+  contact:
+    url: https://www.bcb.gov.br/estabilidadefinanceira/historicocotacoes
+servers:
+  - url: https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata
+# No credential of any kind: the documentation describes an open API.
+security: []
+paths:
+  /CotacaoDolarDia(dataCotacao=@dataCotacao):
+    get:
+      operationId: getDollarRateOfDay
+      summary: The USD bulletins of one day
+      parameters:
+        - name: '@dataCotacao'
+          in: query
+          required: true
+          description: The day, quoted, MM-DD-YYYY.
+          schema:
+            type: string
+            example: "'09-05-2026'"
+        - $ref: '#/components/parameters/format'
+        - $ref: '#/components/parameters/top'
+        - $ref: '#/components/parameters/skip'
+      responses:
+        '200':
+          description: The bulletins of that day, under "value"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DollarRates'
+  /CotacaoDolarPeriodo(dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao):
+    get:
+      operationId: getDollarRatesOfPeriod
+      summary: The USD bulletins of a period
+      parameters:
+        - name: '@dataInicial'
+          in: query
+          required: true
+          description: First day, quoted, MM-DD-YYYY.
+          schema:
+            type: string
+            example: "'01-01-2026'"
+        - name: '@dataFinalCotacao'
+          in: query
+          required: true
+          description: Last day, quoted, MM-DD-YYYY.
+          schema:
+            type: string
+            example: "'01-31-2026'"
+        - $ref: '#/components/parameters/format'
+        - $ref: '#/components/parameters/top'
+        - $ref: '#/components/parameters/skip'
+      responses:
+        '200':
+          description: The bulletins of the period, under "value"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DollarRates'
+  /Moedas:
+    get:
+      operationId: listCurrencies
+      summary: The currencies PTAX quotes
+      parameters:
+        - $ref: '#/components/parameters/format'
+      responses:
+        '200':
+          description: One object per currency, under "value"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  value:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        simbolo:
+                          type: string
+                        nomeFormatado:
+                          type: string
+                        tipoMoeda:
+                          type: string
+  /CotacaoMoedaDia(moeda=@moeda,dataCotacao=@dataCotacao):
+    get:
+      operationId: getCurrencyRateOfDay
+      summary: The bulletins of one currency on one day
+      parameters:
+        - name: '@moeda'
+          in: query
+          required: true
+          description: The currency symbol, quoted, as /Moedas lists it.
+          schema:
+            type: string
+            example: "'EUR'"
+        - name: '@dataCotacao'
+          in: query
+          required: true
+          schema:
+            type: string
+            example: "'09-05-2026'"
+        - $ref: '#/components/parameters/format'
+      responses:
+        '200':
+          description: The bulletins, under "value"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrencyRates'
+  /CotacaoMoedaPeriodo(moeda=@moeda,dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao):
+    get:
+      operationId: getCurrencyRatesOfPeriod
+      summary: The bulletins of one currency over a period
+      parameters:
+        - name: '@moeda'
+          in: query
+          required: true
+          schema:
+            type: string
+            example: "'EUR'"
+        - name: '@dataInicial'
+          in: query
+          required: true
+          schema:
+            type: string
+            example: "'01-01-2026'"
+        - name: '@dataFinalCotacao'
+          in: query
+          required: true
+          schema:
+            type: string
+            example: "'01-31-2026'"
+        - $ref: '#/components/parameters/format'
+        - $ref: '#/components/parameters/top'
+        - $ref: '#/components/parameters/skip'
+      responses:
+        '200':
+          description: The bulletins, under "value"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrencyRates'
+components:
+  parameters:
+    format:
+      name: $format
+      in: query
+      required: false
+      description: json, or an OData format. Defaults to json.
+      schema:
+        type: string
+        default: json
+    top:
+      name: $top
+      in: query
+      required: false
+      description: At most this many records.
+      schema:
+        type: integer
+    skip:
+      name: $skip
+      in: query
+      required: false
+      description: Skip this many records first.
+      schema:
+        type: integer
+  schemas:
+    DollarRates:
+      type: object
+      properties:
+        value:
+          type: array
+          items:
+            type: object
+            properties:
+              cotacaoCompra:
+                type: number
+              cotacaoVenda:
+                type: number
+              dataHoraCotacao:
+                type: string
+    CurrencyRates:
+      type: object
+      properties:
+        value:
+          type: array
+          items:
+            type: object
+            properties:
+              paridadeCompra:
+                type: number
+              paridadeVenda:
+                type: number
+              cotacaoCompra:
+                type: number
+              cotacaoVenda:
+                type: number
+              dataHoraCotacao:
+                type: string
+              tipoBoletim:
+                type: string

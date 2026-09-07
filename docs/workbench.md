@@ -511,12 +511,16 @@ a catalog entry, an API somebody submitted, a vouched-for API with nothing to
 call. Three acts, per row or from the command line:
 
 ```text
-Prepare    find the entry's OpenAPI document — the documentation page, the
-           links on it, the well-known paths on its host — and read off what
-           the catalog left as "Varies"                bench store prepare
+Prepare    find the entry's OpenAPI document — one shipped with the catalog,
+           one apis.guru lists, the documentation page and the links on it,
+           the well-known paths on its host — and read off what the catalog
+           left as "Varies"                             bench store prepare
 Approve    build the API from that document, vouch for it, put it on the
            shelf. The hosts the document declares are what you approve.
                                                        bench store approve
+Build      describe it by hand from what the queue knows — the base URL and
+           the first endpoints are yours to type — vouch for it, and make
+           the listing its                             bench store build
 Decline    not this one; kept as a state with its reason, not deleted
 ```
 
@@ -527,8 +531,65 @@ schemes, response media types, parameter names, declared webhooks) or
 A documented value is never overwritten by a guess, the catalog's own word is
 kept unless a document says otherwise, and a page that several listings share
 — an open-data portal — is not read at all, because whatever it says is about
-the portal. `bench store prepare --all --write-catalog bundled` puts what was
-found back into the catalog file, so the next fresh database starts from it.
+the portal. `bench store prepare --write-catalog bundled` puts what was found
+back into the catalog file, so the next fresh database starts from it.
+
+**More than one door.** A document found on the listing's own pages is one way
+an entry becomes ready, and on the first catalog it covered 13 of 496.
+Preparing looks in four places, in this order, and the note on the row says
+which one answered:
+
+```text
+shipped     a document Forge API's maintainers wrote by hand from the
+            provider's documentation — lab/store/specs/<key>.yaml, named
+            `bundled:<key>.yaml` wherever a listing names its document. For
+            the APIs behind one shared portal page that no pass will ever
+            prepare: the Brazilian public APIs. Reviewed in git like the
+            catalog, and deleted the day the provider publishes its own
+apis.guru   the index of published documents, asked for the listing's
+            provider (the registered domain of its URLs) and answered with a
+            document named like the listing. A provider with forty documents
+            is not a match; one of its forty named like the listing is. One
+            document not named like the listing is not a match either —
+            google.com lists exactly one, and it is not the Maps API
+its pages   the documentation URL, the specification-shaped links on it, the
+            root of a GitHub repository it points at
+well-known  /openapi.json, /swagger.json, /v3/api-docs … on its hosts
+```
+
+Each of those is a document, prepares as `documented`, and is approved through
+the same button. A shipped one is recorded on the API as a *local* source,
+because there is no URL to go back to, and the note on the API says whose
+word it is. A document that declares no security scheme and an explicitly
+empty top-level `security: []` has said something — no credential — and the
+authentication cell says `none`; one that simply omits both stays unknown.
+
+For an entry no document describes there is **Build it by hand**, on the
+queue row and on the entry's page. It opens the describe-by-hand form with
+everything the queue knows filled in and its basis beside each value: the
+name, the documentation, the authentication a pass read off a document or a
+page — a heuristic `api_key` is shown as a word on a page, never as the
+provider's statement. Two things are never filled in. The base URL, because
+the catalog's website is where people read about an API and not where
+requests are sent; and the endpoints, because a listing has none. You type
+both — `GET /v1/things`, one per line — and the API is built through the
+same writer the endpoint screen uses (`source.kind: manual`), vouched for,
+and the listing becomes its, keeping its catalog columns. With an endpoint
+it is on the shelf; with none it waits in the queue as *needs endpoints*.
+The owner's act, gated in the route table beside Approve; anybody else
+pressing the same button on a Store page gets an API of their own. From a
+shell:
+
+```bash
+uv run bench store build banco-central-sgs-api \
+    --base-url https://api.bcb.gov.br/dados/serie \
+    -e "GET /bcdata.sgs.{codigo}/dados" \
+    -e "GET /bcdata.sgs.{codigo}/dados/ultimos/{n}"
+```
+
+A row built by hand says `operator` where a document-built one says
+`documented`: every endpoint on it is an operator's assertion, and the basis
+column says so rather than letting it pass for a document's word.
 
 **My Library** is what you hold: the APIs you built, and the ones you took from
 the Store. Taking is one button — *Add to my library* — and copies nothing: the

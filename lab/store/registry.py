@@ -41,6 +41,12 @@ NOT_FOUND = "not_found"
 ERROR = "error"
 DOCUMENTED = "documented"
 HEURISTIC = "heuristic"
+#: The basis a library row reports for an API somebody described by hand: its
+#: endpoints are operator assertions (``source.kind: manual``), a document's
+#: word and a page's word being the other two. Computed on the row and never
+#: written to `store_listing.basis`, which says how the *catalog's* cells were
+#: filled; the check constraint on that column agrees.
+OPERATOR = "operator"
 
 #: How a holding came to exist. Closed; the check constraint agrees.
 ORIGIN_STORE = "store"
@@ -755,6 +761,7 @@ __all__ = [
     "FOUND",
     "HEURISTIC",
     "NOT_FOUND",
+    "OPERATOR",
     "ORIGINS",
     "ORIGIN_FILE",
     "ORIGIN_OWNER",

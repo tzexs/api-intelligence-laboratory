@@ -1620,6 +1620,10 @@ def store_stats(
 def store_prepare(
     keys: list[str] = typer.Argument(None, help="Listing keys. None means every catalog entry."),
     workers: int = typer.Option(8, "--workers", help="Listings prepared at once."),
+    timeout: float = typer.Option(
+        10.0, "--timeout", help="Seconds to wait on each URL. A second pass over the "
+        "hosts that answered nothing is the reason to raise it.",
+    ),
     write_catalog: str = typer.Option(
         None, "--write-catalog",
         help="A catalog file to put what was found back into, so it ships; "
@@ -1652,7 +1656,7 @@ def store_prepare(
         typer.echo(f"  {mark} {row['key']:<44} {note}")
 
     results = prepare_mod.prepare_all(
-        engine, keys=keys or None, workers=workers, progress=progress
+        engine, keys=keys or None, workers=workers, progress=progress, timeout=timeout,
     )
     typer.secho(
         f"\n{len(results)} listing(s): "
@@ -1727,6 +1731,88 @@ def store_approve(
         done += 1
         typer.echo(f"  + {key:<44} {row.get('api_id')} · {row.get('endpoint_count')} endpoint(s)")
     typer.secho(f"\n{done} approved, {failed} refused", bold=True)
+
+
+@store_app.command("build")
+def store_build(
+    key: str = typer.Argument(..., help="The listing key, as `bench store review` lists it."),
+    base_url: str = typer.Option(
+        ..., "--base-url",
+        help="Where requests are sent. Typed, never derived from the catalog's website.",
+    ),
+    host: list[str] = typer.Option(
+        None, "--host", help="An allowed host; repeat for more. Defaults to the base URL's.",
+    ),
+    endpoint: list[str] = typer.Option(
+        None, "--endpoint", "-e",
+        help='"GET /v1/things", one per flag. With one the API is on the shelf; '
+             'without, it waits in the queue until it has one.',
+    ),
+    api_id: str = typer.Option(None, "--id", help="Corpus id. Defaults to one from the key."),
+    name: str = typer.Option(None, "--name", help="Defaults to the listing's."),
+    provider: str = typer.Option(None, "--provider"),
+    auth: str = typer.Option(
+        None, "--auth",
+        help="none | api_key_header | api_key_query | bearer. Defaults to what the listing "
+             "says, when this build can attach it.",
+    ),
+    header: str = typer.Option(None, "--header", help="The header an API key travels in."),
+    query: str = typer.Option(None, "--query", help="The query parameter it travels in."),
+    secret_ref: str = typer.Option(None, "--secret-ref", help="A reference, never a value."),
+    note: str = typer.Option(None, "--note", help="Why. The listing keeps it."),
+    root: str = RootOpt,
+) -> None:
+    """Build a catalog entry by hand -- base URL, hosts, first endpoints -- and vouch for it.
+
+    The owner's act, from a shell: the hosts are approved by the person running
+    this, the way `approve` approves the ones a document declares. Everything
+    the queue knows about the entry is filled in; what it cannot know is typed.
+    """
+    from urllib.parse import urlsplit
+
+    from lab.workbench.service import Workbench, WorkbenchError
+
+    base = _root(root)
+    hosts = list(host or [])
+    if not hosts:
+        found = urlsplit(base_url).hostname
+        if not found:
+            typer.secho(f"{base_url!r} has no host", fg=typer.colors.RED)
+            raise typer.Exit(2)
+        hosts = [found]
+    endpoints = []
+    for line in endpoint or []:
+        parts = line.strip().split(None, 2)
+        if len(parts) < 2:
+            typer.secho(f'--endpoint takes "METHOD /path", not {line!r}', fg=typer.colors.RED)
+            raise typer.Exit(2)
+        endpoints.append({
+            "method": parts[0], "path": parts[1],
+            "summary": parts[2] if len(parts) > 2 else None,
+        })
+    config = {
+        "api_id": api_id, "name": name, "provider": provider, "base_url": base_url,
+        "allowed_hosts": hosts, "auth_mode": auth, "auth_header_name": header,
+        "auth_query_param": query, "auth_secret_ref": secret_ref, "approved_hosts": True,
+    }
+    try:
+        row = Workbench(base).build_listing(key, config, None, endpoints=endpoints, note=note)
+    except WorkbenchError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+    created = row["created"]
+    typer.secho(f"{row['name']} is built as {created['api_id']}", bold=True)
+    for written in created["endpoints"]:
+        typer.echo(f"  + {written['method']} {written['path']}  ({written['endpoint_id']})")
+    if row.get("offered"):
+        typer.echo("  on the shelf: vouched for, with endpoints to call")
+    else:
+        typer.echo(
+            "  in the queue as 'needs endpoints': vouched for, nothing to call yet. "
+            f"`bench scaffold {created['api_id']} GET /path` adds one."
+        )
+    for warning in created["warnings"]:
+        typer.secho(f"  ! {warning}", fg=typer.colors.YELLOW)
 
 
 @db.command("platform-admin")

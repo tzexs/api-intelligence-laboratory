@@ -67,6 +67,10 @@ API_YAML = {
 
 ENDPOINT = {
     "id": "get__things",
+    # Imported from a document, as the corpus's are. Without a source an endpoint
+    # file is an operator's (`SourceRef.kind` defaults to `manual`), and the row
+    # would honestly say `operator` rather than `documented`.
+    "source": {"kind": "openapi"},
     "operation": {"method": "GET", "path": "/things", "server": BASE},
     "parameters": [], "responses": [], "declared": {}, "runtime": {},
 }
