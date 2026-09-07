@@ -156,12 +156,9 @@ def engine(root: Path):
     PostgreSQL as much as on a laptop file — which is how a deployment's schema
     became whatever the last process to start happened to believe.
     """
-    from lab.db.engine import database_url, engine_for
-    from lab.db.migrate import settle
+    from lab.db.migrate import settled_engine
 
-    made = engine_for(root)
-    settle(made, database_url(root))
-    return made
+    return settled_engine(root)
 
 
 def _organisation(session: Any) -> Any:
@@ -259,6 +256,72 @@ def sign_up(
             expires_at=datetime.now(UTC) + CONFIRMATION_TTL,
         ))
         return _account(row), token
+
+
+def resend_confirmation(root: Path, email: str) -> tuple[Account, str]:
+    """A fresh activation link for an address that has not confirmed yet.
+
+    The one thing :func:`confirm` could tell somebody to do and nothing let them
+    do: the first link expired, or never arrived, and signing up again is
+    refused because the address already has an account. Every earlier link for
+    the account stops working when a new one is issued -- one live link at a
+    time, so a forwarded inbox is not a set of them.
+
+    Refused for an address that is already confirmed, because the only thing
+    the email would say is "sign in", and refused for an account that came
+    through Google or Microsoft, which has nothing left to confirm.
+    """
+    from sqlalchemy import delete
+
+    from lab.db.engine import session_scope
+    from lab.db.models import EmailVerification
+
+    address = clean_email(email)
+    with session_scope(engine(root)) as session:
+        row = _by_email(session, address)
+        if row is None:
+            raise SignUpRefused(f"no account here is {address!r}. Sign up first.")
+        if row.email_confirmed_at is not None:
+            raise SignUpRefused(f"{address} is already active. Sign in.")
+        if row.auth_provider != LOCAL:
+            raise SignUpRefused(
+                f"that account came through {row.auth_provider.title()}, which already "
+                f"confirmed the address. Use the button to sign in."
+            )
+        session.execute(
+            delete(EmailVerification).where(EmailVerification.user_id == row.id)
+        )
+        token = secrets_mod.token_urlsafe(32)
+        session.add(EmailVerification(
+            user_id=row.id,
+            token_hash=_digest(token),
+            sent_to=address,
+            expires_at=datetime.now(UTC) + CONFIRMATION_TTL,
+        ))
+        return _account(row), token
+
+
+def mark_confirmation_sent(root: Path, token: str) -> bool:
+    """Record that the email carrying this link actually left.
+
+    Called by the route after the mail server accepted the message, and not
+    before: ``sent_at`` is what separates "we emailed you" from "we showed you a
+    link because this machine cannot send email", and a column set on issue
+    would say the first in both cases.
+    """
+    from sqlalchemy import select
+
+    from lab.db.engine import session_scope
+    from lab.db.models import EmailVerification
+
+    with session_scope(engine(root)) as session:
+        row = session.execute(
+            select(EmailVerification).filter_by(token_hash=_digest(token or ""))
+        ).scalar_one_or_none()
+        if row is None:
+            return False
+        row.sent_at = datetime.now(UTC)
+        return True
 
 
 def confirm(root: Path, token: str) -> Account:
@@ -680,6 +743,8 @@ __all__ = [
     "identities",
     "link_identity",
     "load",
+    "mark_confirmation_sent",
+    "resend_confirmation",
     "unlink_identity",
     "set_role",
     "sign_in",

@@ -325,6 +325,21 @@ def settle(engine: Any, url: str) -> SchemaState:
     return state
 
 
+def settled_engine(root: Path):
+    """The workspace's database with its schema settled, for code that writes rows.
+
+    What :func:`lab.access.accounts.engine` did inline, named once so the
+    account store and the Store's registry cannot drift on how a database is
+    reached: ``LAB_DATABASE_URL`` when set, the SQLite file beside the workspace
+    otherwise, and :func:`settle` once per process.
+    """
+    from lab.db.engine import database_url, engine_for  # noqa: PLC0415
+
+    made = engine_for(root)
+    settle(made, database_url(root))
+    return made
+
+
 def _shown(url: str) -> str:
     """The URL without its password. A message is a log line too."""
     from sqlalchemy.engine import make_url  # noqa: PLC0415
@@ -351,6 +366,7 @@ __all__ = [
     "head_revision",
     "inspect_schema",
     "settle",
+    "settled_engine",
     "stamp",
     "unversioned_advice",
     "upgrade",

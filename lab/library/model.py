@@ -49,8 +49,11 @@ class LibraryEntry(BaseModel):
     #: never as "nobody's", which would hide it from every library.
     owner: str | None = None
 
-    #: Users who took it out of the Store. The owner is not listed here; they
-    #: have it because they made it.
+    #: Users who took it out of the Store, from before holdings had a table.
+    #: The owner is not listed here; they have it because they made it. New
+    #: holdings are rows (``library_entry``, see :mod:`lab.store`); what a file
+    #: declares here is still honoured and mirrored into the same table, so a
+    #: file written by hand keeps working and nothing has two records.
     members: tuple[str, ...] = ()
 
     submitted_by: str | None = None
@@ -92,12 +95,18 @@ class LibraryEntry(BaseModel):
         return self.state == PUBLISHED
 
     def held_by(self, user_id: str | None) -> bool:
-        """Whether this API is in that person's library.
+        """Whether this API is in that person's library, by the file alone.
 
         An entry with no owner is in everybody's: it predates accounts, it is
         already on this machine, and hiding the existing corpus behind an
         ownership record nobody wrote would make the tool look empty the moment
         the first account was declared.
+
+        **Unless it is offered in the Store.** A published API is the Store's to
+        hand out and is yours when you took it, and taking is a row rather than
+        a line in this file -- so the workbench decides that case with the
+        database beside it (``Workbench._holds``), and this method is the file's
+        half of the answer.
         """
         if self.owner is None:
             return True

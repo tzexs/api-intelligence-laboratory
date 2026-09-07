@@ -325,6 +325,13 @@ class EmailVerification(Row):
     sent_to: Mapped[str] = mapped_column(String(320))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    #: When the email carrying this link actually left. NULL means it did not:
+    #: on a machine with no SMTP the link is shown on the page instead, and the
+    #: two cases have to stay distinguishable — "we emailed you" and "we showed
+    #: you a link" are different things to have told somebody.
+    sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class Workspace(Row):
@@ -889,6 +896,125 @@ class Load(Row):
     row_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
     at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# ---------------------------------------------------------------------------
+# The Store — what may be taken, and who has taken what
+# ---------------------------------------------------------------------------
+
+
+class StoreListing(Row):
+    """One API offered in the Store.
+
+    Two kinds of row share this table, and ``source`` says which. A ``catalog``
+    row came from a curated markdown table: it knows what the API is and where
+    its documentation lives, and nothing about how to call it. A ``corpus`` row
+    is an API that is actually in ``corpus/`` with its endpoints imported;
+    ``api_key`` names it, and the library file (:mod:`lab.library`) is still the
+    record of the team having vouched for it -- this row is that fact, mirrored,
+    so both kinds can be searched and held the same way.
+
+    **Not workspace-scoped, on purpose.** Proposal 0005 made the Store the one
+    place that crosses organisations: a listing is offered to everybody, and a
+    ``workspace_id`` here would make it one customer's. What *is* per person is
+    the holding, :class:`LibraryEntry`.
+
+    The nullable columns mean *unknown*, never "none". The first catalog says
+    "Varies" for authentication on every one of its 496 rows, and a listing that
+    stored that word would be asserting something nobody checked.
+    """
+
+    __tablename__ = "store_listing"
+
+    listing_key: Mapped[str] = mapped_column(String(120), unique=True)
+    name: Mapped[str] = mapped_column(Text)
+    provider: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Brazil | Europe | United States, as the catalog names them. Free text
+    #: rather than a closed vocabulary because a catalog decides its regions.
+    region: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    category: Mapped[str | None] = mapped_column(Text, nullable=True)
+    url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    documentation_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    auth: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    pricing: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    rate_limit: Mapped[str | None] = mapped_column(Text, nullable=True)
+    protocol: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    formats: Mapped[list | None] = mapped_column(Json, nullable=True)
+    pagination: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    webhooks: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    streaming: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    suggested_project: Mapped[str | None] = mapped_column(Text, nullable=True)
+    difficulty: Mapped[str | None] = mapped_column(Text, nullable=True)
+    difficulty_level: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: catalog | corpus.
+    source: Mapped[str] = mapped_column(String(16), default="catalog")
+    #: Which catalog file this row came from, for a `catalog` row.
+    catalog: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    #: The corpus id, for a `corpus` row. Unique when set: two listings for one
+    #: API would be two answers to "is this in the Store".
+    api_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    #: Withdrawn listings stay as rows with this off, so a holding that points
+    #: at one keeps pointing at something.
+    published: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    holdings: Mapped[list[LibraryEntry]] = relationship(
+        back_populates="listing", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        CheckConstraint("source in ('catalog', 'corpus')", name="ck_store_listing_source"),
+        UniqueConstraint("api_key", name="uq_store_listing_api_key"),
+        Index("ix_store_listing_region", "region"),
+        Index("ix_store_listing_category", "category"),
+        Index("ix_store_listing_source", "source", "published"),
+    )
+
+
+class LibraryEntry(Row):
+    """One person holding one listing in their own library.
+
+    The row is the record, not a mirror of a file -- the first such row in this
+    schema, and the reason is that a holding is about a person and a listing,
+    neither of which is a file. It is what answers "what are people bringing
+    in", which is the question the Store exists to be asked.
+
+    ``holder_key`` is the session subject -- ``db:<id>`` for an account somebody
+    signed up for, the declared id for one written as a file -- kept beside the
+    foreign key the way every other reference in this schema is, so the trail
+    outlives the ``app_user`` row. **NULL is the local operator**: an
+    installation with no accounts has one person, and their library is the
+    workspace's. Two NULLs are distinct to a unique constraint, so that case is
+    kept to one row by the code that writes it rather than by the database.
+
+    ``origin`` says how it got here: ``store`` (taken with the button),
+    ``project`` (added to a project, which implies holding it), ``owner`` (the
+    person built it), ``file`` (declared in a library file before this table).
+    """
+
+    __tablename__ = "library_entry"
+
+    listing_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("store_listing.id", ondelete="CASCADE")
+    )
+    user_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("app_user.id", ondelete="CASCADE"), nullable=True
+    )
+    holder_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    origin: Mapped[str] = mapped_column(String(16), default="store")
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    listing: Mapped[StoreListing] = relationship(back_populates="holdings")
+
+    __table_args__ = (
+        CheckConstraint(
+            "origin in ('store', 'project', 'owner', 'file')", name="ck_library_entry_origin"
+        ),
+        UniqueConstraint("holder_key", "listing_id", name="uq_library_entry_holder"),
+        Index("ix_library_entry_holder", "holder_key"),
+    )
 
 
 # ---------------------------------------------------------------------------

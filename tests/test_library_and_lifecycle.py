@@ -291,10 +291,19 @@ def test_setting_a_secret_reference_clears_the_env_var(client: TestClient, corpu
 # ---------------------------------------------------------------------------
 
 
+def _corpus_ids(rows: list[dict]) -> list[str]:
+    """The corpus APIs in a list that also carries the Store's catalog rows."""
+    return [a["id"] for a in rows if a["kind"] == "corpus"]
+
+
 def test_an_api_starts_personal_and_that_is_not_a_gap(client: TestClient):
     library = client.get("/api/library").json()
     assert [a["id"] for a in library["mine"]] == ["demo"]
-    assert library["store"] == [] and library["review"] == []
+    # The Store ships with a catalog, so it is never empty. What it does not
+    # hold yet is a corpus API nobody has vouched for.
+    assert _corpus_ids(library["store"]) == []
+    assert len([a for a in library["store"] if a["kind"] == "catalog"]) > 400
+    assert library["review"] == []
     assert library["mine"][0]["library"]["state"] == "personal"
 
 
@@ -308,7 +317,7 @@ def test_submitting_moves_it_to_the_queue_and_approving_to_the_store(
                            json={"note": "hosts checked"}).json()
     assert approved["state"] == "published"
     assert approved["review_note"] == "hosts checked"
-    assert [a["id"] for a in client.get("/api/library").json()["store"]] == ["demo"]
+    assert _corpus_ids(client.get("/api/library").json()["store"]) == ["demo"]
 
 
 def test_declining_is_recorded_with_its_reason(client: TestClient):
@@ -350,4 +359,4 @@ def test_withdrawing_takes_it_off_the_shelf(client: TestClient):
     client.post("/api/library/demo/submit")
     client.post("/api/library/demo/approve")
     assert client.post("/api/library/demo/withdraw").json()["state"] == "personal"
-    assert client.get("/api/library").json()["store"] == []
+    assert _corpus_ids(client.get("/api/library").json()["store"]) == []

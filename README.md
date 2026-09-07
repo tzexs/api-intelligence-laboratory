@@ -140,6 +140,14 @@ It produces the evidence those decisions should eventually be made from. It
 shares `lab.runtime` and `lab.core.redaction` wholesale, so both inherit one
 implementation of the safety policy.
 
+The workbench also carries a **Store**: a catalog of 496 APIs across Brazil,
+Europe and the United States (`lab/store/catalogs/`), plus the research-corpus
+APIs the team has vouched for, searchable and filterable, with one button that
+puts an API in your own library. Who holds what is the first thing this
+repository records in the database rather than in a file —
+[workbench.md §14](docs/workbench.md#14-the-store-and-my-library) says why, and
+`bench store seed` is how a catalog gets in.
+
 ```bash
 bench list                              # every API, and how much of it is configured
 bench import elexon                     # OpenAPI -> 318 endpoint definitions

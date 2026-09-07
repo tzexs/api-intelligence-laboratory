@@ -151,6 +151,7 @@ def sync_workspace(
         _sync_users(session, root, org, report)
         secrets = _sync_secrets(session, root, workspace, report)
         apis = _sync_apis(session, root, workspace, secrets, report)
+        _sync_store(session, root, apis, report)
         profiles = _sync_profiles(session, root, workspace, secrets, apis, report)
         connections = _sync_connections(session, root, workspace, report)
         projects = _sync_projects(session, root, workspace, apis, connections, report)
@@ -332,6 +333,115 @@ def _sync_apis(
             },
         )
     return rows
+
+
+def _sync_store(
+    session: Any, root: Path, apis: dict[str, Any], report: SyncReport
+) -> None:
+    """The Store's mirror of the library files.
+
+    A `corpus` listing per API the team has vouched for, and a holding per
+    member a file declares from before holdings had a table. Catalog listings
+    are not touched: for those the row is the record and there is no file to
+    mirror. ``api.store_listing_id`` is filled from the result, which is how the
+    mirror answers "which of these came from the Store".
+
+    An API whose file no longer says `published` -- withdrawn, or gone from the
+    corpus -- has its listing unpublished rather than deleted, so a holding that
+    points at it keeps pointing at something.
+    """
+    from sqlalchemy import select  # noqa: PLC0415
+    from sqlalchemy.exc import IntegrityError  # noqa: PLC0415
+
+    from lab.db.models import LibraryEntry, StoreListing  # noqa: PLC0415
+    from lab.library.model import PUBLISHED  # noqa: PLC0415
+    from lab.store.registry import CORPUS, ORIGIN_FILE  # noqa: PLC0415
+
+    library = library_mod.load_library(root).by_id()
+    published = {
+        api_key: entry for api_key, entry in library.items()
+        if entry.state == PUBLISHED and api_key in apis
+    }
+    existing = {
+        row.api_key: row
+        for row in session.execute(
+            select(StoreListing).where(StoreListing.source == CORPUS)
+        ).scalars()
+    }
+    taken_keys = set(session.execute(select(StoreListing.listing_key)).scalars())
+    moment = datetime.now(UTC)
+
+    def ranked(counts: dict[str, int] | None) -> list[str]:
+        """Shape names, most common first, `unknown` left out: it is not a value."""
+        return [
+            name for name, _ in sorted((counts or {}).items(), key=lambda kv: -kv[1])
+            if name != "unknown"
+        ]
+
+    for api_key, entry in published.items():
+        api_row = apis[api_key]
+        shape = api_row.shape
+        protocols = ranked(shape.protocols) if shape else []
+        formats = ranked(shape.response_formats) if shape else []
+        pagination = ranked(shape.pagination) if shape else []
+        values = {
+            "name": api_row.name,
+            "provider": api_row.provider,
+            "url": api_row.base_url,
+            "documentation_url": api_row.documentation_url,
+            "auth": api_row.auth_mode,
+            "protocol": protocols[0] if protocols else None,
+            "formats": formats or None,
+            "pagination": pagination[0] if pagination else None,
+            "published": True,
+            "updated_at": moment,
+        }
+        row = existing.get(api_key)
+        if row is None:
+            key, n = api_key, 2
+            while key in taken_keys:
+                key, n = f"{api_key}-{n}", n + 1
+            taken_keys.add(key)
+            # A savepoint, because the request that approved this API may be
+            # writing the same row on its own thread right now. Losing that
+            # race must cost this pass one insert, not the whole mirror.
+            try:
+                with session.begin_nested():
+                    row = StoreListing(
+                        listing_key=key, api_key=api_key, source=CORPUS,
+                        created_at=moment, **values,
+                    )
+                    session.add(row)
+                    session.flush()
+            except IntegrityError:
+                row = session.execute(
+                    select(StoreListing).filter_by(api_key=api_key)
+                ).scalar_one()
+            existing[api_key] = row
+        else:
+            for column, value in values.items():
+                setattr(row, column, value)
+        api_row.store_listing_id = row.id
+        report.record("store_listings")
+
+        for member in entry.members:
+            held = session.execute(
+                select(LibraryEntry).filter_by(listing_id=row.id, holder_key=member)
+            ).scalar_one_or_none()
+            if held is None:
+                session.add(LibraryEntry(
+                    listing_id=row.id, holder_key=member, origin=ORIGIN_FILE,
+                    user_id=session.execute(
+                        select(AppUser.id).filter_by(user_key=member)
+                    ).scalars().first(),
+                ))
+                report.record("library_entries")
+
+    for api_key, row in existing.items():
+        if api_key not in published and row.published:
+            row.published = False
+            row.updated_at = moment
+            report.record("store_listings_withdrawn")
 
 
 def _sync_hosts(session: Any, api_row: Any, hosts: tuple[str, ...], report: SyncReport):

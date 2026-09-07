@@ -482,7 +482,91 @@ repeated observation, containment and identifier evidence together still do not
 identify which record candidate a person wants. A plan is not executable — it
 records what would move, from where, to where.
 
-## 14. What Forge API will not do
+## 14. The Store, and My Library
+
+Two libraries, one screen, and the difference between them is who has vouched
+for what.
+
+**The Store** is what is on offer. Two kinds of row sit in it side by side, and
+the `kind` column says which:
+
+| | what it knows | what you can do with it |
+|---|---|---|
+| **catalog entry** | name, region, category, where the documentation is, what kind of project it suits, how hard it is | read it, take it, build it from its documentation |
+| **ready to call** | everything above the corpus knows — base URL, hosts, budget, credential reference, imported endpoints — vouched for by an admin | all that, and open its endpoints today |
+
+The first catalog is 496 APIs across Brazil, Europe and the United States,
+shipped as a markdown table in `lab/store/catalogs/` and seeded into the
+database the first time anybody opens the Store. A change to what the Store
+offers is a change to that file, in a commit somebody reviews; `bench store seed`
+applies it, and does nothing when the file has not changed. Nine research-corpus
+APIs — the ones no project referenced when the Store opened — are offered too,
+by a `library/<id>.yaml` each, tracked for the same reason a corpus entry is.
+
+Twelve of the catalog's fifteen columns say `Varies` or `N/A` on every row.
+Those load as **unknown** and are rendered as unknown, the way everything nobody
+has established is rendered here. "Varies" is not a fact about an API.
+
+**My Library** is what you hold: the APIs you built, and the ones you took from
+the Store. Taking is one button — *Add to my library* — and copies nothing: the
+API stays defined once, and what is recorded is that you hold it. Taking it back
+out is one click too, and touches nobody else's shelf.
+
+An API that is in the Store is **not** automatically in anyone's library. Before
+the Store existed an ownerless corpus API was everybody's; one the Store offers
+is yours when you took it — and using it in a project counts as taking it. What
+was never offered keeps the old rule, so an API you wrote into `corpus/` by hand
+is still yours on the next start.
+
+**Search and filters** are the same on both tabs, and the same grammar the
+command line uses (`bench store list --q …`):
+
+```text
+weather                          a word: name, provider, region, category, documentation
+"open data" region:Europe        a phrase, and one field
+category:"Weather / Meteorology" a field with spaces in its value
+kind:corpus auth:none            ready to call, and needs no credential
+in_use:no                        My Library: what you hold and no project uses
+project:ev-charging              My Library: what that project uses
+held:no                          the Store: what you have not taken yet
+-varies                          exclude a word
+```
+
+The selects beside the search box are the same filters, counted over the whole
+tab so a select keeps offering what you could switch to. `unknown` is a value
+in them: the number of listings whose authentication nobody has established is
+a fact, not a gap to hide.
+
+**What the database records.** Two tables, and for the first time the rows are
+the record rather than a mirror of a file — a holding is about a person and a
+listing, neither of which is a file (Proposal 0010 draws this line):
+
+```text
+store_listing    one row per API on offer, catalog or corpus, published or withdrawn
+library_entry    one row per person per listing they hold: who, which, when, how
+```
+
+`how` is `store` (the button), `project` (added to a project), `owner` (built
+it) or `file` (a `members:` line in a library file from before the table). That
+is what answers *what are people bringing in*, which is the question the Store
+exists to be asked. Every take and release also lands in `input_event` like any
+other write, so the history survives a release.
+
+**Adding an API to a project** offers your library — the half of it that is
+ready to call. A catalog entry has no endpoints yet; *Build it from its
+documentation* opens New API with the name filled in and the documentation to
+hand, and the API you build is yours.
+
+**Accounts.** Signing up emails an activation link; until it is followed the
+account exists and cannot sign in. The link expires in a day and works once. A
+person whose link expired, or never arrived, asks for another from the sign-in
+page — *Send the activation email again* — and every earlier link stops working
+when the new one is issued. On a machine with no SMTP configured the link is
+shown on the page instead, and the database records which of the two happened
+(`email_verification.sent_at`), because "we emailed you" and "we showed you a
+link" are different things to have told somebody.
+
+## 15. What Forge API will not do
 
 It does not infer an incremental strategy, a primary key, deletion semantics,
 a pagination contract, or an ingestion plan. It collects the evidence those

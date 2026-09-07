@@ -194,6 +194,9 @@ def test_no_account_anywhere_means_one_local_operator():
         # Asking to publish is editing; approving crosses organisations.
         ("POST", "/api/library/a/submit", Capability.EDIT),
         ("POST", "/api/library/a/approve", Capability.PUBLISH),
+        # Taking from the Store edits the record of who holds what; reading it is reading.
+        ("POST", "/api/store/a/take", Capability.EDIT),
+        ("GET", "/api/store", Capability.READ),
         ("PUT", "/api/users/u1", Capability.MANAGE_MEMBERS),
         ("GET", "/api/apis", Capability.READ),
         # Signing in cannot require being signed in.

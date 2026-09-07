@@ -128,6 +128,10 @@ from lab.secrets import catalog as secret_catalog_mod
 from lab.secrets import registry as declared_mod
 from lab.secrets.model import DeclaredSecret
 from lab.secrets.registry import SecretRegistryError
+from lab.store import registry as store_mod
+from lab.store import search as store_search
+from lab.store.registry import StoreError
+from lab.store.search import SearchError
 from lab.warehouse import catalog as warehouse_catalog
 
 #: Header names Forge API refuses to accept from the browser.
@@ -214,6 +218,12 @@ class Workbench:
     #: this workbench rather than module-global so two applications in one
     #: process -- which is what the tests are -- cannot see each other's.
     drafts: dict[str, SpecDraft] = field(default_factory=dict)
+    #: The database the Store lives in, opened on first use and kept: the
+    #: library screens ask it on every keystroke of a search, and an engine per
+    #: question would be a connection pool per question. A dict because this
+    #: dataclass is frozen and `drafts` set the precedent -- the object is fixed,
+    #: what it holds is not.
+    _db: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     # -- corpus ------------------------------------------------------------
 
@@ -2618,12 +2628,17 @@ class Workbench:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project.id)
 
-    def add_member(self, project_id: str, api_id: str) -> dict[str, Any]:
+    def add_member(self, project_id: str, api_id: str, user: Any = None) -> dict[str, Any]:
         """Add an API to a project. A reference; nothing is copied.
 
         The API must exist, because adding one from a library that lists only
         what exists can only be a typo otherwise. A membership that goes stale
         *later* is a different matter and stays renderable as ``missing``.
+
+        Using an API in a project is holding it, so an API the Store offers is
+        put in the caller's library as a side effect, marked as having come in
+        through a project. A convenience, and it fails quietly: the membership
+        is the act somebody asked for, and it does not depend on the Store.
         """
         self.project(project_id)
         if not (self.root / "corpus" / api_id / "api.yaml").exists():
@@ -2632,6 +2647,9 @@ class Workbench:
             projects_mod.add_member(self.root, project_id, api_id)
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
+        with suppress(Exception):
+            if self._library_entry(api_id).state == PUBLISHED:
+                self.take_listing(api_id, user, origin=store_mod.ORIGIN_PROJECT)
         return self.project_detail(project_id)
 
     def remove_member(self, project_id: str, api_id: str) -> dict[str, Any]:
@@ -3250,40 +3268,390 @@ class Workbench:
         except LibraryError as exc:
             raise WorkbenchError(str(exc)) from exc
 
+    # -- the Store, and who holds what --------------------------------------
+    #
+    # Two kinds of row share every screen here. A *corpus* row is an API that is
+    # actually in `corpus/` -- endpoints, budget, host allowlist -- and whose
+    # standing lives in `library/<id>.yaml`, the file being the record as it
+    # always was. A *catalog* row is an entry of a curated catalog: a name, a
+    # region, where the documentation is, and nothing a request could be sent
+    # to. The Store offers both; a library holds both; the search grammar in
+    # `lab.store.search` reads both by the same keys.
+    #
+    # Holdings are rows, and the row is the record. It is the first thing in
+    # this service written to the database and nowhere else, because it is the
+    # first thing a person does here that is not about a file (Proposal 0010).
+
+    def _store_engine(self) -> Any:
+        """The database the Store lives in, settled and seeded, once per workbench."""
+        if "engine" not in self._db:
+            from lab.db.migrate import settled_engine  # noqa: PLC0415
+
+            self._db["engine"] = settled_engine(self.root)
+        store_mod.ensure_seeded(self._db["engine"])
+        return self._db["engine"]
+
+    @staticmethod
+    def _holder_key(user: Any) -> str | None:
+        """The subject a holding is written under. ``None`` is the local operator.
+
+        ``key`` for an account somebody signed up for (``db:<id>``), the declared
+        id for one written as a file -- the same rule the session token and the
+        telemetry follow, so one person is one string everywhere.
+        """
+        if user is None:
+            return None
+        return getattr(user, "key", None) or str(user.id)
+
+    @staticmethod
+    def _holds(
+        entry: LibraryEntry, *, offered: bool, holding: dict[str, Any] | None, user_id: Any,
+    ) -> bool:
+        """Whether this API is in this person's library.
+
+        A holding row settles it. Failing that, the file: the owner and the
+        members hold it. Failing that, the rule from before the Store existed --
+        an API nobody owns is the workspace's and so is everybody's, and the
+        local operator holds everything on disk -- **unless the API is offered in
+        the Store.** An offered API is the Store's to hand out, and it is yours
+        when you took it, which is the whole difference between a shelf and a
+        pile.
+        """
+        if holding is not None:
+            return True
+        if entry.owner is not None and user_id == entry.owner:
+            return True
+        if user_id is not None and str(user_id) in entry.members:
+            return True
+        if offered:
+            return False
+        return entry.owner is None or user_id is None
+
+    def _in_use(self) -> dict[str, list[str]]:
+        """Which projects reference each API. The project files are the record of that."""
+        used: dict[str, list[str]] = {}
+        for project_id in projects_mod.project_ids(self.root):
+            try:
+                project = projects_mod.load_project(self.root, project_id)
+            except ProjectError:
+                continue
+            for member in project.members:
+                used.setdefault(member.api, []).append(project_id)
+        return {api_id: sorted(ids) for api_id, ids in used.items()}
+
+    @staticmethod
+    def _corpus_listing_values(api: BenchApi) -> dict[str, Any]:
+        """What a corpus API tells the Store about itself. Read from the spec, nothing invented."""
+        spec = api.spec
+        shape = api_shape(api)
+        protocols = [p["name"] for p in shape["protocols"] if p["name"] != UNKNOWN]
+        formats = [p["name"] for p in shape["response_formats"] if p["name"] != UNKNOWN]
+        pagination = [p["name"] for p in shape["pagination"] if p["name"] != UNKNOWN]
+        return {
+            "name": spec.name,
+            "provider": spec.provider,
+            "url": spec.base_url,
+            "documentation_url": spec.documentation_url,
+            "auth": str(spec.auth.mode),
+            "protocol": protocols[0] if protocols else None,
+            "formats": formats or None,
+            "pagination": pagination[0] if pagination else None,
+            "notes": " ".join(spec.notes.split()) if spec.notes else None,
+        }
+
+    def _corpus_signature(self, api_id: str) -> tuple[int | None, ...]:
+        """What would have to change on disk for a corpus API's row to change.
+
+        The four things a library row is derived from: the API's own file, its
+        bench defaults, the endpoints directory (which moves when a definition
+        is added or removed) and the evidence tree (which moves when a run
+        lands). Modification times, so the check is four ``stat`` calls and no
+        parsing.
+        """
+        base = self.root / "corpus" / api_id
+
+        def stamp(path: Path) -> int | None:
+            try:
+                return path.stat().st_mtime_ns
+            except OSError:
+                return None
+
+        return (
+            stamp(base / "api.yaml"), stamp(base / "bench.yaml"), stamp(base / "endpoints"),
+            stamp(self.root / "evidence" / api_id),
+        )
+
+    def _corpus_api(self, api_id: str) -> BenchApi:
+        """One API from the corpus, parsed once per version of its files.
+
+        A search that fires on every keystroke cannot re-read three hundred
+        endpoint files each time, and the library screens are that search. The
+        parsed :class:`BenchApi` is kept on the workbench and reused while the
+        signature above stands; the moment a file moves it is parsed again. What
+        is derived from it -- credential state, run counts -- is recomputed on
+        every call, because those change without any corpus file changing.
+        """
+        kept = self._db.setdefault("corpus", {})
+        signature = self._corpus_signature(api_id)
+        cached = kept.get(api_id)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+        api = self.api(api_id)
+        kept[api_id] = (signature, api)
+        return api
+
+    def _offer_corpus_api(self, api_id: str) -> dict[str, Any]:
+        """The listing row for a corpus API the team has vouched for, written if missing.
+
+        The file is the record of the vouching; the row is its mirror, and the
+        mirror runs off the request's thread. Somebody who approves an API and
+        takes it in the same breath must not be told it is not there.
+        """
+        if api_id not in self.api_ids():
+            raise WorkbenchError(f"nothing in the Store is {api_id!r}")
+        entry = self._library_entry(api_id)
+        if entry.state != PUBLISHED:
+            raise WorkbenchError(
+                f"{api_id!r} is not in the Store, so there is nothing to import. "
+                f"Only an API an admin has credentialed can be taken from it."
+            )
+        return store_mod.ensure_corpus_listing(
+            self._store_engine(), api_id, **self._corpus_listing_values(self.api(api_id))
+        )
+
+    def _library_rows(self, user: Any) -> dict[str, Any]:
+        """Every API the Store or a library could show, one row each, built once.
+
+        Read three ways -- what I hold, what the Store offers, what is waiting
+        for review -- from the one list, so a screen cannot show an API as held
+        in one panel and not in another. A corpus row carries everything the
+        catalog entry does, so every screen that already reads that shape keeps
+        working; a catalog row carries what the catalog knew. The keys the
+        search grammar reads (``kind``, ``region``, ``category``, ``auth_mode``,
+        ``protocol``, ``difficulty``, ``in_use``, ``held``) are on both.
+        """
+        engine = self._store_engine()
+        holder = self._holder_key(user)
+        user_id = user.id if user is not None else None
+        held = store_mod.holdings(engine, holder)
+        holder_counts = store_mod.holder_counts(engine)
+        corpus_listings = store_mod.corpus_listings(engine)
+        in_use = self._in_use()
+        entries = library_mod.load_library(self.root)
+        by_id = entries.by_id()
+
+        rows: list[dict[str, Any]] = []
+        for api_id in self.api_ids():
+            entry = by_id.get(api_id) or LibraryEntry(api_id=api_id)
+            listing = corpus_listings.get(api_id)
+            offered = entry.state == PUBLISHED
+            try:
+                api = self._corpus_api(api_id)
+                base = self._catalog_entry(api)
+                facts = self._corpus_listing_values(api)
+            except WorkbenchError as exc:
+                base = {
+                    "id": api_id, "name": api_id, "error": str(exc),
+                    "endpoint_count": 0, "run_count": 0,
+                }
+                facts = {"name": api_id}
+            holding = held.get(listing["id"]) if listing else None
+            rows.append({
+                **base,
+                "library": entry.to_json(),
+                "listing": listing,
+                "listing_id": listing["id"] if listing else None,
+                "key": listing["key"] if listing else api_id,
+                "kind": store_mod.CORPUS,
+                "api_id": api_id,
+                # A corpus API knows nothing about a region or a category unless
+                # somebody put that on its listing; the corpus describes how to
+                # call it, not where it is from.
+                "region": listing["region"] if listing else None,
+                "category": listing["category"] if listing else None,
+                "url": facts.get("url"),
+                "documentation_url": facts.get("documentation_url"),
+                "auth_mode": facts.get("auth"),
+                "protocol": facts.get("protocol"),
+                "formats": facts.get("formats"),
+                "pagination": facts.get("pagination"),
+                "pricing": None,
+                "rate_limit": None,
+                "webhooks": None,
+                "streaming": None,
+                "suggested_project": listing["suggested_project"] if listing else None,
+                "difficulty": listing["difficulty"] if listing else None,
+                "difficulty_level": listing["difficulty_level"] if listing else None,
+                "offered": offered,
+                "standing": entry.state,
+                "held": self._holds(
+                    entry, offered=offered, holding=holding, user_id=user_id
+                ),
+                "held_at": holding["added_at"] if holding else None,
+                "held_origin": holding["origin"] if holding else None,
+                "holders": holder_counts.get(listing["id"], 0) if listing else 0,
+                "in_use": in_use.get(api_id, []),
+            })
+
+        for listing in store_mod.listings(engine):
+            if listing["kind"] != store_mod.CATALOG:
+                continue
+            holding = held.get(listing["id"])
+            rows.append({
+                **listing,
+                # A string handle in `id`, like every other row on these screens.
+                # The integer is beside it for the one caller that wants it.
+                "id": listing["key"],
+                "listing_id": listing["id"],
+                "listing": listing,
+                "library": None,
+                "auth_mode": listing["auth"],
+                "endpoint_count": None,
+                "run_count": None,
+                "offered": True,
+                "standing": None,
+                "held": holding is not None,
+                "held_at": holding["added_at"] if holding else None,
+                "held_origin": holding["origin"] if holding else None,
+                "holders": holder_counts.get(listing["id"], 0),
+                "in_use": [],
+            })
+
+        return {"rows": rows, "errors": list(entries.errors)}
+
     def library(self, user: User | None = None) -> dict[str, Any]:
         """Both libraries, and the queue between them.
 
         One payload rather than three routes, because the three lists are three
         readings of one set: what I hold, what the team has vouched for, and what
         is waiting for somebody to decide. Splitting them would let a screen show
-        an API as published in one panel and pending in another.
+        an API as published in one panel and pending in another. The Store and My
+        Library also have filtered readings -- :meth:`store` and
+        :meth:`my_library` -- built from the same rows.
         """
-        entries = library_mod.load_library(self.root)
-        by_id = entries.by_id()
-        user_id = user.id if user else None
-
-        mine: list[dict[str, Any]] = []
-        store: list[dict[str, Any]] = []
-        review: list[dict[str, Any]] = []
-        for api_id in self.api_ids():
-            entry = by_id.get(api_id) or LibraryEntry(api_id=api_id)
-            try:
-                row = self._catalog_entry(self.api(api_id))
-            except WorkbenchError as exc:
-                row = {"id": api_id, "name": api_id, "error": str(exc)}
-            row = {**row, "library": entry.to_json()}
-            if entry.held_by(user_id):
-                mine.append(row)
-            if entry.state == PUBLISHED:
-                store.append(row)
-            if entry.state == SUBMITTED:
-                review.append(row)
-
+        data = self._library_rows(user)
+        rows = data["rows"]
+        mine = [row for row in rows if row["held"]]
+        store = [row for row in rows if row["offered"]]
+        review = [
+            row for row in rows
+            if row["kind"] == store_mod.CORPUS and row["standing"] == SUBMITTED
+        ]
         return {
             "mine": mine,
             "store": store,
             "review": review,
-            "errors": list(entries.errors),
+            "errors": data["errors"],
+            "counts": {"mine": len(mine), "store": len(store), "review": len(review)},
+        }
+
+    def _searched(
+        self, rows: list[dict[str, Any]], *, query: str | None,
+        filters: dict[str, Any] | None, sort: str | None,
+    ) -> dict[str, Any]:
+        try:
+            return store_search.apply(rows, query=query, filters=filters, sort=sort)
+        except SearchError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+    def store(
+        self, user: Any = None, *, query: str | None = None,
+        filters: dict[str, Any] | None = None, sort: str | None = None,
+    ) -> dict[str, Any]:
+        """What the Store offers, searched. Every row says whether *you* hold it."""
+        data = self._library_rows(user)
+        result = self._searched(
+            [row for row in data["rows"] if row["offered"]],
+            query=query, filters=filters, sort=sort,
+        )
+        return {
+            "listings": result["rows"], "matched": result["matched"],
+            "total": result["total"], "facets": result["facets"], "query": result["query"],
+            "errors": data["errors"],
+        }
+
+    def my_library(
+        self, user: Any = None, *, query: str | None = None,
+        filters: dict[str, Any] | None = None, sort: str | None = None,
+    ) -> dict[str, Any]:
+        """What you hold, searched. ``in_use`` on each row is which projects use it."""
+        data = self._library_rows(user)
+        result = self._searched(
+            [row for row in data["rows"] if row["held"]],
+            query=query, filters=filters, sort=sort,
+        )
+        return {
+            "apis": result["rows"], "matched": result["matched"],
+            "total": result["total"], "facets": result["facets"], "query": result["query"],
+            "errors": data["errors"],
+        }
+
+    def listing_detail(self, key: str, user: Any = None) -> dict[str, Any]:
+        """One listing, everything known about it, and who holds it."""
+        data = self._library_rows(user)
+        for row in data["rows"]:
+            if row["key"] == key or row.get("api_id") == key:
+                listing_id = row.get("listing_id")
+                return {
+                    **row,
+                    "holder_list": (
+                        store_mod.holders(self._store_engine(), listing_id) if listing_id else []
+                    ),
+                }
+        raise WorkbenchError(f"nothing in the Store or in a library is {key!r}")
+
+    def take_listing(
+        self, key: str, user: Any, *, origin: str = store_mod.ORIGIN_STORE,
+    ) -> dict[str, Any]:
+        """Put a listing in the caller's library. The button on the Store.
+
+        A catalog listing is taken as it is. A corpus API is taken by its listing
+        key or by its corpus id, and the row is written first if the mirror has
+        not got to it -- the file already says the team vouched for it.
+        """
+        engine = self._store_engine()
+        listing = store_mod.listing(engine, key) or self._offer_corpus_api(key)
+        try:
+            result = store_mod.take(
+                engine, listing_key=listing["key"], holder_key=self._holder_key(user),
+                origin=origin,
+            )
+        except StoreError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        name = listing["name"]
+        return {
+            **result,
+            "detail": (
+                f"{name} was already in your library."
+                if result["already"] else f"{name} is in your library now."
+            ),
+        }
+
+    def release_listing(self, key: str, user: Any) -> dict[str, Any]:
+        """Take a listing out of the caller's library. Nothing else moves.
+
+        The listing stays in the Store, everybody else keeps theirs, and a project
+        that references the API keeps the reference: this is about your own
+        shelf. The row that recorded the taking is gone; the input event that
+        recorded the request is not, so "what did people bring in" still has
+        its history.
+        """
+        engine = self._store_engine()
+        listing = store_mod.listing(engine, key) or store_mod.listing_for_api(engine, key)
+        if listing is None:
+            raise WorkbenchError(f"nothing in the Store is {key!r}")
+        try:
+            removed = store_mod.release(
+                engine, listing_key=listing["key"], holder_key=self._holder_key(user)
+            )
+        except StoreError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return {
+            "released": removed, "key": listing["key"],
+            "detail": (
+                f"{listing['name']} is out of your library. It is still in the Store."
+                if removed else f"{listing['name']} was not in your library."
+            ),
         }
 
     def submit_api(self, api_id: str, user: User | None, note: str | None = None):
@@ -3327,6 +3695,14 @@ class Workbench:
             reviewed_at=datetime.now(UTC),
             review_note=note,
         ))
+        if approve:
+            # The file is the record of the vouching; the Store's row is what
+            # lets it be searched and held beside the catalog. Written here as
+            # well as by the mirror so the shelf is right on the next request.
+            store_mod.ensure_corpus_listing(
+                self._store_engine(), api_id,
+                **self._corpus_listing_values(self.api(api_id)),
+            )
         return stored.to_json()
 
     def withdraw_api(self, api_id: str, user: User | None) -> dict[str, Any]:
@@ -3335,7 +3711,8 @@ class Workbench:
         Anyone who imported it keeps it. Withdrawing says "stop offering this",
         not "reach into other people's libraries and remove it" -- the second
         would make an import something that can disappear underneath somebody
-        mid-integration.
+        mid-integration. The listing row stays too, unpublished, so a holding
+        that points at it keeps pointing at something.
         """
         entry = self._library_entry(api_id)
         if entry.state == PERSONAL:
@@ -3343,6 +3720,7 @@ class Workbench:
         stored = library_mod.save_entry(self.root, entry.touched(
             state=PERSONAL, review_note=None,
         ))
+        store_mod.retire_corpus_listing(self._store_engine(), api_id)
         return stored.to_json()
 
     def import_api(self, api_id: str, user: User | None) -> dict[str, Any]:
@@ -3350,21 +3728,11 @@ class Workbench:
 
         The API stays exactly where it is, in ``corpus/``, defined once. What is
         recorded is that this person holds it -- the same reference-not-a-copy
-        rule a project follows, one level up.
+        rule a project follows, one level up. The older name for
+        :meth:`take_listing`, kept because links carry it.
         """
         self.api(api_id)
-        entry = self._library_entry(api_id)
-        if entry.state != PUBLISHED:
-            raise WorkbenchError(
-                f"{api_id!r} is not in the Store, so there is nothing to import. "
-                f"Only an API an admin has credentialed can be taken from it."
-            )
-        if user is None:
-            raise WorkbenchError(
-                "importing takes an API into *your* library, and Forge API "
-                "has no accounts, so every API is already in it."
-            )
-        return library_mod.save_entry(self.root, entry.with_member(user.id)).to_json()
+        return self.take_listing(api_id, user)
 
     # -- secrets -----------------------------------------------------------
 
@@ -3687,8 +4055,12 @@ class Workbench:
 
         # The standing goes with it: an approval is about an API, and keeping a
         # published record for something no longer in the corpus would leave the
-        # Store offering a shelf with nothing on it.
+        # Store offering a shelf with nothing on it. The listing row is
+        # unpublished rather than dropped, so whoever took it keeps the record
+        # of having done so.
         library_mod.delete_entry(self.root, api_id)
+        with suppress(Exception):
+            store_mod.retire_corpus_listing(self._store_engine(), api_id)
 
         runs = len(evidence_mod.run_dirs(self.root, api_id))
         return {

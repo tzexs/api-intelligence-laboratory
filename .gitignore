@@ -57,6 +57,22 @@ corpus/*
 evidence/*
 knowledge/*
 runs/*
+# `library/` follows the same rule. It holds one file per API saying whether
+# the team vouched for it; the interface writes one when somebody submits an
+# API, and that is a working note, not the record. The nine named below are the
+# research-corpus APIs offered in the Store from the day it opened (2026-09-07)
+# — the corpus entries no project referenced — and putting one there is the
+# same act as adding an API to the corpus: a name here, in a reviewed commit.
+library/*
+!library/elexon.yaml
+!library/frankfurter.yaml
+!library/github.yaml
+!library/mock_provider.yaml
+!library/ocm_live.yaml
+!library/ocpi.yaml
+!library/open_meteo.yaml
+!library/pokeapi.yaml
+!library/smard.yaml
 !corpus/elexon/
 !evidence/elexon/
 !knowledge/elexon/

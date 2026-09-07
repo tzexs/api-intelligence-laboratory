@@ -1319,3 +1319,28 @@ table.rows th { padding: 0 10px 7px; }
 @media (max-width: 720px) {
   .choice-grid, .choice-grid.two { grid-template-columns: 1fr; }
 }
+
+/* ── the Store and My Library ────────────────────────────────────
+   One toolbar over one table. The search box is the widest thing on
+   the row because it is what people reach for; the facet selects sit
+   beside it and say their own name when nothing is chosen, so a row of
+   five "all"s still reads. A chosen facet is a hairline, not a colour:
+   the palette is for what Forge API believes, not for UI state. */
+.library-toolbar { margin: 0 0 var(--s3); align-items: center; }
+.library-toolbar input.search-input { width: 340px; }
+.facets { display: flex; flex-wrap: wrap; gap: 6px; }
+select.filter {
+  width: auto; max-width: 240px; background: var(--bg-input); border: 1px solid var(--line);
+  border-radius: var(--r-md); color: var(--fg-dim); font-family: var(--sans);
+  font-size: var(--t-label); padding: 4px 8px;
+}
+select.filter.on { color: var(--fg); border-color: var(--accent-line); }
+table.rows.listings td { vertical-align: top; }
+table.rows.listings .index-desc.plain.mono { font-family: var(--mono); }
+button.btn.take { padding: 3px 9px; font-size: 11px; white-space: nowrap; }
+.held-mark { color: var(--ok); white-space: nowrap; }
+.kv a { color: var(--fg-dim); word-break: break-all; }
+.kv a:hover { color: var(--fg); }
+@media (max-width: 1180px) {
+  .library-toolbar input.search-input { width: auto; flex: 1 1 220px; }
+}

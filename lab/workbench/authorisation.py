@@ -99,6 +99,15 @@ RULES: tuple[Rule, ...] = (
     _rule(W, "library/*/approve", _C.PUBLISH),
     _rule(W, "library/*/reject", _C.PUBLISH),
 
+    # -- the Store -----------------------------------------------------------
+    #
+    # Taking a listing into your own library, and putting it back, are edits to
+    # the workspace's record of who holds what. Written out even though the
+    # catch-all would say the same, because "what does the take button need" is
+    # a question this table should answer by name.
+    _rule(W, "store/*/take", _C.EDIT),
+    _rule(W, "store/*/release", _C.EDIT),
+
     # -- people ------------------------------------------------------------
     _rule(W, "users", _C.MANAGE_MEMBERS),
 

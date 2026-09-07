@@ -1466,3 +1466,138 @@ def main() -> None:  # pragma: no cover - console entry point
 
 if __name__ == "__main__":  # pragma: no cover
     main()
+
+
+# ---------------------------------------------------------------------------
+# The Store
+# ---------------------------------------------------------------------------
+
+store_app = typer.Typer(
+    help="The Store: the catalogs it offers, and who has taken what. The rows are the record."
+)
+app.add_typer(store_app, name="store")
+
+
+@store_app.command("seed")
+def store_seed(
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url", help="Overrides LAB_DATABASE_URL."),
+    force: bool = typer.Option(
+        False, "--force", help="Re-apply a catalog whose digest is already recorded."
+    ),
+) -> None:
+    """Put the bundled catalogs into the Store. What the workbench does on first read.
+
+    Idempotent: a catalog file whose digest is already recorded is skipped, so
+    this is safe to run at every deploy. `--force` re-applies the file's word
+    over rows somebody edited by hand.
+    """
+    from lab.store import registry as store_mod
+
+    base = _root(root)
+    engine = _database(base, url)
+    if url is None:
+        # The file beside the workspace is a mirror and may be brought to head;
+        # a named database is an operator's and is left as `db upgrade` finds it.
+        from lab.db.engine import database_url  # noqa: PLC0415
+        from lab.db.migrate import settle  # noqa: PLC0415
+
+        settle(engine, database_url(base))
+    reports = store_mod.seed_bundled(engine, force=force)
+    if not reports:
+        typer.secho("no bundled catalogs", fg=typer.colors.YELLOW)
+        return
+    for report in reports:
+        typer.secho(report.catalog, bold=True)
+        if report.skipped:
+            typer.echo("  already seeded at this version; --force to re-apply")
+            continue
+        typer.echo(f"  created    {report.created}")
+        typer.echo(f"  updated    {report.updated}")
+        typer.echo(f"  unchanged  {report.unchanged}")
+        for error in report.errors:
+            typer.secho(f"  ! {error}", fg=typer.colors.YELLOW)
+
+
+@store_app.command("import")
+def store_import(
+    path: str = typer.Argument(..., help="A markdown catalog: the table the Store reads."),
+    name: str = typer.Option(None, "--name", help="Catalog name; defaults to the file's stem."),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Seed a catalog from a file somebody points at. Rows are matched on their key."""
+    from lab.store import registry as store_mod
+    from lab.store.catalog import CatalogError
+
+    base = _root(root)
+    engine = _database(base, url)
+    try:
+        report = store_mod.import_catalog(engine, Path(path), name=name)
+    except CatalogError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+    typer.secho(report.catalog, bold=True)
+    typer.echo(f"  created    {report.created}")
+    typer.echo(f"  updated    {report.updated}")
+    typer.echo(f"  unchanged  {report.unchanged}")
+    for error in report.errors:
+        typer.secho(f"  ! {error}", fg=typer.colors.YELLOW)
+
+
+@store_app.command("list")
+def store_list(
+    query: str = typer.Option("", "--q", help='e.g. "weather region:Europe in_use:no"'),
+    region: str = typer.Option(None, "--region"),
+    category: str = typer.Option(None, "--category"),
+    kind: str = typer.Option(None, "--kind", help="catalog | corpus"),
+    limit: int = typer.Option(50, "--limit"),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """What the Store offers, searched the way the interface searches it."""
+    from lab.store import registry as store_mod
+    from lab.store import search as store_search
+    from lab.store.search import SearchError
+
+    base = _root(root)
+    engine = _database(base, url)
+    rows = [{**row, "auth_mode": row["auth"], "held": False, "in_use": []}
+            for row in store_mod.listings(engine)]
+    try:
+        result = store_search.apply(
+            rows, query=query, filters={"region": region, "category": category, "kind": kind},
+        )
+    except SearchError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(2) from exc
+    typer.secho(f"{result['matched']} of {result['total']} listing(s)", bold=True)
+    for row in result["rows"][:limit]:
+        where = " · ".join(p for p in (row["region"], row["category"]) if p)
+        typer.echo(f"  {row['key']:<44} {row['kind']:<8} {where}")
+    if result["matched"] > limit:
+        typer.echo(f"  … {result['matched'] - limit} more; --limit to see them")
+
+
+@store_app.command("stats")
+def store_stats(
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """What the Store holds, and how much of it people have taken."""
+    from lab.store import registry as store_mod
+
+    base = _root(root)
+    engine = _database(base, url)
+    report = store_mod.stats(engine)
+    typer.secho("listings", bold=True)
+    for row in report["listings"]:
+        state = "published" if row["published"] else "withdrawn"
+        typer.echo(f"  {row['kind']:<8} {state:<10} {row['count']}")
+    typer.secho("\nby region", bold=True)
+    for row in report["regions"]:
+        typer.echo(f"  {(row['region'] or 'unknown'):<18} {row['count']}")
+    typer.echo(
+        f"\n{report['held_listings']} listing(s) held by {report['holders']} holder(s), "
+        f"{report['holdings']} holding(s) in all"
+    )
