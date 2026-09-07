@@ -1,9 +1,10 @@
 # Proposal 0013 — the workspace leaves the repository
 
-*Status: decided with the owner on 2026-09-07. Steps 1 to 4 of Proposal 0010
-are implemented in the change this file arrives with, and so is §7 question 1
-— every workspace object is a row, and a workspace belongs to a person rather
-than to a directory; the rest is designed here and not built. This is the plan for
+*Status: decided with the owner on 2026-09-07; steps 1 to 4 and §7 question 1
+merged that day, step 5 on 2026-09-08. Every workspace object is a row, a
+workspace belongs to a person rather than to a directory, and `bench export`
+writes the rows back out for a person to read. What remains is designed here
+and not built: object storage for evidence, and packaging. This is the plan for
 running Forge API for a hundred people, and it is short because 0010 already
 did the hard thinking — what it lacked was an order and a target.*
 
@@ -216,6 +217,34 @@ comes from whoever is signed in.
 
 `tests/test_workspace_per_person.py` is the proof, and it was checked the only
 way that means anything: with the middleware disabled, four of its seven fail.
+
+### 5.5 Step 5: `bench export`
+
+The escape hatch 0010 §4 asked for, and the answer to the one thing that got
+worse: a row is not diffable by opening it.
+
+`bench export <dir>` writes everything the workspace owns as the YAML tree it
+would have had — connections, datasets, profiles, declared references,
+projects with their requests and plans, and the APIs somebody added. Every
+registry already knew how to write its own objects (`dump_connection`,
+`dump_project` and the rest were kept for this), so the module is composition
+plus two decisions.
+
+- **Export-only, and every file says so**, which is 0010 question 3 honoured
+  rather than restated. There is no import. The one thing that reads these
+  directories is `adopt_files`, and it reads them *once*, before the flip, and
+  records that it did — so an export written afterwards is never adopted, and
+  "export, edit, restart" is not an import nobody designed. That is asserted.
+- **Never into the workspace root.** An export there would write
+  `corpus/<id>/api.yaml` beside the research corpus, and every reader that
+  tells a workspace API from a research one by that file would stop being able
+  to. The refusal lives in `export_workspace`, not in the command, so a second
+  entry point cannot get it wrong.
+
+No credential is written, and that is structural: no model here has a field a
+value could occupy. `tests/test_export.py` scans the bytes anyway, with values
+actually set in the environment, because "there was nothing to leak" is not
+the same assertion.
 
 ---
 

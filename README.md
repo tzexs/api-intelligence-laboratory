@@ -206,6 +206,7 @@ bench refuses is still refused when it comes from the browser.
 | `lab verify` | Store integrity: every claim traceable, every artifact intact |
 | `lab rebuild <api>` | Re-derive static claims and report any drift |
 | `lab predicates` | The closed vocabulary and its change history |
+| `bench export <dir>` | Write this workspace's rows out as YAML to read and diff. Export-only |
 
 ---
 
