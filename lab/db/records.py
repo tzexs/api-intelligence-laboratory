@@ -79,6 +79,7 @@ def ensure_local_workspace(
     no policy, so an unscoped transaction is allowed here and nowhere after.
 
     Idempotent: the slug is the natural key, and a second call finds the row.
+    A name it already has is left alone unless one is passed; see inline.
     """
     from sqlalchemy import select  # noqa: PLC0415
 
@@ -108,8 +109,14 @@ def ensure_local_workspace(
             session.add(workspace)
         else:
             workspace.organisation_id = organisation_row.id
-            workspace.name = name or root.name
             workspace.root_path = str(root)
+            # The name is **not** reset. It is a default at creation and a
+            # person's choice afterwards: the mirror runs on every write, so
+            # overwriting it here silently undid a rename within seconds of it
+            # being made. Only an explicit `name` argument -- which is what
+            # `bench db sync --name` is for -- moves it.
+            if name:
+                workspace.name = name
         session.flush()
         return int(workspace.id)
 

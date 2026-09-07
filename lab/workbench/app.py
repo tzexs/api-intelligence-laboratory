@@ -131,6 +131,22 @@ class RunPayload(BaseModel):
         )
 
 
+class WorkspaceNamePayload(BaseModel):
+    """What this workspace is called. A name, and nothing that grants anything.
+
+    At module level like every other payload here, and that is not a style
+    choice: this file uses `from __future__ import annotations`, so FastAPI
+    resolves a route's type hints against the *module* namespace. A model
+    defined inside `create_app` cannot be found there, and the symptom is not
+    an error -- the parameter is silently treated as a query string, and the
+    route answers "field required" for a body that was sent correctly.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+
+
 class ProjectPayload(BaseModel):
     """A new project. Nothing about an API can be declared here."""
 
@@ -508,7 +524,7 @@ class RunPlanPayload(BaseModel):
 
 
 class PlanPayload(BaseModel):
-    """An ingestion plan as the browser posts it: two references and a decision.
+    """A sync as the browser posts it: two references and a decision.
 
     No destination configuration and no source configuration. Both sides are ids
     pointing at things the project already has.
@@ -2106,6 +2122,23 @@ def create_app(root: Path | None = None) -> FastAPI:
         """Run a saved dataset's query, capped at 100 rows."""
         return workbench.preview_dataset(dataset_id)
 
+    @app.get("/api/workspaces")
+    def list_workspaces(request: Request) -> dict[str, Any]:
+        """Which workspaces this person may enter, and which one they are in.
+
+        The picker at the top of the column. A membership is what lets somebody
+        in (Proposal 0013 §5.4); with no account it is the one workspace this
+        directory has, which is the honest answer on a laptop.
+        """
+        return workbench.workspaces(user=signed_in(request))
+
+    @app.put("/api/workspaces/current")
+    def rename_workspace(
+        payload: WorkspaceNamePayload, request: Request
+    ) -> dict[str, Any]:
+        """Name this workspace. A name grants nothing -- see the service."""
+        return workbench.rename_workspace(payload.name, user=signed_in(request))
+
     @app.get("/api/projects")
     def list_projects() -> dict[str, Any]:
         return {"projects": workbench.projects()}
@@ -2220,7 +2253,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     def create_plan(
         project_id: str, payload: PlanPayload, request: Request
     ) -> dict[str, Any]:
-        """Create an ingestion plan, optionally selecting a destination now."""
+        """Create a sync, optionally selecting a destination now."""
         return workbench.create_plan(
             project_id, payload.model_dump(), user=signed_in(request)
         )

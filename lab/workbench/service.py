@@ -2498,7 +2498,7 @@ class Workbench:
             raise WorkbenchError(str(exc)) from exc
         return run_preview(connection, statement).to_json()
 
-    # -- ingestion plans ----------------------------------------------------
+    # -- syncs ---------------------------------------------------------------
 
     def _plan(
         self, project_id: str, plan: IngestionPlan, project: Project
@@ -2654,10 +2654,10 @@ class Workbench:
     ) -> IngestionPlan:
         name = str(config.get("name") or "").strip()
         if not name:
-            raise WorkbenchError("an ingestion plan needs a name")
+            raise WorkbenchError("a sync needs a name")
         saved_request_id = str(config.get("saved_request_id") or "").strip()
         if not saved_request_id:
-            raise WorkbenchError("an ingestion plan needs a source saved request")
+            raise WorkbenchError("a sync needs a source saved request")
         fields: dict[str, Any] = {
             "id": plan_id,
             "name": name,
@@ -3191,6 +3191,158 @@ class Workbench:
 
     # -- home ---------------------------------------------------------------
 
+    def run_history(self, days: int = 30) -> list[dict[str, Any]]:
+        """Runs per day, oldest first, with how each ended.
+
+        Read from the `run` rows rather than from the evidence tree: the rows
+        are what the mirror keeps and what a second replica can see, and
+        counting directories would answer for one machine.
+
+        Every day in the window is returned, including the empty ones. A chart
+        that skipped them would draw a busy fortnight and a quiet one as the
+        same picture, which is the opposite of what somebody opens it for.
+        """
+        from datetime import timedelta  # noqa: PLC0415
+
+        today = datetime.now(UTC).date()
+        window = [today - timedelta(days=n) for n in range(days - 1, -1, -1)]
+        buckets = {day: {"ok": 0, "failed": 0} for day in window}
+
+        try:
+            from sqlalchemy import select  # noqa: PLC0415
+
+            from lab.db.models import Run  # noqa: PLC0415
+
+            records = self._records()
+            with records.session() as session:
+                rows = session.execute(
+                    select(Run.started_at, Run.status)
+                    .filter_by(workspace_id=records.workspace_id)
+                ).all()
+        except Exception:  # pragma: no cover - a chart must not break the screen
+            rows = []
+
+        for started_at, status in rows:
+            if started_at is None:
+                continue
+            day = started_at.date()
+            bucket = buckets.get(day)
+            if bucket is None:
+                continue
+            bucket["failed" if status in {"failed", "cancelled"} else "ok"] += 1
+
+        return [
+            {"date": day.isoformat(), "ok": counts["ok"], "failed": counts["failed"]}
+            for day, counts in ((d, buckets[d]) for d in window)
+        ]
+
+    def workspace_summary(self) -> dict[str, Any]:
+        """Which workspace this is, and what kind of place it is.
+
+        ``platform`` is the distinction the interface needs and the schema
+        already had: power over the estate is a property of the *account*
+        (``platform_role``), never of a workspace. A workspace does not become
+        privileged by being named one — see `lab.access.permissions`, where the
+        two capability sets are deliberately separate enums so that one cannot
+        satisfy the other.
+        """
+        from sqlalchemy import select  # noqa: PLC0415
+
+        from lab.db.models import Workspace  # noqa: PLC0415
+
+        try:
+            records = self._records()
+            with records.session() as session:
+                row = session.execute(
+                    select(Workspace).filter_by(id=records.workspace_id)
+                ).scalar_one_or_none()
+            if row is None:
+                return {"id": None, "name": self.root.name, "slug": None}
+            return {"id": row.id, "name": row.name, "slug": row.slug}
+        except Exception:  # pragma: no cover - no database configured
+            return {"id": None, "name": self.root.name, "slug": None}
+
+    def rename_workspace(self, name: str, user: Any = None) -> dict[str, Any]:
+        """Give this workspace a name a person chose.
+
+        The default is the directory it was found in, which is honest and
+        reads badly: "storage-scaling-strategy-d8a22f" tells somebody what
+        folder they are in rather than what they are working on.
+
+        **A name grants nothing.** It is tempting to read a well-named
+        workspace as a privileged one -- and the schema refuses that on
+        purpose: what somebody may do to the *estate* of workspaces is a
+        ``platform_role`` on their account, and `lab.access.permissions` keeps
+        the two capability sets in separate enums precisely so that one cannot
+        satisfy the other. Naming a workspace "Central Command" makes it no
+        more powerful than naming it "test".
+        """
+        from sqlalchemy import select  # noqa: PLC0415
+
+        from lab.db.audit import UPDATED, record_change, resolve_user_id  # noqa: PLC0415
+        from lab.db.models import Workspace  # noqa: PLC0415
+
+        wanted = str(name or "").strip()
+        if not wanted:
+            raise WorkbenchError("a workspace needs a name")
+        if len(wanted) > 120:
+            raise WorkbenchError("a workspace name is at most 120 characters")
+
+        records = self._records()
+        with records.session() as session:
+            row = session.execute(
+                select(Workspace).filter_by(id=records.workspace_id)
+            ).scalar_one_or_none()
+            if row is None:
+                raise WorkbenchError("this workspace is not in the database")
+            before, row.name = row.name, wanted
+            actor = resolve_user_id(session, self._holder_key(user))
+            session.flush()
+            if before != wanted:
+                record_change(
+                    session, workspace_id=records.workspace_id,
+                    object_type="workspace", action=UPDATED, actor_user_id=actor,
+                    actor_key=self._holder_key(user), object_id=row.id,
+                    object_key=row.slug, before={"name": before},
+                    after={"name": wanted},
+                )
+        return self.workspace_summary()
+
+    def workspaces(self, user: Any = None) -> dict[str, Any]:
+        """Every workspace this person may enter, and which one they are in.
+
+        A membership is what lets somebody in (Proposal 0013 §5.4), so this is
+        that list. With no account it is the one workspace this directory has,
+        which is the honest answer for a laptop rather than an empty picker.
+        """
+        from sqlalchemy import select  # noqa: PLC0415
+
+        from lab.db.audit import resolve_user_id  # noqa: PLC0415
+        from lab.db.models import Workspace, WorkspaceMember  # noqa: PLC0415
+
+        records = self._records()
+        current = records.workspace_id
+        with records.session() as session:
+            actor = resolve_user_id(session, self._holder_key(user))
+            if actor is None:
+                rows = session.execute(
+                    select(Workspace).filter_by(id=current)
+                ).scalars().all()
+            else:
+                rows = session.execute(
+                    select(Workspace)
+                    .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
+                    .filter(WorkspaceMember.user_id == actor)
+                    .order_by(Workspace.name)
+                ).scalars().all()
+        return {
+            "current": current,
+            "workspaces": [
+                {"id": w.id, "name": w.name, "slug": w.slug, "current": w.id == current}
+                for w in rows
+            ],
+        }
+
     def home(self) -> dict[str, Any]:
         """The workspace in one screen: what exists, what is wrong, what happened.
 
@@ -3338,6 +3490,11 @@ class Workbench:
                 "secrets": len(inventory["secrets"]),
                 "declared_secrets": len(inventory["declared"]),
             },
+            # What has actually been happening, by day. A count is orientation;
+            # a shape is a question — a flat week after a busy one is something
+            # somebody wants to know, and no number on this screen said it.
+            "activity": self.run_history(),
+            "workspace": self.workspace_summary(),
             "credentials": {
                 state: len([r for r in inventory["secrets"] if r["status"] == state])
                 for state in (str(s) for s in SecretStatus)

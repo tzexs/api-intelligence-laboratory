@@ -1347,3 +1347,126 @@ button.btn.take { padding: 3px 9px; font-size: 11px; white-space: nowrap; }
 @media (max-width: 1180px) {
   .library-toolbar input.search-input { width: auto; flex: 1 1 220px; }
 }
+
+
+/* ── The workspace switcher ────────────────────────────────────────
+   At the top of the column because it is the frame everything below sits
+   in. Achromatic like the rest of the chrome: it says *where* you are, and
+   where-you-are must never be confusable with what Forge API believes,
+   which is what the status hues are for.
+
+   The one coloured thing here is the platform badge, and it is coloured
+   because it is genuinely unusual: it means the person signed in works for
+   the platform. It is deliberately not a property of the workspace. */
+.ws-wrap { position: relative; margin: 0 0 10px; }
+
+.ws-switch {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 8px 10px; border-radius: 7px; cursor: pointer;
+  background: var(--bg-raised); border: 1px solid var(--line);
+  color: var(--fg); font: 500 13px/1.2 var(--sans); text-align: left;
+}
+.ws-switch:hover { background: var(--bg-hover); border-color: var(--accent-line); }
+.ws-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-caret { color: var(--fg-faint); font-size: 11px; }
+
+.pill.platform {
+  background: color-mix(in srgb, var(--blocked) 20%, transparent);
+  color: var(--blocked); text-transform: lowercase;
+}
+
+.ws-panel {
+  position: absolute; z-index: 40; left: 0; right: 0; top: calc(100% + 4px);
+  padding: 8px; border-radius: 8px; display: grid; gap: 2px;
+  background: var(--bg-raised); border: 1px solid var(--accent-line);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, .45);
+}
+/* `display: grid` above beats the user agent's `[hidden] { display: none }`,
+   so the panel drew itself open on every load. Any rule that sets `display`
+   on something that is sometimes hidden needs this, and forgetting it looks
+   exactly like a state bug rather than a stylesheet one. */
+.ws-panel[hidden] { display: none; }
+.ws-panel-label {
+  font: 600 10px/1 var(--sans); letter-spacing: .08em; text-transform: uppercase;
+  color: var(--fg-faint); padding: 2px 6px 6px;
+}
+.ws-option {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 7px 8px; border-radius: 6px; text-align: left;
+  background: none; border: 0; color: var(--fg-dim);
+  font: 400 13px/1.2 var(--sans); cursor: pointer;
+}
+.ws-option:hover:not(:disabled) { background: var(--bg-hover); color: var(--fg); }
+.ws-option.on { color: var(--fg); background: var(--bg-sel); cursor: default; }
+.ws-panel .field-note { padding: 6px 6px 2px; }
+
+/* ── The three ways in ─────────────────────────────────────────────
+   Three cards, in the order they are needed: a project is where work is
+   organised, a connection is what work reaches, a sync is what moves what
+   it found. The left border is the only colour, and it is the status
+   palette used as identity rather than as judgement -- which is a
+   deliberate exception, made once, at the point where somebody has not
+   started yet and there is nothing to judge. */
+.start-row {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px; margin: 4px 0 22px;
+}
+.start-card {
+  display: grid; gap: 4px; padding: 14px 16px; text-align: left; cursor: pointer;
+  background: var(--bg-raised); border: 1px solid var(--line);
+  border-left: 3px solid var(--accent-line); border-radius: 8px;
+  color: var(--fg); font: inherit;
+}
+.start-card:hover { background: var(--bg-hover); border-color: var(--accent-line); }
+.start-project { border-left-color: var(--info); }
+.start-connection { border-left-color: var(--ok); }
+.start-sync { border-left-color: var(--warn); }
+.start-kind {
+  font: 600 10px/1 var(--sans); letter-spacing: .08em; text-transform: uppercase;
+  color: var(--fg-faint);
+}
+.start-title { font: 600 14px/1.3 var(--sans); }
+.start-sub { font: 400 12px/1.45 var(--sans); color: var(--fg-dim); }
+
+/* ── Runs over time ────────────────────────────────────────────────
+   No chart library and no y-axis. Thirty numbers do not need a
+   dependency, and the two questions this answers -- is anything
+   happening, did something start failing -- are shape rather than value.
+   The exact counts are in each column's title, for somebody who wants
+   one rather than all thirty. */
+.activity-chart { margin: 0 0 24px; }
+.chart {
+  padding: 14px 16px 10px; border-radius: 8px;
+  background: var(--bg-raised); border: 1px solid var(--line);
+}
+.chart-bars {
+  display: flex; align-items: flex-end; gap: 3px; height: 96px;
+  /* A baseline, so thirty empty days read as "nothing ran" rather than as a
+     chart that failed to draw. */
+  border-bottom: 1px solid var(--line);
+}
+.chart-empty {
+  display: flex; align-items: center; justify-content: center; height: 96px;
+  color: var(--fg-faint); font: 400 12px/1 var(--sans);
+}
+.chart-col { flex: 1; height: 100%; display: flex; align-items: flex-end; }
+.chart-bar {
+  width: 100%; border-radius: 2px 2px 0 0; position: relative;
+  background: color-mix(in srgb, var(--ok) 55%, transparent);
+}
+.chart-bad {
+  position: absolute; left: 0; right: 0; bottom: 0; border-radius: 0 0 2px 2px;
+  background: color-mix(in srgb, var(--bad) 70%, transparent);
+}
+.chart-axis {
+  display: flex; justify-content: space-between; margin-top: 8px;
+  font: 400 11px/1 var(--mono); color: var(--fg-faint);
+}
+
+.ws-rename-row { display: flex; gap: 6px; padding: 2px 6px 6px; }
+.ws-rename {
+  flex: 1; min-width: 0; padding: 6px 8px; border-radius: 6px;
+  background: var(--bg-input); border: 1px solid var(--line); color: var(--fg);
+  font: 400 12px/1.2 var(--sans);
+}
+.ws-rename:focus { outline: none; border-color: var(--focus); }
