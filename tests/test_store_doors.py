@@ -48,6 +48,16 @@ from lab.store.catalog import bundled_catalogs, load_catalog
 from lab.workbench.app import create_app
 from lab.workbench.authorisation import capability_for
 
+
+def _stored_api(root, api_id: str):
+    """What the API row says. An API added through the interface is a row
+    (Proposal 0013 step 4), so this is where its ``api.yaml`` lives now."""
+    from lab.apis import registry as apis_mod
+    from lab.db.records import Records
+
+    return apis_mod.load_api_record(Records.local(root), api_id)
+
+
 pytest.importorskip("sqlalchemy")
 
 BASE = "https://api.demo.invalid"
@@ -474,7 +484,7 @@ def test_approving_a_shipped_document_builds_the_api_as_a_local_source(
     assert row["ready"] and row["offered"] and row["endpoint_count"] == 1
     assert row["basis"] == "documented"
 
-    stored = yaml.safe_load((corpus / "corpus" / "shipped_test" / "api.yaml").read_text("utf-8"))
+    stored = _stored_api(corpus, "shipped_test").spec
     assert stored["base_url"] == "https://api.shipped.invalid/v1"
     assert stored["allowed_hosts"] == ["api.shipped.invalid"]
     # Local, content-addressed, under the API's own directory: there is no URL
@@ -514,13 +524,11 @@ def test_a_document_without_servers_is_approved_with_a_base_url_the_owner_types(
     assert row["ready"] and row["offered"] and row["endpoint_count"] == 1
     assert row["review_note"] == "typed from the docs"
 
-    stored = yaml.safe_load((corpus / "corpus" / "hostless_test" / "api.yaml").read_text("utf-8"))
+    stored = _stored_api(corpus, "hostless_test").spec
     assert stored["base_url"] == "https://api.hostless.invalid/v1"
     assert stored["allowed_hosts"] == ["api.hostless.invalid"]
     assert "typed by the owner" in stored["notes"] and "declares no server" in stored["notes"]
-    endpoint = yaml.safe_load(
-        (corpus / "corpus" / "hostless_test" / "endpoints" / "get__things.yaml").read_text("utf-8")
-    )
+    endpoint = _stored_api(corpus, "hostless_test").endpoints["get__things"]
     assert endpoint["operation"]["server"] == "https://api.hostless.invalid/v1"
 
 
@@ -552,7 +560,7 @@ def test_bench_store_approve_takes_a_base_url_for_one_key_only(corpus: Path, doo
         ])
         assert one.exit_code == 0, one.output
         assert "1 approved, 0 refused" in one.output and "hostless_test" in one.output
-    stored = yaml.safe_load((corpus / "corpus" / "hostless_test" / "api.yaml").read_text("utf-8"))
+    stored = _stored_api(corpus, "hostless_test").spec
     assert stored["allowed_hosts"] == ["api.hostless.invalid"]
 
 
@@ -696,7 +704,7 @@ def test_building_by_hand_from_the_queue_vouches_for_it_and_offers_it(
         "get__rates", "get__rates_code",
     ]
 
-    stored = yaml.safe_load((corpus / "corpus" / "typed_test" / "api.yaml").read_text("utf-8"))
+    stored = _stored_api(corpus, "typed_test").spec
     assert stored["base_url"] == "https://api.typed.invalid/v2"
     assert stored["allowed_hosts"] == ["api.typed.invalid"]
     assert stored["sources"] == []  # nothing was acquired, and the file says so
@@ -704,9 +712,7 @@ def test_building_by_hand_from_the_queue_vouches_for_it_and_offers_it(
     assert stored["auth"]["secret_ref"] == "typed_test/api-key"
     assert stored["documentation_url"] == TYPED_DOCS
     assert TYPED in stored["notes"]
-    endpoint = yaml.safe_load(
-        (corpus / "corpus" / "typed_test" / "endpoints" / "get__rates.yaml").read_text("utf-8")
-    )
+    endpoint = _stored_api(corpus, "typed_test").endpoints["get__rates"]
     assert endpoint["source"]["kind"] == "manual"
     assert endpoint["operation"]["summary"] == "Every rate"
     standing = yaml.safe_load((corpus / "library" / "typed_test.yaml").read_text("utf-8"))
@@ -783,7 +789,7 @@ def test_bench_store_build_from_a_shell(corpus: Path, doors: Path):
     assert "Typed Test API is built as typed_test" in built.output
     assert "+ GET /rates  (get__rates)" in built.output
     assert "on the shelf" in built.output
-    stored = yaml.safe_load((corpus / "corpus" / "typed_test" / "api.yaml").read_text("utf-8"))
+    stored = _stored_api(corpus, "typed_test").spec
     assert stored["allowed_hosts"] == ["api.typed.invalid"]  # the base URL's, by default
     assert stored["auth"]["mode"] == "none"
 
@@ -800,5 +806,5 @@ def test_the_manual_screen_records_the_documentation_url(client: TestClient, cor
         "documentation_url": "https://by.hand.invalid/docs",
     })
     assert created.status_code == 200, created.text
-    stored = yaml.safe_load((corpus / "corpus" / "by_hand" / "api.yaml").read_text("utf-8"))
+    stored = _stored_api(corpus, "by_hand").spec
     assert stored["documentation_url"] == "https://by.hand.invalid/docs"

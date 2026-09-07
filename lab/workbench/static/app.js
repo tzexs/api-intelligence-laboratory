@@ -5111,23 +5111,22 @@ async function showWorkspaceConnections(direction = null) {
   render();
 }
 
-/** Remove a connection, naming what it leaves behind before the click. */
+/** Remove a connection, naming what goes with it before the click. */
 async function deleteConnection(c) {
   const n = c.dataset_count;
   const warning = n
     ? `\n\n${n} dataset${n === 1 ? '' : 's'} run${n === 1 ? 's' : ''} on it `
-      + `(${c.dataset_ids.join(', ')}). The quer${n === 1 ? 'y is' : 'ies are'} kept — `
-      + 'nothing you wrote is deleted — but they will report a missing connection '
-      + 'and cannot preview until you point them at another one.'
+      + `(${c.dataset_ids.join(', ')}). ${n === 1 ? 'It' : 'They'} will be deleted too, `
+      + `quer${n === 1 ? 'y' : 'ies'} included. Move ${n === 1 ? 'it' : 'them'} to `
+      + 'another connection first if you want to keep the SQL.'
     : '';
   if (!confirm(`Delete connection "${c.name}"?${warning}`)) return;
   try {
     const after = await api(`/api/connections/${c.id}`, { method: 'DELETE' });
     await showWorkspaceConnections(S.connFilter);
-    const left = (after.orphaned || []).length;
-    toast(left
-      ? `"${c.name}" deleted. ${left} dataset${left === 1 ? '' : 's'} now report a `
-        + 'missing connection.'
+    const gone = (after.deleted_datasets || []).length;
+    toast(gone
+      ? `"${c.name}" deleted, with ${gone} dataset${gone === 1 ? '' : 's'}.`
       : `"${c.name}" deleted.`);
   } catch (e) {
     toast(e.message, { sticky: true });

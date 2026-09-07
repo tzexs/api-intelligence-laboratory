@@ -28,9 +28,19 @@ import yaml
 from fastapi.testclient import TestClient
 
 from lab.bench import evidence as evidence_mod
+from lab.db.records import Records
 from lab.profiles import AuthProfile
 from lab.profiles import registry as reg
 from lab.workbench.app import create_app
+
+
+def _stored_request(corpus: Path, project_id: str, request_id: str) -> dict:
+    """What the saved-request row says, read through the export a person would diff."""
+    from lab.db.records import Records
+    from lab.projects import registry as projects_mod
+
+    request = projects_mod.load_request(Records.local(corpus), project_id, request_id)
+    return yaml.safe_load(projects_mod.dump_request(request).split("\n\n", 1)[1])
 
 BASE = "https://api.demo.invalid"
 
@@ -155,10 +165,9 @@ def test_a_profile_lives_at_the_workspace_level(
     client: TestClient, corpus: Path, project: str
 ):
     _profile(client, project)
-    path = corpus / "profiles" / "header-key.yaml"
-    assert path.exists()
-    raw = yaml.safe_load(path.read_text("utf-8"))
-    assert raw["secret_ref"] == "env:DEMO_KEY"
+    stored = reg.load_profile(Records.local(corpus), "header-key")
+    assert stored.secret_ref == "env:DEMO_KEY"
+    assert not (corpus / "profiles").exists()  # a row, not a file (Proposal 0013)
 
 
 def test_a_profile_has_nowhere_to_put_a_credential():
@@ -172,8 +181,8 @@ def test_no_credential_value_can_reach_the_stored_file(
     client: TestClient, corpus: Path, project: str
 ):
     _profile(client, project, secret_ref="env:DEMO_KEY")
-    written = (corpus / "profiles" / "header-key.yaml").read_text(
-        "utf-8")
+    # What an export of the row would say; nothing reads it back.
+    written = reg.dump_profile(reg.load_profile(Records.local(corpus), "header-key"))
     assert "env:DEMO_KEY" in written  # the reference is fine
     for leaked in ("hunter2", "secret:", "password", "token:"):
         assert leaked not in written
@@ -193,7 +202,7 @@ def test_a_secret_ref_naming_no_provider_is_refused_at_save(
     assert response.status_code == 400
     assert "secret_ref" in response.json()["error"]
     # Refused before anything was written.
-    assert not list((root / "profiles").glob("*.yaml"))
+    assert reg.load_profiles(Records.local(root)).profiles == ()
 
 
 def test_a_profile_needs_a_name(client: TestClient, project: str):
@@ -224,8 +233,7 @@ def test_a_profile_is_not_tied_to_an_api(client: TestClient, corpus: Path, proje
     client.post(f"/api/projects/{project}/apis", json={"api_id": "other"})
 
     _profile(client, project)
-    stored = yaml.safe_load(
-        (corpus / "profiles" / "header-key.yaml").read_text("utf-8"))
+    stored = reg.load_profile(Records.local(corpus), "header-key").model_dump()
     assert "api_id" not in stored
 
     for api_id in ("demo", "other"):
@@ -322,8 +330,7 @@ def test_the_selection_is_persisted_on_the_saved_request(
     saved = _save(client, project, auth_profile="header-key").json()
     assert saved["auth_profile_id"] == "header-key"
 
-    stored = yaml.safe_load(
-        (corpus / "projects" / project / "requests" / "things.yaml").read_text("utf-8"))
+    stored = _stored_request(corpus, project, "things")
     assert stored["auth_profile_id"] == "header-key"
     # The selection is a reference. The profile's configuration is not copied.
     assert "parameter" not in stored
@@ -608,12 +615,18 @@ def test_a_bearer_profile_keeps_the_scheme_word_it_sends():
     assert profile.to_auth_config().scheme == "Token"
 
 
-def test_a_broken_profile_file_does_not_break_the_project(root: Path):
-    reg.create_profile(root, AuthProfile(id="x", name="Good", type="none"))
+def test_a_broken_profile_file_is_reported_at_adoption_not_hidden(root: Path):
+    """The files a workspace had are taken in once (Proposal 0013); one that
+    cannot be read is named, and the readable ones still arrive."""
+    (root / "profiles").mkdir()
+    (root / "profiles" / "good.yaml").write_text(
+        reg.dump_profile(AuthProfile(id="good", name="Good", type="none")), encoding="utf-8")
     (root / "profiles" / "broken.yaml").write_text("this: [is not\n", encoding="utf-8")
-    loaded = reg.load_profiles(root)
-    assert [p.name for p in loaded.profiles] == ["Good"]
-    assert len(loaded.errors) == 1
+    records = Records.local(root)
+    report = reg.adopt_files(records, root)
+    assert report.adopted == 1
+    assert len(report.errors) == 1 and "broken.yaml" in report.errors[0]
+    assert [p.name for p in reg.load_profiles(records).profiles] == ["Good"]
 
 
 # ---------------------------------------------------------------------------

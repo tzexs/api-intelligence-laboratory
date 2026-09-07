@@ -41,6 +41,7 @@ from lab.access.oauth import OAuthUnavailable, StateStore
 from lab.access.permissions import platform_capabilities_for
 from lab.access.registry import AccessError
 from lab.access.session import AuthenticationFailed
+from lab.db.records import current_workspace, workspace_for_user
 from lab.discover import MAX_SPEC_BYTES
 from lab.platform.cache import cache_for
 from lab.workbench import __version__
@@ -945,6 +946,47 @@ def create_app(root: Path | None = None) -> FastAPI:
         return user
 
     @app.middleware("http")
+    async def _workspace(request: Request, call_next):
+        """Bind this request to the signed-in person's workspace.
+
+        The last thing between one installation and two tenants (Proposal 0013
+        §7, question 1). Everything a customer owns has been rows since step 4
+        and the row-level policies have been enforced since Proposal 0007, but
+        the workspace was still derived from the directory name -- so two
+        accounts on one deployment shared one, and the isolation had nothing to
+        isolate.
+
+        Set here rather than passed, because the service reads it from seventy
+        places and an argument is seventy chances to forget. Reset in a
+        ``finally`` on the token this returns: middleware runs in a task whose
+        context outlives the request under some servers, and a workspace left
+        set is the next request reading the wrong rows.
+
+        With nobody signed in nothing is set, and the service falls back to the
+        workspace for this directory -- the laptop, unchanged.
+        """
+        token = None
+        user = signed_in(request) if request.url.path.startswith("/api/") else None
+        if user is not None:
+            try:
+                token = current_workspace.set(
+                    workspace_for_user(
+                        app.state.workbench._store_engine(),  # noqa: SLF001
+                        app.state.workbench.root,
+                        user,
+                    )
+                )
+            except Exception:  # pragma: no cover - never blocks a request
+                # An installation with no database, or one that cannot be
+                # reached, behaves exactly as it did before this existed.
+                token = None
+        try:
+            return await call_next(request)
+        finally:
+            if token is not None:
+                current_workspace.reset(token)
+
+    @app.middleware("http")
     async def _authentication(request: Request, call_next):
         path = request.url.path
         # `signed_in` and not `sessions.user_for`: the second resolves declared
@@ -1721,9 +1763,9 @@ def create_app(root: Path | None = None) -> FastAPI:
         )
 
     @app.delete("/api/apis/{api_id}")
-    def delete_api(api_id: str) -> dict[str, Any]:
-        """Remove the API's definitions from the corpus. Recorded runs are kept."""
-        return workbench.delete_api(api_id)
+    def delete_api(api_id: str, request: Request) -> dict[str, Any]:
+        """Remove the API's definitions. Recorded runs are kept."""
+        return workbench.delete_api(api_id, user=signed_in(request))
 
     # -- adding an API Forge API does not hold yet -------------------------
     #
@@ -1768,9 +1810,11 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.secrets()
 
     @app.post("/api/secrets")
-    def declare_secret(payload: DeclaredSecretPayload) -> dict[str, Any]:
+    def declare_secret(payload: DeclaredSecretPayload, request: Request) -> dict[str, Any]:
         """Write down a reference. Creates nothing in any store."""
-        return workbench.create_declared_secret(payload.model_dump())
+        return workbench.create_declared_secret(
+            payload.model_dump(), user=signed_in(request)
+        )
 
     @app.get("/api/secrets/browse")
     def browse_secrets(
@@ -1786,16 +1830,18 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.browse_secrets(provider, scope)
 
     @app.delete("/api/secrets/{secret_id}")
-    def undeclare_secret(secret_id: str) -> dict[str, Any]:
+    def undeclare_secret(secret_id: str, request: Request) -> dict[str, Any]:
         """Remove the declaration. Nothing is deleted from any store."""
-        return workbench.delete_declared_secret(secret_id)
+        return workbench.delete_declared_secret(secret_id, user=signed_in(request))
 
     @app.post("/api/apis/manual")
-    def create_api_manual_route(payload: ManualApiPayload) -> dict[str, Any]:
+    def create_api_manual_route(
+        payload: ManualApiPayload, request: Request
+    ) -> dict[str, Any]:
         """Create an API nobody has a document for. SOAP, or simply undocumented."""
         data = payload.model_dump()
         project = data.pop("project", None)
-        return workbench.create_api_manual(data, project)
+        return workbench.create_api_manual(data, project, user=signed_in(request))
 
     @app.post("/api/apis/{api_id}/endpoints")
     def create_endpoint_manual_route(
@@ -1805,13 +1851,14 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.create_endpoint_manual(api_id, payload.model_dump())
 
     @app.post("/api/apis")
-    def create_api_route(payload: CreateApiPayload) -> dict[str, Any]:
+    def create_api_route(payload: CreateApiPayload, request: Request) -> dict[str, Any]:
         """Create the API from a reviewed draft, import it, and add it to a project."""
         return workbench.create_api_from_draft(
             payload.draft_id,
             config=payload.config,
             project=payload.project,
             selected_endpoints=payload.selected_endpoints,
+            user=signed_in(request),
         )
 
     @app.get("/api/apis/{api_id}/targets")
@@ -1896,26 +1943,30 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.profiles()
 
     @app.post("/api/profiles")
-    def create_profile(payload: ProfilePayload) -> dict[str, Any]:
-        return workbench.create_profile(payload.model_dump())
+    def create_profile(payload: ProfilePayload, request: Request) -> dict[str, Any]:
+        return workbench.create_profile(payload.model_dump(), user=signed_in(request))
 
     @app.get("/api/profiles/{profile_id}")
     def get_profile(profile_id: str) -> dict[str, Any]:
         return workbench.profile_detail(profile_id)
 
     @app.put("/api/profiles/{profile_id}")
-    def update_profile(profile_id: str, payload: ProfilePayload) -> dict[str, Any]:
-        return workbench.update_profile(profile_id, payload.model_dump())
+    def update_profile(
+        profile_id: str, payload: ProfilePayload, request: Request
+    ) -> dict[str, Any]:
+        return workbench.update_profile(
+            profile_id, payload.model_dump(), user=signed_in(request)
+        )
 
     @app.delete("/api/profiles/{profile_id}")
-    def delete_profile(profile_id: str) -> dict[str, Any]:
+    def delete_profile(profile_id: str, request: Request) -> dict[str, Any]:
         """Remove a profile. Saved requests naming it keep the selection.
 
         They report it as missing rather than silently going unauthenticated --
         and with profiles shared across projects, that matters more than it did:
         a deletion reaches work the person deleting it may never have seen.
         """
-        return workbench.delete_profile(profile_id)
+        return workbench.delete_profile(profile_id, user=signed_in(request))
 
     # -- destinations ------------------------------------------------------
     #
@@ -1929,8 +1980,8 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.destinations()
 
     @app.post("/api/destinations")
-    def create_destination(payload: DestinationPayload) -> dict[str, Any]:
-        return workbench.create_destination(payload.model_dump())
+    def create_destination(payload: DestinationPayload, request: Request) -> dict[str, Any]:
+        return workbench.create_destination(payload.model_dump(), user=signed_in(request))
 
     @app.get("/api/destinations/{destination_id}")
     def get_destination(destination_id: str) -> dict[str, Any]:
@@ -1938,14 +1989,16 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.put("/api/destinations/{destination_id}")
     def update_destination(
-        destination_id: str, payload: DestinationPayload
+        destination_id: str, payload: DestinationPayload, request: Request
     ) -> dict[str, Any]:
-        return workbench.update_destination(destination_id, payload.model_dump())
+        return workbench.update_destination(
+            destination_id, payload.model_dump(), user=signed_in(request)
+        )
 
     @app.delete("/api/destinations/{destination_id}")
-    def delete_destination(destination_id: str) -> dict[str, Any]:
+    def delete_destination(destination_id: str, request: Request) -> dict[str, Any]:
         """Remove a destination. Projects and plans naming it keep the reference."""
-        return workbench.delete_destination(destination_id)
+        return workbench.delete_destination(destination_id, user=signed_in(request))
 
     @app.post("/api/destinations/{destination_id}/test")
     def test_destination(destination_id: str) -> dict[str, Any]:
@@ -1973,8 +2026,8 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.connections(direction)
 
     @app.post("/api/connections")
-    def create_connection(payload: ConnectionPayload) -> dict[str, Any]:
-        return workbench.create_connection(payload.model_dump())
+    def create_connection(payload: ConnectionPayload, request: Request) -> dict[str, Any]:
+        return workbench.create_connection(payload.model_dump(), user=signed_in(request))
 
     @app.post("/api/connections/test")
     def test_connection_draft(payload: ConnectionPayload) -> dict[str, Any]:
@@ -1993,21 +2046,22 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.put("/api/connections/{connection_id}")
     def update_connection(
-        connection_id: str, payload: ConnectionPayload
+        connection_id: str, payload: ConnectionPayload, request: Request
     ) -> dict[str, Any]:
-        return workbench.update_connection(connection_id, payload.model_dump())
+        return workbench.update_connection(
+            connection_id, payload.model_dump(), user=signed_in(request)
+        )
 
     @app.delete("/api/connections/{connection_id}")
-    def delete_connection(connection_id: str) -> dict[str, Any]:
-        """Remove a connection. Datasets on it keep their query and report the gap.
+    def delete_connection(connection_id: str, request: Request) -> dict[str, Any]:
+        """Remove a connection, and the datasets that ran on it.
 
-        The same rule a destination follows. The response carries ``orphaned``,
-        the datasets that just lost their connection, so the interface can say so
-        rather than letting somebody find out later -- see
-        ``Workbench.delete_connection`` for why this is neither blocked nor
-        cascaded.
+        The same rule a destination follows. The response carries
+        ``deleted_datasets``, so the interface can say what went rather than
+        letting somebody find out later -- see ``Workbench.delete_connection``
+        for how the policy got here.
         """
-        return workbench.delete_connection(connection_id)
+        return workbench.delete_connection(connection_id, user=signed_in(request))
 
     @app.post("/api/connections/{connection_id}/test")
     def test_connection(connection_id: str) -> dict[str, Any]:
@@ -2019,8 +2073,8 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.datasets(connection_id)
 
     @app.post("/api/datasets")
-    def create_dataset(payload: DatasetPayload) -> dict[str, Any]:
-        return workbench.create_dataset(payload.model_dump())
+    def create_dataset(payload: DatasetPayload, request: Request) -> dict[str, Any]:
+        return workbench.create_dataset(payload.model_dump(), user=signed_in(request))
 
     @app.post("/api/datasets/preview")
     def preview_draft(payload: PreviewPayload) -> dict[str, Any]:
@@ -2036,12 +2090,16 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.dataset_detail(dataset_id)
 
     @app.put("/api/datasets/{dataset_id}")
-    def update_dataset(dataset_id: str, payload: DatasetPayload) -> dict[str, Any]:
-        return workbench.update_dataset(dataset_id, payload.model_dump())
+    def update_dataset(
+        dataset_id: str, payload: DatasetPayload, request: Request
+    ) -> dict[str, Any]:
+        return workbench.update_dataset(
+            dataset_id, payload.model_dump(), user=signed_in(request)
+        )
 
     @app.delete("/api/datasets/{dataset_id}")
-    def delete_dataset(dataset_id: str) -> dict[str, Any]:
-        return workbench.delete_dataset(dataset_id)
+    def delete_dataset(dataset_id: str, request: Request) -> dict[str, Any]:
+        return workbench.delete_dataset(dataset_id, user=signed_in(request))
 
     @app.post("/api/datasets/{dataset_id}/preview")
     def preview_dataset(dataset_id: str) -> dict[str, Any]:
@@ -2053,12 +2111,13 @@ def create_app(root: Path | None = None) -> FastAPI:
         return {"projects": workbench.projects()}
 
     @app.post("/api/projects")
-    def create_project(payload: ProjectPayload) -> dict[str, Any]:
+    def create_project(payload: ProjectPayload, request: Request) -> dict[str, Any]:
         return workbench.create_project(
             payload.name,
             payload.notes,
             description=payload.description,
             tags=tuple(payload.tags),
+            user=signed_in(request),
         )
 
     @app.get("/api/projects/{project_id}")
@@ -2067,19 +2126,21 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.put("/api/projects/{project_id}/status")
     def set_project_status(
-        project_id: str, payload: ProjectStatusPayload
+        project_id: str, payload: ProjectStatusPayload, request: Request
     ) -> dict[str, Any]:
         """Lock or unlock a project.
 
         ``paused`` is enforced on the path that spends a request, not here: see
         ``Workbench._refuse_if_paused``. This route only records the decision.
         """
-        return workbench.set_project_status(project_id, payload.status)
+        return workbench.set_project_status(
+            project_id, payload.status, user=signed_in(request)
+        )
 
     @app.delete("/api/projects/{project_id}")
-    def delete_project(project_id: str) -> dict[str, Any]:
+    def delete_project(project_id: str, request: Request) -> dict[str, Any]:
         """Remove a project, its saved requests and its plans. Runs are kept."""
-        return workbench.delete_project(project_id)
+        return workbench.delete_project(project_id, user=signed_in(request))
 
     @app.post("/api/projects/{project_id}/apis")
     def add_api(project_id: str, payload: MemberPayload, request: Request) -> dict[str, Any]:
@@ -2091,8 +2152,8 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.add_member(project_id, payload.api_id, signed_in(request))
 
     @app.delete("/api/projects/{project_id}/apis/{api_id}")
-    def remove_api(project_id: str, api_id: str) -> dict[str, Any]:
-        return workbench.remove_member(project_id, api_id)
+    def remove_api(project_id: str, api_id: str, request: Request) -> dict[str, Any]:
+        return workbench.remove_member(project_id, api_id, user=signed_in(request))
 
     @app.get("/api/projects/{project_id}/requests/{request_id}")
     def get_saved_request(project_id: str, request_id: str) -> dict[str, Any]:
@@ -2100,7 +2161,7 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.post("/api/projects/{project_id}/requests")
     def create_saved_request(
-        project_id: str, payload: SavedRequestPayload
+        project_id: str, payload: SavedRequestPayload, request: Request
     ) -> dict[str, Any]:
         if not payload.api_id or not payload.endpoint_id:
             raise HTTPException(400, "a saved request needs api_id and endpoint_id")
@@ -2111,11 +2172,13 @@ def create_app(root: Path | None = None) -> FastAPI:
             api_id=payload.api_id,
             endpoint_id=payload.endpoint_id,
             request=payload.request.to_request(),
+            user=signed_in(request),
         )
 
     @app.put("/api/projects/{project_id}/requests/{request_id}")
     def update_saved_request(
-        project_id: str, request_id: str, payload: SavedRequestPayload
+        project_id: str, request_id: str, payload: SavedRequestPayload,
+        request: Request,
     ) -> dict[str, Any]:
         """Overwrite a saved request. No recorded run is affected."""
         return workbench.update_saved_request(
@@ -2124,36 +2187,57 @@ def create_app(root: Path | None = None) -> FastAPI:
             name=payload.name,
             description=payload.description,
             request=payload.request.to_request(),
+            user=signed_in(request),
         )
 
     @app.delete("/api/projects/{project_id}/requests/{request_id}")
-    def delete_saved_request(project_id: str, request_id: str) -> dict[str, Any]:
-        return workbench.delete_saved_request(project_id, request_id)
+    def delete_saved_request(
+        project_id: str, request_id: str, request: Request
+    ) -> dict[str, Any]:
+        return workbench.delete_saved_request(
+            project_id, request_id, user=signed_in(request)
+        )
 
     @app.post("/api/projects/{project_id}/destinations")
     def add_project_destination(
-        project_id: str, payload: ProjectDestinationPayload
+        project_id: str, payload: ProjectDestinationPayload, request: Request
     ) -> dict[str, Any]:
         """Associate a destination with this project. Nothing is copied."""
-        return workbench.add_project_destination(project_id, payload.destination_id)
+        return workbench.add_project_destination(
+            project_id, payload.destination_id, user=signed_in(request)
+        )
 
     @app.delete("/api/projects/{project_id}/destinations/{destination_id}")
-    def remove_project_destination(project_id: str, destination_id: str) -> dict[str, Any]:
+    def remove_project_destination(
+        project_id: str, destination_id: str, request: Request
+    ) -> dict[str, Any]:
         """Drop the association. The destination itself is untouched."""
-        return workbench.remove_project_destination(project_id, destination_id)
+        return workbench.remove_project_destination(
+            project_id, destination_id, user=signed_in(request)
+        )
 
     @app.post("/api/projects/{project_id}/plans")
-    def create_plan(project_id: str, payload: PlanPayload) -> dict[str, Any]:
+    def create_plan(
+        project_id: str, payload: PlanPayload, request: Request
+    ) -> dict[str, Any]:
         """Create an ingestion plan, optionally selecting a destination now."""
-        return workbench.create_plan(project_id, payload.model_dump())
+        return workbench.create_plan(
+            project_id, payload.model_dump(), user=signed_in(request)
+        )
 
     @app.put("/api/projects/{project_id}/plans/{plan_id}")
-    def update_plan(project_id: str, plan_id: str, payload: PlanPayload) -> dict[str, Any]:
-        return workbench.update_plan(project_id, plan_id, payload.model_dump())
+    def update_plan(
+        project_id: str, plan_id: str, payload: PlanPayload, request: Request
+    ) -> dict[str, Any]:
+        return workbench.update_plan(
+            project_id, plan_id, payload.model_dump(), user=signed_in(request)
+        )
 
     @app.delete("/api/projects/{project_id}/plans/{plan_id}")
-    def delete_plan(project_id: str, plan_id: str) -> dict[str, Any]:
-        return workbench.delete_plan(project_id, plan_id)
+    def delete_plan(
+        project_id: str, plan_id: str, request: Request
+    ) -> dict[str, Any]:
+        return workbench.delete_plan(project_id, plan_id, user=signed_in(request))
 
     @app.post("/api/projects/{project_id}/plans/{plan_id}/run")
     def run_plan(

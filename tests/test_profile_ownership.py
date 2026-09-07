@@ -18,9 +18,19 @@ import yaml
 from fastapi.testclient import TestClient
 
 from lab.connections import Connection, create_connection, load_connections
+from lab.db.records import Records
 from lab.profiles import AuthProfile, ProfileError
 from lab.profiles import registry as profiles
 from lab.workbench.app import create_app
+
+
+def _stored_request(corpus: Path, project_id: str, request_id: str) -> dict:
+    """What the saved-request row says, read through the export a person would diff."""
+    from lab.db.records import Records
+    from lab.projects import registry as projects_mod
+
+    request = projects_mod.load_request(Records.local(corpus), project_id, request_id)
+    return yaml.safe_load(projects_mod.dump_request(request).split("\n\n", 1)[1])
 
 BASE = "https://api.demo.invalid"
 
@@ -74,7 +84,8 @@ def test_a_profile_exists_without_any_project(client: TestClient, corpus: Path):
     """No project is created, and none is needed."""
     created = _profile(client).json()
     assert created["id"] == "company-key"
-    assert (corpus / "profiles" / "company-key.yaml").exists()
+    assert stored_profiles(corpus)[0].id == "company-key"
+    assert not (corpus / "profiles").exists()  # a row, not a file (Proposal 0013)
     assert not (corpus / "projects").exists()
 
 
@@ -89,7 +100,7 @@ def test_a_profile_carries_no_project(client: TestClient, corpus: Path):
     """Not merely unset — the field does not exist, in the file or the view."""
     created = _profile(client).json()
     assert "project_id" not in created
-    raw = yaml.safe_load((corpus / "profiles" / "company-key.yaml").read_text("utf-8"))
+    raw = stored_profiles(corpus)[0].model_dump()
     assert "project_id" not in raw
     assert "project" not in raw
 
@@ -110,7 +121,7 @@ def test_one_profile_serves_several_projects(client: TestClient, corpus: Path):
             "name": "Things", "api_id": "demo", "endpoint_id": "get__things",
             "request": {"auth_profile": "company-key"}})
 
-    assert len(list((corpus / "profiles").glob("*.yaml"))) == 1
+    assert len(stored_profiles(corpus)) == 1
     for pid in ("alpha", "beta"):
         saved = client.get(f"/api/projects/{pid}").json()["saved_requests"][0]
         assert saved["auth_profile_id"] == "company-key"
@@ -120,14 +131,14 @@ def test_one_profile_serves_several_projects(client: TestClient, corpus: Path):
     client.put("/api/profiles/company-key", json={
         "name": "Company Key", "type": "api_key_header", "parameter": "X-Renamed"})
     assert client.get("/api/profiles/company-key").json()["parameter"] == "X-Renamed"
-    assert len(list((corpus / "profiles").glob("*.yaml"))) == 1
+    assert len(stored_profiles(corpus)) == 1
 
 
 def test_deleting_a_project_leaves_the_profile_alone(client: TestClient, corpus: Path):
     _profile(client)
     client.post("/api/projects", json={"name": "Alpha"})
     client.delete("/api/projects/alpha/apis/demo")
-    assert (corpus / "profiles" / "company-key.yaml").exists()
+    assert [p.id for p in stored_profiles(corpus)] == ["company-key"]
 
 
 def test_usage_spans_the_workspace_not_one_project(client: TestClient, corpus: Path):
@@ -154,8 +165,7 @@ def test_a_saved_request_persists_only_the_reference(client: TestClient, corpus:
         "name": "Things", "api_id": "demo", "endpoint_id": "get__things",
         "request": {"auth_profile": "company-key"}})
 
-    raw = yaml.safe_load(
-        (corpus / "projects" / "alpha" / "requests" / "things.yaml").read_text("utf-8"))
+    raw = _stored_request(corpus, "alpha", "things")
     assert raw["auth_profile_id"] == "company-key"
     # The configuration behind that reference is not copied. Any of these
     # appearing would be a second answer to how this request authenticates.
@@ -181,24 +191,24 @@ def test_a_saved_request_cannot_declare_authentication_configuration():
 
 def test_the_registry_needs_no_project(root: Path):
     created = profiles.create_profile(
-        root, AuthProfile(id="pending", name="Company Key", type="none"))
+        Records.local(root), AuthProfile(id="pending", name="Company Key", type="none"))
     assert created.id == "company-key"
-    assert profiles.load_profile(root, "company-key").name == "Company Key"
-    assert [p.id for p in profiles.load_profiles(root).profiles] == ["company-key"]
+    assert profiles.load_profile(Records.local(root), "company-key").name == "Company Key"
+    assert [p.id for p in profiles.load_profiles(Records.local(root)).profiles] == ["company-key"]
 
-    profiles.delete_profile(root, "company-key")
-    assert profiles.load_profiles(root).profiles == ()
+    profiles.delete_profile(Records.local(root), "company-key")
+    assert profiles.load_profiles(Records.local(root)).profiles == ()
 
 
 def test_an_unknown_profile_is_refused_readably(root: Path):
     with pytest.raises(ProfileError, match="nope"):
-        profiles.load_profile(root, "nope")
+        profiles.load_profile(Records.local(root), "nope")
 
 
 @pytest.mark.parametrize("bad", ["../escape", "a/b", "", "Not A Slug"])
 def test_a_traversal_attempt_is_refused(root: Path, bad: str):
     with pytest.raises(ProfileError):
-        profiles.load_profile(root, bad)
+        profiles.load_profile(Records.local(root), bad)
 
 
 def test_the_projects_package_no_longer_owns_profiles():
@@ -242,17 +252,17 @@ def test_a_profile_id_cannot_be_taken_twice(client: TestClient, corpus: Path):
         assert response.status_code == 400, f"{same!r} was accepted"
         assert "already exists" in response.json()["error"]
 
-    assert [p.name for p in yaml_profiles(corpus)] == ["Company Key"]
+    assert [p.name for p in stored_profiles(corpus)] == ["Company Key"]
 
 
 def test_a_rejected_creation_leaves_the_existing_profile_untouched(
     client: TestClient, corpus: Path
 ):
     _profile(client, parameter="X-Original")
-    before = (corpus / "profiles" / "company-key.yaml").read_text("utf-8")
+    before = stored_profiles(corpus)
 
     _profile(client, parameter="X-Replacement", secret_ref="env:OTHER")
-    assert (corpus / "profiles" / "company-key.yaml").read_text("utf-8") == before
+    assert stored_profiles(corpus) == before
 
 
 def test_updating_a_profile_never_creates_a_second_one(
@@ -263,7 +273,7 @@ def test_updating_a_profile_never_creates_a_second_one(
         client.put("/api/profiles/company-key", json={
             "name": "Company Key", "type": "api_key_header", "parameter": parameter})
 
-    assert len(list((corpus / "profiles").glob("*.yaml"))) == 1
+    assert len(stored_profiles(corpus)) == 1
     assert client.get("/api/profiles/company-key").json()["parameter"] == "X-Three"
 
 
@@ -273,16 +283,15 @@ def test_updating_a_profile_that_does_not_exist_is_refused_not_created(
     """Update edits; it does not quietly become a create."""
     response = client.put("/api/profiles/nope", json={"name": "Nope", "type": "none"})
     assert response.status_code == 400
-    assert not (corpus / "profiles").exists() or not list(
-        (corpus / "profiles").glob("nope.yaml"))
+    assert stored_profiles(corpus) == ()
 
 
 def test_lookup_by_id_is_unambiguous(client: TestClient, corpus: Path):
-    """One id, one file, one profile — asserted from all three directions."""
+    """One id, one row, one profile — asserted from all three directions."""
     _profile(client)
     _profile(client, name="Other Key", parameter="X-Other")
 
-    files = sorted(p.stem for p in (corpus / "profiles").glob("*.yaml"))
+    files = sorted(p.id for p in stored_profiles(corpus))
     assert files == ["company-key", "other-key"]
 
     listed = client.get("/api/profiles").json()["profiles"]
@@ -291,7 +300,7 @@ def test_lookup_by_id_is_unambiguous(client: TestClient, corpus: Path):
     for profile_id in files:
         fetched = client.get(f"/api/profiles/{profile_id}").json()
         assert fetched["id"] == profile_id
-        assert profiles.load_profile(corpus, profile_id).id == profile_id
+        assert profiles.load_profile(Records.local(corpus), profile_id).id == profile_id
 
 
 def test_a_deleted_profile_frees_its_id_but_only_after_deletion(
@@ -309,12 +318,12 @@ def test_a_deleted_profile_frees_its_id_but_only_after_deletion(
     recreated = _profile(client, parameter="X-Second")
     assert recreated.status_code == 200
     assert recreated.json()["parameter"] == "X-Second"
-    assert len(list((corpus / "profiles").glob("*.yaml"))) == 1
+    assert len(stored_profiles(corpus)) == 1
 
 
-def yaml_profiles(corpus: Path):
-    """Every profile as it is on disk, bypassing the service."""
-    return profiles.load_profiles(corpus).profiles
+def stored_profiles(corpus: Path):
+    """Every profile as it is stored, bypassing the service."""
+    return profiles.load_profiles(Records.local(corpus)).profiles
 
 
 # ---------------------------------------------------------------------------
@@ -333,10 +342,11 @@ def test_a_destination_names_its_own_credential_and_not_a_profile(root: Path):
     lives on the connection and the profile is left to the APIs it was built for.
     """
     destination = create_connection(
-        root, Connection(id="pending", name="Warehouse", direction="destination",
-                         type="snowflake",
-                         config={"account": "ab12345", "user": "LOADER"},
-                         secret_ref="env:COMPANY_KEY"))
+        Records.local(root),
+        Connection(id="pending", name="Warehouse", direction="destination",
+                   type="snowflake",
+                   config={"account": "ab12345", "user": "LOADER"},
+                   secret_ref="env:COMPANY_KEY"))
 
     assert destination.secret_ref == "env:COMPANY_KEY"
     assert destination.direction == "destination"
@@ -381,11 +391,16 @@ def test_snowflake_is_supported_and_its_config_keys_are_known():
                     config={"account": "a", "user": "u", "password": "hunter2"})
 
 
-def test_connections_are_stored_beside_profiles_not_inside_a_project(root: Path):
-    """One directory for both directions, since there is one entity now."""
-    create_connection(root, Connection(id="pending", name="Warehouse",
-                                       direction="destination"))
-    assert (root / "connections" / "warehouse.yaml").exists()
+def test_connections_are_rows_beside_profiles_not_inside_a_project(root: Path):
+    """One registry for both directions, since there is one entity now.
+
+    And it is the database's (Proposal 0013): creating a connection writes no
+    file anywhere -- not beside the profiles, not under a project.
+    """
+    records = Records.local(root)
+    create_connection(records, Connection(id="pending", name="Warehouse",
+                                          direction="destination"))
+    assert not (root / "connections").exists()
     assert not (root / "destinations").exists()
     assert not (root / "projects").exists()
-    assert [d.id for d in load_connections(root).connections] == ["warehouse"]
+    assert [d.id for d in load_connections(records).connections] == ["warehouse"]

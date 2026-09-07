@@ -5,6 +5,12 @@ writes a file, and nothing in Forge API reads a row to decide anything — so
 a database that is empty, stale or absent changes what we can *ask*, never what
 the instrument does.
 
+**Except where the row is the record**, which is now most of it. Since
+Proposal 0013 a connection, a dataset, a profile, a declared reference, a
+project and everything inside one are written by their registries and only
+read here; the files a workspace had are adopted once, on the way in. What
+this module still mirrors is the corpus, the people and the evidence tree.
+
 Idempotent by construction. Every row is matched on its natural key
 (``workspace_id`` + the slug the filesystem already uses) and updated in place,
 so running the sync twice is the same as running it once. That is what makes it
@@ -40,17 +46,14 @@ from lab.db.models import (
     EndpointParameter,
     Observation,
     Organisation,
-    Plan,
     Profile,
     Project,
-    ProjectApi,
-    ProjectDestination,
     Run,
-    SavedRequest,
     SecretRef,
     SourceDataset,
     Workspace,
 )
+from lab.db.records import Records, ensure_local_workspace
 from lab.library import registry as library_mod
 from lab.profiles import registry as profiles_mod
 from lab.projects import registry as projects_mod
@@ -126,27 +129,31 @@ def sync_workspace(
     # row-level security is enforced, a policy with no `WITH CHECK` of its own
     # uses its `USING` clause for writes, so a session may only insert rows into
     # the workspace it is scoped to — and this function has to *create* that
-    # workspace before it can scope to it. `organisation` and `workspace` carry
-    # no policy (neither is in WORKSPACE_SCOPED), so the first transaction is
-    # allowed to be unscoped; everything after it is not.
-    with session_scope(engine) as bootstrap:
-        org = _upsert(
-            bootstrap, Organisation, {"slug": organisation},
-            {"name": organisation.replace("-", " ").title()},
-        )
-        workspace = _upsert(
-            bootstrap, Workspace, {"slug": f"{organisation}-{root.name}"},
-            {
-                "organisation_id": org.id,
-                "name": name or root.name,
-                "root_path": str(root),
-            },
-        )
-        organisation_id, workspace_id = org.id, workspace.id
+    # workspace before it can scope to it. `ensure_local_workspace` is that
+    # first, unscoped transaction; everything after it is scoped.
+    workspace_id = ensure_local_workspace(
+        engine, root, organisation=organisation, name=name
+    )
+
+    # The objects that are rows now (Proposal 0013) take their files in once,
+    # before the scoped transaction below opens: adoption writes in a
+    # transaction of its own, and SQLite takes one writer at a time.
+    records = Records(engine, workspace_id)
+    for label, adopt in (
+        ("secrets", declared_mod.adopt_files),
+        ("profiles", profiles_mod.adopt_files),
+        ("connections", connections_mod.adopt_files),
+        ("datasets", datasets_mod.adopt_files),
+        ("projects", projects_mod.adopt_files),
+    ):
+        adoption = adopt(records, root)
+        if adoption.adopted:
+            report.record(f"{label}_adopted", adoption.adopted)
+        report.errors.extend(f"{label}: {e}" for e in adoption.errors)
 
     with session_scope(engine, workspace_id) as session:
-        org = session.get(Organisation, organisation_id)
         workspace = session.get(Workspace, workspace_id)
+        org = session.get(Organisation, workspace.organisation_id)
 
         _sync_users(session, root, org, report)
         secrets = _sync_secrets(session, root, workspace, report)
@@ -175,33 +182,34 @@ def _prune(
     the things that produced it: a run recorded what was actually sent, and
     deleting the project that asked for it cannot make that un-happen. Those runs
     become unattributed, which the schema already represents.
+
+    **Every workspace object is exempt too**, since Proposal 0013: a
+    connection, a dataset, a profile, a declaration, a project and everything
+    inside one is the record, and there is no file for it to disagree with. A
+    mirror that deleted a row because a file was missing would be deleting the
+    only copy. What is left to prune is the corpus, which is still files —
+    and only the half of `api` that mirrors it: an API somebody added through
+    the interface has ``origin='workspace'`` and no directory to be missing
+    from, so pruning by directory would delete exactly the rows step 4 moved
+    into the database.
     """
     from sqlalchemy import delete, select
 
-    from lab.db.models import Api, Connection, Profile, Project
+    from lab.db.models import Api
 
-    for model, seen, label in (
-        (Api, set(apis), "apis"),
-        (Profile, set(profiles), "profiles"),
-        # Datasets are not pruned separately: they hang off a connection with
-        # `ondelete="CASCADE"`, so a connection leaving takes its datasets with
-        # it — which is the same rule the service enforces on the files.
-        (Connection, set(connections), "connections"),
-        (Project, set(projects), "projects"),
-    ):
-        key_column = {
-            Api: Api.api_key, Profile: Profile.profile_key,
-            Connection: Connection.connection_key, Project: Project.project_key,
-        }[model]
+    del connections, profiles, projects  # rows, not a mirror; see the docstring
+    for model, seen, label in ((Api, set(apis), "apis"),):
+        key_column = {Api: Api.api_key}[model]
         stored = set(session.execute(
-            select(key_column).filter_by(workspace_id=workspace.id)
+            select(key_column).filter_by(workspace_id=workspace.id, origin="corpus")
         ).scalars())
         gone = stored - seen
         if not gone:
             continue
         session.execute(
             delete(model).where(
-                model.workspace_id == workspace.id, key_column.in_(gone)
+                model.workspace_id == workspace.id, key_column.in_(gone),
+                model.origin == "corpus",
             )
         )
         report.record(f"{label}_removed", len(gone))
@@ -235,31 +243,36 @@ def _sync_users(session: Any, root: Path, org: Any, report: SyncReport) -> None:
 def _sync_secrets(
     session: Any, root: Path, workspace: Any, report: SyncReport
 ) -> dict[str, Any]:
-    """Declared references, plus every reference the corpus and profiles name."""
-    loaded = declared_mod.load_secrets(root)
-    report.errors.extend(f"secrets: {e}" for e in loaded.errors)
+    """Every reference row the workspace has, read rather than written.
+
+    Declarations are rows since Proposal 0013 step 2 and are counted here;
+    the rest were created on first sight by the passes below, and the dict
+    is what lets those passes find them again without a query each.
+    """
+    from sqlalchemy import select  # noqa: PLC0415
+
     rows: dict[str, Any] = {}
-    for declared in loaded.secrets:
-        rows[declared.ref] = _upsert(
-            session, SecretRef,
-            {"workspace_id": workspace.id, "reference": declared.ref},
-            {"provider": declared.provider, "name": declared.name},
-        )
-        report.record("secret_refs")
+    for row in session.execute(
+        select(SecretRef).filter_by(workspace_id=workspace.id)
+    ).scalars():
+        rows[row.reference] = row
+        if row.secret_key is not None:
+            report.record("secret_refs")
     return rows
 
 
 def _reference(session: Any, workspace: Any, rows: dict[str, Any], raw: str | None):
-    """A reference row for something the corpus names, created on first sight."""
+    """A reference row for something the corpus names, created on first sight.
+
+    The same function the registries use, so a reference the corpus names and
+    one somebody declares are one row whichever came first.
+    """
+    from lab.db.records import reference_row  # noqa: PLC0415
+
     if not raw:
         return None
     if raw not in rows:
-        provider = raw.split(":", 1)[0] if ":" in raw else "env"
-        rows[raw] = _upsert(
-            session, SecretRef,
-            {"workspace_id": workspace.id, "reference": raw},
-            {"provider": provider, "name": None},
-        )
+        rows[raw] = reference_row(session, workspace.id, raw)
     return rows[raw]
 
 
@@ -272,12 +285,27 @@ def _sync_apis(
     session: Any, root: Path, workspace: Any, secrets: dict[str, Any],
     report: SyncReport,
 ) -> dict[str, Any]:
+    from sqlalchemy import select  # noqa: PLC0415
+
+    # Every API this workspace has, whichever kind. The workspace ones are
+    # rows already (Proposal 0013 step 4) and are read rather than written;
+    # they belong in this dict because every pass after it -- the Store, a
+    # profile's binding, a project's membership -- asks it whether an API
+    # exists, and answering "no" for one somebody added through the interface
+    # is how a published listing quietly got withdrawn.
+    rows: dict[str, Any] = {
+        row.api_key: row
+        for row in session.execute(
+            select(Api).filter_by(workspace_id=workspace.id, origin="workspace")
+        ).scalars()
+    }
+    report.record("apis", len(rows))
+
     corpus = root / "corpus"
     if not corpus.exists():
-        return {}
+        return rows
 
     library = library_mod.load_library(root).by_id()
-    rows: dict[str, Any] = {}
     for directory in sorted(p for p in corpus.iterdir() if p.is_dir()):
         api_key = directory.name
         if not (directory / "api.yaml").exists():
@@ -311,6 +339,10 @@ def _sync_apis(
                 "budget_max_requests": spec.budget.max_requests,
                 "budget_min_interval_seconds": spec.budget.min_interval_seconds,
                 "library_state": entry.state if entry else "personal",
+                # A directory in `corpus/` is the corpus's, by definition. A
+                # workspace API has no directory, so this pass never sees one
+                # and never overwrites its origin.
+                "origin": "corpus",
                 "updated_at": datetime.now(UTC),
             },
         )
@@ -499,78 +531,55 @@ def _sync_profiles(
     session: Any, root: Path, workspace: Any, secrets: dict[str, Any],
     apis: dict[str, Any], report: SyncReport,
 ) -> dict[str, Any]:
-    loaded = profiles_mod.load_profiles(root)
-    report.errors.extend(f"profiles: {e}" for e in loaded.errors)
+    """Profiles are rows (Proposal 0013 step 2): read, counted, and one id settled.
+
+    A profile bound to a corpus API may have been written before the corpus
+    was mirrored, in which case its ``bound_api_id`` is NULL beside a
+    ``bound_api_key`` that now names a row. This is the pass that knows both,
+    so it is the pass that links them. Nothing else about a profile is
+    touched here.
+    """
+    from sqlalchemy import select  # noqa: PLC0415
+
+    del root, secrets  # rows, not files; the reference is resolved by the registry
     rows: dict[str, Any] = {}
-    for profile in loaded.profiles:
-        bound = apis.get(profile.bound_api) if profile.bound_api else None
-        rows[profile.id] = _upsert(
-            session, Profile,
-            {"workspace_id": workspace.id, "profile_key": profile.id},
-            {
-                "name": profile.name,
-                "type": str(profile.type),
-                "category": str(profile.category),
-                "bound_api_id": getattr(bound, "id", None),
-                "secret_ref_id": getattr(
-                    _reference(session, workspace, secrets, profile.secret_ref),
-                    "id", None,
-                ),
-                "created_at": profile.created_at,
-            },
-        )
+    for row in session.execute(
+        select(Profile).filter_by(workspace_id=workspace.id)
+    ).scalars():
+        rows[row.profile_key] = row
+        bound = apis.get(row.bound_api_key) if row.bound_api_key else None
+        if bound is not None and row.bound_api_id != bound.id:
+            row.bound_api_id = bound.id
         report.record("profiles")
+    session.flush()
     return rows
 
 
 def _sync_connections(
     session: Any, root: Path, workspace: Any, report: SyncReport,
 ) -> dict[str, Any]:
-    """Source connections, and the datasets on each.
+    """Connections, and the datasets on them. Rows already, so nothing to mirror.
 
-    Datasets are synced here rather than in a pass of their own because they are
-    reached through their connection: the natural key is (connection, slug), so
-    there is no point at which a dataset row exists without one.
+    Proposal 0013 made both the record: the registry writes them, and this
+    mirror neither upserts them from files nor prunes them. What remains is
+    what the projects pass needs -- the connection rows by key, so a project's
+    destination reference can be linked -- and the counts, so the report still
+    says what the workspace has. The files a workspace had before the flip
+    were adopted once, before this transaction opened; see `sync_workspace`.
     """
-    loaded = connections_mod.load_connections(root)
-    report.errors.extend(f"connections: {e}" for e in loaded.errors)
+    from sqlalchemy import func, select  # noqa: PLC0415
+
     rows: dict[str, Any] = {}
-    for connection in loaded.connections:
-        row = _upsert(
-            session, Connection,
-            {"workspace_id": workspace.id, "connection_key": connection.id},
-            {
-                "name": connection.name,
-                "direction": connection.direction,
-                "type": connection.type,
-                # Connection metadata, and the credential named by reference —
-                # which is what the file holds, and all it can hold.
-                "config": dict(connection.config),
-                "secret_ref": connection.secret_ref,
-                "created_at": connection.created_at,
-            },
-        )
-        rows[connection.id] = row
+    for row in session.execute(
+        select(Connection).filter_by(workspace_id=workspace.id)
+    ).scalars():
+        rows[row.connection_key] = row
         report.record("connections")
-
-        for dataset in datasets_mod.datasets_on_connection(root, connection.id):
-            _upsert(
-                session, SourceDataset,
-                {"connection_id": row.id, "dataset_key": dataset.id},
-                {
-                    "name": dataset.name,
-                    "sql": dataset.sql,
-                    "description": dataset.description,
-                    "created_at": dataset.created_at,
-                },
-            )
-            report.record("datasets")
-
-    # A dataset whose connection is gone cannot be reached by the loop above, so
-    # the errors from the dataset directory are reported here rather than lost.
-    report.errors.extend(
-        f"datasets: {e}" for e in datasets_mod.load_datasets(root).errors
-    )
+    datasets = session.execute(
+        select(func.count()).select_from(SourceDataset)
+        .filter_by(workspace_id=workspace.id)
+    ).scalar_one()
+    report.record("datasets", int(datasets))
     return rows
 
 
@@ -578,96 +587,50 @@ def _sync_projects(
     session: Any, root: Path, workspace: Any, apis: dict[str, Any],
     destinations: dict[str, Any], report: SyncReport,
 ) -> dict[str, Any]:
-    rows: dict[str, Any] = {}
-    for project_key in projects_mod.project_ids(root):
-        try:
-            project = projects_mod.load_project(root, project_key)
-        except projects_mod.ProjectError as exc:
-            report.errors.append(f"{project_key}: {exc}")
-            continue
+    """Projects are rows (Proposal 0013 step 3): read, counted, and ids settled.
 
-        row = _upsert(
-            session, Project,
-            {"workspace_id": workspace.id, "project_key": project.id},
-            {
-                "name": project.name,
-                "status": project.status,
-                "description": project.description,
-                "tags": list(project.tags),
-                "created_at": project.created_at,
-                "updated_at": project.updated_at,
-            },
-        )
-        rows[project.id] = row
+    A membership, a destination reference, a saved request and a plan may all
+    have been written before the corpus was mirrored, in which case they carry
+    the string they name and no id. This is the pass that knows both, so it is
+    the pass that links them. Nothing else about a project is touched here, and
+    nothing is written from a file.
+    """
+    from sqlalchemy import select  # noqa: PLC0415
+
+    del root  # rows, not files
+    rows: dict[str, Any] = {}
+    for project in session.execute(
+        select(Project).filter_by(workspace_id=workspace.id)
+    ).scalars():
+        rows[project.project_key] = project
         report.record("projects")
 
-        for member in project.members:
-            api_row = apis.get(member.api)
-            _upsert(
-                session, ProjectApi,
-                {"project_id": row.id, "api_key": member.api},
-                # NULL when the API has left the corpus: a dangling reference is
-                # a state to render, not a row to drop.
-                {"api_id": getattr(api_row, "id", None), "added_at": member.added_at},
-            )
+        for member in project.apis:
+            api_row = apis.get(member.api_key)
+            if api_row is not None and member.api_id != api_row.id:
+                member.api_id = api_row.id
             report.record("project_apis")
 
         for reference in project.destinations:
-            destination = destinations.get(reference.destination)
-            _upsert(
-                session, ProjectDestination,
-                {"project_id": row.id, "destination_key": reference.destination},
-                {
-                    "destination_id": getattr(destination, "id", None),
-                    "added_at": reference.added_at,
-                },
-            )
+            destination = destinations.get(reference.destination_key)
+            if destination is not None and reference.destination_id != destination.id:
+                reference.destination_id = destination.id
             report.record("project_destinations")
 
-        loaded = projects_mod.load_requests(root, project_key)
-        report.errors.extend(f"{project_key}: {e}" for e in loaded.errors)
-        requests: dict[str, Any] = {}
-        for request in loaded.requests:
-            api_row = apis.get(request.api_id)
-            endpoint_row = _endpoint_row(session, api_row, request.endpoint_id)
-            requests[request.id] = _upsert(
-                session, SavedRequest,
-                {"project_id": row.id, "request_key": request.id},
-                {
-                    "name": request.name,
-                    "api_key": request.api_id,
-                    "endpoint_key": request.endpoint_id,
-                    "endpoint_id": getattr(endpoint_row, "id", None),
-                    "parameters": dict(request.parameters),
-                    "headers": dict(request.headers),
-                    "accept": request.accept,
-                    "created_at": request.created_at,
-                    "updated_at": request.updated_at,
-                },
-            )
+        for request in project.saved_requests:
+            api_row = apis.get(request.api_key)
+            endpoint_row = _endpoint_row(session, api_row, request.endpoint_key)
+            if endpoint_row is not None and request.endpoint_id != endpoint_row.id:
+                request.endpoint_id = endpoint_row.id
             report.record("saved_requests")
 
-        plans = projects_mod.load_plans(root, project_key)
-        report.errors.extend(f"{project_key}: {e}" for e in plans.errors)
-        for plan in plans.plans:
-            _upsert(
-                session, Plan,
-                {"project_id": row.id, "plan_key": plan.id},
-                {
-                    "name": plan.name,
-                    "saved_request_id": getattr(
-                        requests.get(plan.saved_request_id), "id", None
-                    ),
-                    "destination_id": getattr(
-                        destinations.get(plan.destination_id or ""), "id", None
-                    ),
-                    "record_path": plan.record_path,
-                    "destination_table": plan.destination_table,
-                    "created_at": plan.created_at,
-                },
-            )
+        for plan in project.plans:
+            destination = destinations.get(plan.destination_key or "")
+            if destination is not None and plan.destination_id != destination.id:
+                plan.destination_id = destination.id
             report.record("plans")
 
+    session.flush()
     return rows
 
 

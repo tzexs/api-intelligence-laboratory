@@ -26,7 +26,21 @@ import yaml
 from fastapi.testclient import TestClient
 
 from lab.bench import evidence as evidence_mod
+from lab.db.records import Records
+from lab.projects import registry as projects_mod
 from lab.workbench.app import create_app
+
+
+def _stored_project(corpus: Path, project_id: str) -> dict:
+    """What the project row says, read through the export a person would diff."""
+    project = projects_mod.load_project(Records.local(corpus), project_id)
+    return yaml.safe_load(projects_mod.dump_project(project).split("\n\n", 1)[1])
+
+
+def _stored_request(corpus: Path, project_id: str, request_id: str) -> dict:
+    """The same, for a saved request."""
+    request = projects_mod.load_request(Records.local(corpus), project_id, request_id)
+    return yaml.safe_load(projects_mod.dump_request(request).split("\n\n", 1)[1])
 
 BASE = "https://api.demo.invalid"
 
@@ -156,9 +170,7 @@ def test_add_api_stores_a_reference_and_the_counts_come_from_the_corpus(
     assert member["endpoint_count"] == 2
     assert member["name"] == "Demo API"
 
-    stored = yaml.safe_load(
-        (corpus / "projects" / "my-api-tests" / "project.yaml").read_text("utf-8")
-    )
+    stored = _stored_project(corpus, "my-api-tests")
     assert stored["members"] == [
         {"api": "demo", "added_at": stored["members"][0]["added_at"], "notes": None}
     ]
@@ -238,10 +250,7 @@ def test_a_saved_request_stores_only_what_was_overridden(
     their sources.
     """
     _save(client, project, parameters={"shape": "from-caller"})
-    stored = yaml.safe_load(
-        (corpus / "projects" / project / "requests" / "current-generation.yaml")
-        .read_text("utf-8")
-    )
+    stored = _stored_request(corpus, project, "current-generation")
     assert stored["parameters"] == {"shape": "from-caller"}
 
 
@@ -329,13 +338,10 @@ def test_allow_evaluation_is_not_persisted_even_when_posted(
 
     The payload accepts it because the same shape is used to execute, where it
     is a legitimate per-act decision. What must not happen is it surviving into
-    the file.
+    the record.
     """
     _save(client, project, allow_evaluation=True)
-    stored = yaml.safe_load(
-        (corpus / "projects" / project / "requests" / "current-generation.yaml")
-        .read_text("utf-8")
-    )
+    stored = _stored_request(corpus, project, "current-generation")
     assert "allow_evaluation" not in stored
 
 

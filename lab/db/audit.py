@@ -60,6 +60,34 @@ def changed_fields(
     return moved
 
 
+def resolve_user_id(session: Any, actor_key: str | None) -> int | None:
+    """The `app_user` row behind a session subject, when there is one.
+
+    ``db:<id>`` names it directly. A declared account's id is its `user_key` in
+    the mirror, which the sync writes; before the first sync there is no row,
+    and the change keeps the key and no id -- which is the state the column is
+    nullable for. One function, so the Store's holdings and the record's
+    attribution cannot disagree about who a subject is.
+    """
+    if not actor_key:
+        return None
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from lab.db.models import AppUser  # noqa: PLC0415
+
+    if actor_key.startswith("db:"):
+        try:
+            candidate = int(actor_key.removeprefix("db:"))
+        except ValueError:
+            return None
+        return session.execute(
+            select(AppUser.id).filter_by(id=candidate)
+        ).scalar_one_or_none()
+    return session.execute(
+        select(AppUser.id).filter_by(user_key=actor_key).order_by(AppUser.id)
+    ).scalars().first()
+
+
 def record_change(
     session: Any,
     *,

@@ -307,20 +307,44 @@ def test_running_it_twice_changes_nothing(workspace: Path, engine):
         ).scalar_one() == 1
 
 
-def test_what_the_filesystem_no_longer_has_is_forgotten(workspace: Path, engine):
-    """A mirror that only ever adds is a confident wrong answer, not a mirror."""
+def test_what_the_corpus_no_longer_has_is_forgotten(workspace: Path, engine):
+    """A mirror that only ever adds is a confident wrong answer, not a mirror.
+
+    What is left to mirror is the corpus, which is still files. Every workspace
+    object is a row now (Proposal 0013), and the pruning that used to apply to
+    them is what the next test asserts is gone.
+    """
     import shutil
 
     sync_workspace(workspace, engine, organisation="acme")
     with session_scope(engine) as session:
-        assert session.execute(select(func.count()).select_from(Project)).scalar_one() == 1
+        assert session.execute(select(func.count()).select_from(Api)).scalar_one() == 1
 
-    shutil.rmtree(workspace / "projects" / "rent-roll")
+    shutil.rmtree(workspace / "corpus" / "demo")
     report = sync_workspace(workspace, engine, organisation="acme")
 
-    assert report.counts.get("projects_removed") == 1
+    assert report.counts.get("apis_removed") == 1
     with session_scope(engine) as session:
-        assert session.execute(select(func.count()).select_from(Project)).scalar_one() == 0
+        assert session.execute(select(func.count()).select_from(Api)).scalar_one() == 0
+
+
+def test_a_project_whose_files_are_gone_is_not_forgotten(workspace: Path, engine):
+    """The row is the record; the files were adopted once and are never read again.
+
+    Deleting the directory a project was adopted from used to delete the row.
+    Now it is the only copy, and a mirror that pruned by file would be deleting
+    somebody's project because a working note went missing.
+    """
+    import shutil
+
+    sync_workspace(workspace, engine, organisation="acme")
+    shutil.rmtree(workspace / "projects" / "rent-roll")
+
+    report = sync_workspace(workspace, engine, organisation="acme")
+    assert "projects_removed" not in report.counts
+    assert report.counts["projects"] == 1
+    with session_scope(engine) as session:
+        assert session.execute(select(func.count()).select_from(Project)).scalar_one() == 1
 
 
 def test_deleting_an_api_does_not_delete_what_it_did(workspace: Path, engine):
@@ -565,10 +589,18 @@ def test_telemetry_never_raises_at_the_call_site():
 # ---------------------------------------------------------------------------
 
 
-def test_a_connection_and_its_datasets_are_mirrored(workspace: Path, engine):
-    """Both sides of the source pair land, and neither carries a credential."""
+def test_the_files_a_workspace_had_are_adopted_into_rows_once(workspace: Path, engine):
+    """Proposal 0013: connection and dataset are rows, and the files are history.
+
+    A workspace that had them as files before the flip gets them taken in on
+    the first sync — attributed to nobody, because nobody was being recorded
+    when the files were written — and the report says so. Neither carries a
+    credential, for the same reason the file never could.
+    """
     report = sync_workspace(workspace, engine, organisation="acme")
     # Two: the source the datasets run on, and the destination beside it.
+    assert report.counts["connections_adopted"] == 2
+    assert report.counts["datasets_adopted"] == 1
     assert report.counts["connections"] == 2
     assert report.counts["datasets"] == 1
 
@@ -580,17 +612,22 @@ def test_a_connection_and_its_datasets_are_mirrored(workspace: Path, engine):
                                      "warehouse": "WH"}
         # Connection metadata only. There is no column a password could sit in.
         assert "password" not in connection.config
+        assert connection.created_by_id is None
 
         dataset = session.execute(select(SourceDataset)).scalar_one()
         assert dataset.dataset_key == "customers"
         assert dataset.connection_id == connection.id
+        assert dataset.workspace_id == connection.workspace_id
         assert dataset.sql == "SELECT C_CUSTKEY FROM CUSTOMER"
 
 
 def test_syncing_the_source_side_twice_changes_nothing(workspace: Path, engine):
     sync_workspace(workspace, engine, organisation="acme")
-    sync_workspace(workspace, engine, organisation="acme")
+    again = sync_workspace(workspace, engine, organisation="acme")
 
+    # Adoption happened once; the second pass had nothing to take in.
+    assert "connections_adopted" not in again.counts
+    assert "datasets_adopted" not in again.counts
     with session_scope(engine) as session:
         assert session.execute(
             select(func.count()).select_from(Connection)).scalar_one() == 2
@@ -598,28 +635,23 @@ def test_syncing_the_source_side_twice_changes_nothing(workspace: Path, engine):
             select(func.count()).select_from(SourceDataset)).scalar_one() == 1
 
 
-def test_a_removed_connection_takes_its_datasets_out_of_the_mirror(
-    workspace: Path, engine
-):
-    """The mirror agrees with the rule the service enforces on the files.
+def test_a_file_removed_after_adoption_removes_nothing(workspace: Path, engine):
+    """The row is the record; once adopted, the files are never read again.
 
-    A connection cannot be deleted through the product while datasets are on it.
-    If one leaves anyway — a hand-edited workspace, a file removed outside the
-    interface — the mirror must not keep reporting datasets that can never run.
+    This inverts what the mirror did: a connection file removed by hand used
+    to take its row and its datasets out of the database. Now the row is the
+    only copy, and a mirror that pruned by file would be deleting it — and a
+    file that reappeared would resurrect a connection somebody deleted in the
+    interface. So neither direction is read.
     """
     sync_workspace(workspace, engine, organisation="acme")
     (workspace / "connections" / "analytics.yaml").unlink()
     (workspace / "datasets" / "customers.yaml").unlink()
 
     report = sync_workspace(workspace, engine, organisation="acme")
-    assert report.counts["connections_removed"] == 1
-
-    with session_scope(engine) as session:
-        # The destination beside it is untouched; only the source left.
-        assert session.execute(
-            select(func.count()).select_from(Connection)).scalar_one() == 1
-        assert session.execute(
-            select(func.count()).select_from(SourceDataset)).scalar_one() == 0
+    assert "connections_removed" not in report.counts
+    assert report.counts["connections"] == 2
+    assert report.counts["datasets"] == 1
 
 
 # ---------------------------------------------------------------------------

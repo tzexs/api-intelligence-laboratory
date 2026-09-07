@@ -41,11 +41,17 @@ from lab.connections import registry as connections_mod
 # function under test is called `test_connection` because that is what the
 # product calls the action.
 from lab.connections.snowflake import test_connection as run_connection_test
+from lab.db.records import Records
 from lab.profiles import AuthProfile
 from lab.profiles import registry as profiles_mod
 from lab.projects import registry as projects_mod
 from lab.warehouse.snowflake import BLOCKED, FAILED, OK, PROBE, UNSUPPORTED
 from lab.workbench.app import create_app
+
+
+def _exported(dump: str) -> dict:
+    """What a row says, in the form a person would diff. Nothing reads it back."""
+    return yaml.safe_load(dump.split("\n\n", 1)[1])
 
 BASE = "https://api.demo.invalid"
 
@@ -123,7 +129,7 @@ def test_several_projects_each_hold_their_own_connections(client: TestClient, co
 
     # One definition on disk, referenced from one project so far — and no
     # profile was created, because a destination names its own credential.
-    assert len(list((corpus / "connections").glob("*.yaml"))) == 1
+    assert len(connections_mod.load_connections(Records.local(corpus)).connections) == 1
     assert not (corpus / "profiles").exists()
 
 
@@ -136,7 +142,7 @@ def test_one_destination_serves_several_projects_without_being_copied(
     client.post(f"/api/projects/{beta}/destinations",
                 json={"destination_id": warehouse["id"]})
 
-    assert len(list((corpus / "connections").glob("*.yaml"))) == 1
+    assert len(connections_mod.load_connections(Records.local(corpus)).connections) == 1
     for project_id in (alpha, beta):
         view = client.get(f"/api/projects/{project_id}").json()
         assert [d["destination_id"] for d in view["destinations"]] == [warehouse["id"]]
@@ -160,8 +166,8 @@ def test_a_source_connection_references_a_source_profile(client: TestClient, cor
         "name": "Things", "api_id": "demo", "endpoint_id": "get__things",
         "request": {"auth_profile": "demo-key"}})
 
-    raw = yaml.safe_load(
-        (corpus / "projects" / project_id / "requests" / "things.yaml").read_text("utf-8"))
+    raw = _exported(projects_mod.dump_request(projects_mod.load_request(
+        Records.local(corpus), project_id, "things")))
     assert raw["auth_profile_id"] == "demo-key"
     for leaked in ("secret_ref", "type", "parameter", "category", "secret", "token"):
         assert leaked not in raw
@@ -183,7 +189,7 @@ def test_a_snowflake_destination_persists_its_configuration(
     assert created["config"]["account"] == "ab12345.eu-west-1"
     assert created["missing_config"] == []
 
-    raw = yaml.safe_load((corpus / "connections" / f"{created['id']}.yaml").read_text("utf-8"))
+    raw = connections_mod.load_connection(Records.local(corpus), created["id"]).model_dump()
     assert raw["config"] == SNOWFLAKE_CONFIG
     assert raw["secret_ref"] == "env:SNOWFLAKE_PASSWORD"
     # The reference is here and is meant to be; no value is, anywhere.
@@ -216,7 +222,9 @@ def test_an_existing_profile_without_a_category_still_works_everywhere(root: Pat
         yaml.safe_dump({"id": "legacy", "name": "Legacy", "type": "bearer",
                         "secret_ref": "env:LEGACY"}), encoding="utf-8")
 
-    profile = profiles_mod.load_profile(root, "legacy")
+    records = Records.local(root)
+    profiles_mod.adopt_files(records, root)
+    profile = profiles_mod.load_profile(records, "legacy")
     assert profile.category == "both"
     assert profile.usable_for("source") and profile.usable_for("destination")
 
@@ -446,8 +454,8 @@ def test_a_plan_persists_two_references_and_duplicates_neither(
     assert plan["destination"]["state"] == "ok"
     assert plan["source"]["state"] == "ok"
 
-    raw = yaml.safe_load(
-        (corpus / "projects" / project_id / "plans" / f"{plan['id']}.yaml").read_text("utf-8"))
+    raw = _exported(projects_mod.dump_plan(projects_mod.load_plan(
+        Records.local(corpus), project_id, plan["id"])))
     assert raw["destination_id"] == warehouse["id"]
     assert raw["saved_request_id"] == request_id
     # Acceptance 15: not one byte of either configuration is copied in.
@@ -530,7 +538,8 @@ def test_deleting_the_destination_itself_is_reported_not_repaired(
 
     view = client.get(f"/api/projects/{project_id}").json()
     assert view["destinations"][0]["state"] == "missing"
-    assert not (corpus / "connections" / f"{warehouse['id']}.yaml").exists()
+    with pytest.raises(connections_mod.ConnectionError_, match="no connection"):
+        connections_mod.load_connection(Records.local(corpus), warehouse["id"])
 
 
 # ---------------------------------------------------------------------------
@@ -551,37 +560,38 @@ def test_existing_source_behaviour_is_unchanged(client: TestClient, corpus: Path
 
     # And a project with no destination side is a complete, valid project.
     assert view["destinations"] == [] and view["plans"] == []
-    raw = yaml.safe_load(
-        (corpus / "projects" / project_id / "project.yaml").read_text("utf-8"))
+    raw = _exported(projects_mod.dump_project(projects_mod.load_project(
+        Records.local(corpus), project_id)))
     assert raw["destinations"] == []
 
 
 def test_the_registry_round_trips_a_plan_and_a_destination_reference(root: Path):
     """Directly, without the service, so the persistence is pinned on its own."""
-    project = projects_mod.create_project(root, "Alpha")
-    profiles_mod.create_profile(root, AuthProfile(
+    records = Records.local(root)
+    project = projects_mod.create_project(records, "Alpha")
+    profiles_mod.create_profile(records, AuthProfile(
         id="pending", name="WH", type="basic", category="destination",
         secret_ref="env:PW"))
-    connections_mod.create_connection(root, Connection(
+    connections_mod.create_connection(records, Connection(
         id="pending", name="Warehouse", type="snowflake",
         direction="destination", config={"account": "a1", "user": "u1"},
         secret_ref="env:PW"))
-    projects_mod.add_destination(root, project.id, "warehouse")
+    projects_mod.add_destination(records, project.id, "warehouse")
 
     from lab.projects.model import IngestionPlan
 
-    request = projects_mod.create_request(root, project.id, __import__(
+    request = projects_mod.create_request(records, project.id, __import__(
         "lab.projects.model", fromlist=["SavedRequest"]).SavedRequest(
             id="pending", name="Things", api_id="demo", endpoint_id="get__things"))
-    plan = projects_mod.create_plan(root, project.id, IngestionPlan(
+    plan = projects_mod.create_plan(records, project.id, IngestionPlan(
         id="pending", name="Nightly", saved_request_id=request.id,
         destination_id="warehouse", record_path="$.data"))
 
-    reloaded = projects_mod.load_project(root, project.id)
+    reloaded = projects_mod.load_project(records, project.id)
     assert [d.destination for d in reloaded.destinations] == ["warehouse"]
     assert reloaded.has_destination("warehouse")
 
-    stored = projects_mod.load_plan(root, project.id, plan.id)
+    stored = projects_mod.load_plan(records, project.id, plan.id)
     assert (stored.saved_request_id, stored.destination_id) == (request.id, "warehouse")
     assert stored.record_path == "$.data"
 

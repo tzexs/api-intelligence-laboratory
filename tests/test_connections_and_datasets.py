@@ -18,7 +18,8 @@ result metadata, so a column of nulls still has one.
 **A dataset copies nothing.** It stores a query and a connection id, and neither
 the account nor the credential reference appears in its file.
 
-**Deleting a connection with datasets is refused**, and the refusal names them.
+**Deleting a connection deletes its datasets**, and both the warning before
+and the response after name them.
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from fastapi.testclient import TestClient
 
 from lab.connections import Connection
@@ -42,6 +42,7 @@ from lab.datasets.preview import (
     preview,
     session_setup_sql,
 )
+from lab.db.records import Records
 from lab.warehouse.snowflake import BLOCKED, FAILED, OK, PROBE, UNSUPPORTED
 from lab.workbench.app import create_app
 
@@ -457,7 +458,8 @@ def test_a_connection_persists_its_configuration_and_no_credential(
     assert created["missing_config"] == []
     assert created["ready_to_query"] is True
 
-    raw = yaml.safe_load((root / "connections" / f"{created['id']}.yaml").read_text("utf-8"))
+    stored = connections_mod.load_connection(Records.local(root), created["id"])
+    raw = stored.model_dump()
     assert raw["config"] == SNOWFLAKE_CONFIG
     assert raw["secret_ref"] == "env:SNOWFLAKE_PASSWORD"
     assert raw["direction"] == "source"
@@ -465,6 +467,8 @@ def test_a_connection_persists_its_configuration_and_no_credential(
     for leaked in ("password", "secret", "token", "private_key"):
         assert leaked not in raw
         assert leaked not in raw["config"]
+    # And no file: the row is the record (Proposal 0013).
+    assert not (root / "connections").exists()
 
 
 def test_a_connection_payload_has_no_field_a_secret_could_occupy(client: TestClient):
@@ -485,7 +489,7 @@ def test_a_dataset_persists_a_reference_and_duplicates_nothing(
     assert dataset["connection_id"] == conn["id"]
     assert dataset["connection"]["state"] == "ok"
 
-    raw = yaml.safe_load((root / "datasets" / f"{dataset['id']}.yaml").read_text("utf-8"))
+    raw = datasets_mod.load_dataset(Records.local(root), dataset["id"]).model_dump()
     assert raw["connection_id"] == conn["id"]
     assert raw["sql"] == QUERY
     assert set(raw) == {"id", "name", "description", "connection_id", "sql",
@@ -493,6 +497,7 @@ def test_a_dataset_persists_a_reference_and_duplicates_nothing(
     for leaked in ("account", "user", "warehouse", "config", "auth_profile_id",
                    "secret_ref", "password"):
         assert leaked not in raw
+    assert not (root / "datasets").exists()
 
 
 def test_a_dataset_needs_a_connection_that_exists(client: TestClient):
@@ -502,62 +507,63 @@ def test_a_dataset_needs_a_connection_that_exists(client: TestClient):
     assert "no connection 'nope'" in response.json()["error"]
 
 
-def test_deleting_a_connection_keeps_every_query_and_names_what_it_orphaned(
+def test_deleting_a_connection_deletes_its_datasets_and_names_them(
     client: TestClient, root: Path
 ):
-    """The delete policy, arrived at by using the product.
+    """The delete policy, decided by the owner (Proposal 0013 §5).
 
-    It began as a refusal, on the argument that a dangling dataset would be
-    offered as a pipeline source and enter one quietly broken. That was about a
-    feature that does not exist yet, and it made a connection typed with the
-    wrong username impossible to remove. Neither blocked nor cascaded, then —
-    the same rule a destination follows.
+    It began as a refusal, became a dangling reference, and is a cascade now:
+    a dataset is a query on a connection, and without one it is a note that
+    would still be offered as a pipeline source. What the earlier rounds
+    left behind is the saying of it — the connection lists its datasets
+    before the click, and the response names what went.
     """
     conn = make_connection(client)
     make_dataset(client, conn["id"], name="Customers")
     make_dataset(client, conn["id"], name="Orders", sql="SELECT 1")
+    assert client.get(f"/api/connections/{conn['id']}").json()["dataset_ids"] == [
+        "customers", "orders",
+    ]
 
     response = client.delete(f"/api/connections/{conn['id']}")
     assert response.status_code == 200
-    assert sorted(d["name"] for d in response.json()["orphaned"]) == ["Customers", "Orders"]
+    assert sorted(d["name"] for d in response.json()["deleted_datasets"]) == [
+        "Customers", "Orders",
+    ]
 
-    # The connection is gone; not one byte of anybody's SQL went with it.
-    assert not (root / "connections" / f"{conn['id']}.yaml").exists()
-    assert len(list((root / "datasets").glob("*.yaml"))) == 2
-
-    # And each orphan says so rather than looking fine.
+    # The connection is gone, and so is everything that ran on it.
+    records = Records.local(root)
+    with pytest.raises(connections_mod.ConnectionError_, match="no connection"):
+        connections_mod.load_connection(records, conn["id"])
+    assert datasets_mod.load_datasets(records).datasets == ()
     for dataset_id in ("customers", "orders"):
-        view = client.get(f"/api/datasets/{dataset_id}").json()
-        assert view["connection"]["state"] == "missing"
-        assert view["can_preview"] is False
-        assert view["sql"]  # the work is still there
+        assert client.get(f"/api/datasets/{dataset_id}").status_code == 400
 
 
 def test_a_connection_with_no_datasets_deletes_cleanly(client: TestClient, root: Path):
     conn = make_connection(client)
     response = client.delete(f"/api/connections/{conn['id']}")
     assert response.status_code == 200
-    assert not (root / "connections" / f"{conn['id']}.yaml").exists()
+    with pytest.raises(connections_mod.ConnectionError_, match="no connection"):
+        connections_mod.load_connection(Records.local(root), conn["id"])
 
 
-def test_a_delete_with_no_datasets_orphans_nothing(client: TestClient):
+def test_a_delete_with_no_datasets_takes_nothing_else(client: TestClient):
     conn = make_connection(client)
-    assert client.delete(f"/api/connections/{conn['id']}").json()["orphaned"] == []
+    assert client.delete(f"/api/connections/{conn['id']}").json()["deleted_datasets"] == []
 
 
-def test_a_dataset_reports_a_connection_that_stopped_resolving(
+def test_a_connection_deleted_behind_the_interface_takes_its_datasets_too(
     client: TestClient, root: Path
 ):
-    """Deleting the file behind its back is a state to render, not a crash."""
+    """The cascade is the database's, so it holds whichever door the delete came through."""
     conn = make_connection(client)
     dataset = make_dataset(client, conn["id"])
 
-    (root / "connections" / f"{conn['id']}.yaml").unlink()
-    view = client.get(f"/api/datasets/{dataset['id']}").json()
+    connections_mod.delete_connection(Records.local(root), conn["id"])
 
-    assert view["connection"]["state"] == "missing"
-    assert view["can_preview"] is False
-    assert view["sql"] == QUERY  # the work is still there
+    assert client.get(f"/api/datasets/{dataset['id']}").status_code == 400
+    assert client.get("/api/datasets").json()["datasets"] == []
 
 
 def test_creating_or_editing_a_connection_contacts_nothing(client: TestClient):
@@ -633,35 +639,39 @@ def test_draft_routes_are_not_read_as_ids(client: TestClient):
 
 def test_the_registry_round_trips_a_connection_and_a_dataset(root: Path):
     """Directly, without the service, so persistence is pinned on its own."""
-    connections_mod.create_connection(root, Connection(
+    records = Records.local(root)
+    connections_mod.create_connection(records, Connection(
         id="pending", name="Analytics", config=dict(SNOWFLAKE_CONFIG),
         secret_ref="env:SNOWFLAKE_PASSWORD"))
-    datasets_mod.create_dataset(root, Dataset(
+    datasets_mod.create_dataset(records, Dataset(
         id="pending", name="Customers", connection_id="analytics", sql=QUERY))
 
-    stored = connections_mod.load_connection(root, "analytics")
+    stored = connections_mod.load_connection(records, "analytics")
     assert stored.config == SNOWFLAKE_CONFIG
 
-    on_it = datasets_mod.datasets_on_connection(root, "analytics")
+    on_it = datasets_mod.datasets_on_connection(records, "analytics")
     assert [d.id for d in on_it] == ["customers"]
-    assert datasets_mod.datasets_on_connection(root, "other") == ()
+    assert datasets_mod.datasets_on_connection(records, "other") == ()
 
 
 def test_a_duplicate_connection_name_is_refused_rather_than_suffixed(root: Path):
     """A silent `-2` would produce a second credential somebody thinks they edited."""
-    connections_mod.create_connection(root, Connection(
+    records = Records.local(root)
+    connections_mod.create_connection(records, Connection(
         id="pending", name="Analytics", config=dict(SNOWFLAKE_CONFIG)))
     with pytest.raises(connections_mod.ConnectionError_, match="already exists"):
-        connections_mod.create_connection(root, Connection(
+        connections_mod.create_connection(records, Connection(
             id="pending", name="Analytics", config=dict(SNOWFLAKE_CONFIG)))
 
 
 @pytest.mark.parametrize("bad", ["../escape", "a/b", "..", ""])
-def test_an_id_that_is_not_a_slug_cannot_reach_the_filesystem(root: Path, bad: str):
+def test_an_id_that_is_not_a_slug_is_refused_before_any_query(root: Path, bad: str):
+    """A key is not a path any more, but an export is, and one rule beats two."""
+    records = Records.local(root)
     with pytest.raises(connections_mod.ConnectionError_, match="invalid connection id"):
-        connections_mod.load_connection(root, bad)
+        connections_mod.load_connection(records, bad)
     with pytest.raises(datasets_mod.DatasetError, match="invalid dataset id"):
-        datasets_mod.load_dataset(root, bad)
+        datasets_mod.load_dataset(records, bad)
 
 
 def test_a_connection_names_its_own_credential_whichever_way_it_points(
