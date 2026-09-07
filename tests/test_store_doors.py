@@ -556,6 +556,30 @@ def test_bench_store_approve_takes_a_base_url_for_one_key_only(corpus: Path, doo
     assert stored["allowed_hosts"] == ["api.hostless.invalid"]
 
 
+def test_approving_absorbs_the_row_the_mirror_wrote_first(corpus: Path, doors: Path):
+    """The mirror runs off its thread and may write the corpus row before the
+    approval stamps the key on the catalog row. One API, one listing.
+
+    Through the engine and not the app: the app's own mirror would race this
+    test the way it raced the approval, by unpublishing a corpus row whose API
+    is not on disk."""
+    from lab.db.migrate import settled_engine
+
+    engine = settled_engine(corpus)
+    # Held as documentation, on the catalog row.
+    store_mod.take(engine, listing_key=TYPED, holder_key=None, origin="store")
+    twin = store_mod.ensure_corpus_listing(engine, "typed_test", name="Typed Test API")
+    store_mod.take(engine, listing_key=twin["key"], holder_key="db:9", origin="store")
+    store_mod.take(engine, listing_key=twin["key"], holder_key=None, origin="store")
+
+    row = store_mod.approve_listing(engine, TYPED, api_key="typed_test", note="absorbed")
+    assert row["api_id"] == "typed_test" and row["key"] == TYPED
+    assert store_mod.listing(engine, twin["key"]) is None
+    assert store_mod.listing_for_api(engine, "typed_test")["key"] == TYPED
+    holders = sorted(str(h["holder"]) for h in store_mod.holders(engine, row["id"]))
+    assert holders == ["None", "db:9"]  # the operator's one holding, not two
+
+
 def test_a_bundled_name_addresses_one_file_in_one_directory_and_nothing_else(shipped: Path):
     assert bundled_mod.bundled_for(SHIPPED) == f"bundled:{SHIPPED}.yaml"
     assert bundled_mod.bundled_for("nobody") is None
