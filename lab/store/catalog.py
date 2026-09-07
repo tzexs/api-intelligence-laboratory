@@ -48,7 +48,23 @@ COLUMNS: tuple[str, ...] = (
     "name", "region", "category", "url", "documentation_url", "auth", "pricing",
     "rate_limit", "protocol", "formats", "pagination", "webhooks", "streaming",
     "suggested_project", "difficulty",
+    # Two columns the first catalog did not have. `bench store prepare` fills
+    # them: where an OpenAPI document was found, and on what basis the cells
+    # above were filled -- `documented` (read out of that document) or
+    # `heuristic` (keywords on the documentation page). A catalog without them
+    # still loads; both are then unknown.
+    "spec_url", "basis",
 )
+
+#: The header row `render_catalog` writes, one per column, in the same order.
+HEADERS: tuple[str, ...] = (
+    "API", "Region", "Category", "URL", "Documentation", "Auth", "Free/Paid",
+    "Rate limit", "REST/GraphQL", "JSON/XML/CSV", "Pagination", "Webhook",
+    "Streaming", "Suggested project", "Difficulty", "OpenAPI", "Basis",
+)
+
+#: What `basis` may say. Closed, and the check constraint agrees.
+BASES: frozenset[str] = frozenset({"documented", "heuristic"})
 
 _HEADER_FIRST_CELL = re.compile(r"^(api|name)$", re.IGNORECASE)
 _SEPARATOR_CELL = re.compile(r"^:?-{2,}:?$")
@@ -113,11 +129,20 @@ def _flag(value: str) -> bool | None:
 
 
 def _formats(value: str) -> tuple[str, ...] | None:
+    """``JSON/XML`` to ``("json", "xml")``: lowercase, the way the corpus names them."""
     text = _cell(value)
     if text is None:
         return None
-    parts = [p.strip().upper() for p in re.split(r"[/,;]", text) if p.strip()]
+    parts = [p.strip().lower() for p in re.split(r"[/,;]", text) if p.strip()]
     return tuple(dict.fromkeys(parts)) or None
+
+
+def _basis(value: str) -> str | None:
+    text = _cell(value)
+    if text is None:
+        return None
+    folded = fold(text)
+    return folded if folded in BASES else None
 
 
 def _level(difficulty: str | None) -> int | None:
@@ -148,6 +173,8 @@ class CatalogEntry:
     suggested_project: str | None = None
     difficulty: str | None = None
     difficulty_level: int | None = None
+    spec_url: str | None = None
+    basis: str | None = None
     #: Which section of the catalog the row was under, when the file had them.
     section: str | None = None
 
@@ -171,7 +198,32 @@ class CatalogEntry:
             "suggested_project": self.suggested_project,
             "difficulty": self.difficulty,
             "difficulty_level": self.difficulty_level,
+            "spec_url": self.spec_url,
+            "basis": self.basis,
         }
+
+    def cells(self) -> list[str]:
+        """The row as the markdown table writes it, one cell per column."""
+        flag = {True: "yes", False: "no", None: "Varies"}
+        return [
+            self.name,
+            self.region,
+            self.category or "Varies",
+            f"<{self.url}>" if self.url else "N/A",
+            f"<{self.documentation_url}>" if self.documentation_url else "N/A",
+            self.auth or "Varies",
+            self.pricing or "Varies",
+            self.rate_limit or "N/A",
+            self.protocol or "REST/other",
+            "/".join(self.formats) if self.formats else "JSON/XML/CSV or other",
+            self.pagination or "Varies",
+            flag[self.webhooks],
+            flag[self.streaming],
+            self.suggested_project or "N/A",
+            self.difficulty or "N/A",
+            f"<{self.spec_url}>" if self.spec_url else "N/A",
+            self.basis or "N/A",
+        ]
 
 
 @dataclass(frozen=True)
@@ -272,6 +324,8 @@ def parse_catalog(text: str, *, name: str = "catalog") -> Catalog:
             suggested_project=_cell(values["suggested_project"]),
             difficulty=difficulty,
             difficulty_level=_level(difficulty),
+            spec_url=_url(values["spec_url"]),
+            basis=_basis(values["basis"]),
             section=section_name,
         ))
         regions[region] = regions.get(region, 0) + 1
@@ -300,9 +354,61 @@ def bundled_catalogs() -> list[Path]:
     return sorted(CATALOGS_DIR.glob("*.md"))
 
 
+def _table(rows: list[list[str]]) -> str:
+    widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(HEADERS)]
+
+    def line(cells: list[str]) -> str:
+        return "| " + " | ".join(c.ljust(w) for c, w in zip(cells, widths, strict=True)) + " |"
+
+    return "\n".join([
+        line(list(HEADERS)),
+        "|" + "|".join("-" * (w + 2) for w in widths) + "|",
+        *(line(r) for r in rows),
+    ])
+
+
+def render_catalog(text: str, entries: list[CatalogEntry]) -> str:
+    """The catalog file again, with its tables rebuilt from ``entries``.
+
+    Everything that is not a table -- the title, the notes above, the sources
+    below -- is kept from ``text`` as it was. The tables are regenerated, one per
+    region in the order the file had them, so ``bench store prepare
+    --write-catalog`` changes cells and never prose. What it writes is what
+    ``parse_catalog`` reads back; the round trip is the test.
+    """
+    lines = text.splitlines()
+    by_region: dict[str, list[CatalogEntry]] = {}
+    for entry in entries:
+        by_region.setdefault(entry.region, []).append(entry)
+
+    out: list[str] = []
+    section: str | None = None
+    in_table = False
+    written: set[str] = set()
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            section = stripped[3:].strip()
+            in_table = False
+            out.append(line)
+            continue
+        if stripped.startswith("|"):
+            if section in by_region and section not in written:
+                out.append(_table([e.cells() for e in by_region[section]]))
+                written.add(section)
+            in_table = True
+            continue
+        if in_table and not stripped:
+            in_table = False
+        out.append(line)
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
 __all__ = [
+    "BASES",
     "CATALOGS_DIR",
     "COLUMNS",
+    "HEADERS",
     "UNKNOWN_CELLS",
     "Catalog",
     "CatalogEntry",
@@ -312,4 +418,5 @@ __all__ = [
     "listing_key",
     "load_catalog",
     "parse_catalog",
+    "render_catalog",
 ]

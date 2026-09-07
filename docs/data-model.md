@@ -422,7 +422,16 @@ One API on offer. Two kinds share the table and `source` says which.
 | `source` | varchar(16) | `catalog` \| `corpus`, check-constrained |
 | `catalog` | varchar(120) | which catalog file a `catalog` row came from |
 | `api_key` | varchar(80) | **UK** when set: the corpus id of a `corpus` row. Two listings for one API would be two answers to "is this in the Store" |
-| `published` | boolean | withdrawn rows stay, with this off, so a holding keeps pointing at something |
+| `published` | boolean | approved by the application's owner. A catalog row starts with this off — a candidate, not a shelf — and a withdrawn row keeps its row with this off, so a holding keeps pointing at something |
+| `spec_url` | text | where an OpenAPI document was found: named by the catalog, or by `bench store prepare` |
+| `preparation` | varchar(16) | `found` \| `not_found` \| `error`; NULL is "nobody looked", which is not "looked and found nothing" |
+| `preparation_note`, `prepared_at` | text, timestamptz | what the search concluded, and when |
+| `basis` | varchar(16) | `documented` (the cells above were read out of the document) \| `heuristic` (words on the documentation page) \| NULL (the catalog's own word). One per row, because the cells are filled in one pass from one source |
+| `declined_at`, `review_note` | timestamptz, text | the owner's decision not to offer this one, and why. A state, not a deletion |
+
+A catalog row becomes a `corpus` row when the owner approves it: the API is
+built from `spec_url`, `api_key` names it, `source` flips, and the catalog's
+columns — region, category, what the document said — stay on the row.
 
 A `corpus` row is written when an admin approves an API and kept in step by the
 sync from `library/<id>.yaml`; the file is still the record of the vouching. A

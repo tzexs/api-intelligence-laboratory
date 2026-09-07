@@ -55,12 +55,16 @@ FILTER_FIELDS: dict[str, str] = {
     "project": "in_use",
     "standing": "standing",
     "api": "api_id",
+    # The review queue's two: whether a document was found, and on what basis
+    # the cells were filled.
+    "preparation": "preparation",
+    "basis": "basis",
 }
 
 #: What the facet panel counts, in the order it is drawn.
 FACET_FIELDS: tuple[str, ...] = (
     "kind", "region", "category", "auth", "protocol", "difficulty", "in_use", "held",
-    "standing",
+    "standing", "preparation", "basis",
 )
 
 #: How rows may be ordered. Each names the row key and whether ``None`` sorts last.

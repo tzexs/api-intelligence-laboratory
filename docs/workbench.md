@@ -487,25 +487,48 @@ records what would move, from where, to where.
 Two libraries, one screen, and the difference between them is who has vouched
 for what.
 
-**The Store** is what is on offer. Two kinds of row sit in it side by side, and
-the `kind` column says which:
-
-| | what it knows | what you can do with it |
-|---|---|---|
-| **catalog entry** | name, region, category, where the documentation is, what kind of project it suits, how hard it is | read it, take it, build it from its documentation |
-| **ready to call** | everything above the corpus knows — base URL, hosts, budget, credential reference, imported endpoints — vouched for by an admin | all that, and open its endpoints today |
-
-The first catalog is 496 APIs across Brazil, Europe and the United States,
-shipped as a markdown table in `lab/store/catalogs/` and seeded into the
-database the first time anybody opens the Store. A change to what the Store
-offers is a change to that file, in a commit somebody reviews; `bench store seed`
-applies it, and does nothing when the file has not changed. Nine research-corpus
-APIs — the ones no project referenced when the Store opened — are offered too,
-by a `library/<id>.yaml` each, tracked for the same reason a corpus entry is.
+**The Store** offers what is **ready to call and vouched for**: a corpus entry
+with its endpoints imported, approved by the application's owner. Nothing else
+is on the shelf. The catalog the Store ships with — 496 APIs across Brazil,
+Europe and the United States, a markdown table in `lab/store/catalogs/` — is a
+list of *candidates*: it seeds the review queue the first time anybody opens
+the Store, and a candidate reaches the shelf only when the owner has built it.
+A change to the catalog is a change to that file, in a commit somebody
+reviews; `bench store seed` applies it and does nothing when the file has not
+changed. Nine research-corpus APIs are vouched for by a `library/<id>.yaml`
+each; the ones with endpoints are on the shelf, the ones without wait in the
+queue and say so.
 
 Twelve of the catalog's fifteen columns say `Varies` or `N/A` on every row.
 Those load as **unknown** and are rendered as unknown, the way everything nobody
 has established is rendered here. "Varies" is not a fact about an API.
+
+**The review queue** is the application owner's — a platform role, named with
+`bench db platform-admin <email>`, and not a workspace admin's, because the
+Store is offered to every organisation on the installation. (With no account
+anywhere, the local operator is that owner.) Three kinds of row wait in it:
+a catalog entry, an API somebody submitted, a vouched-for API with nothing to
+call. Three acts, per row or from the command line:
+
+```text
+Prepare    find the entry's OpenAPI document — the documentation page, the
+           links on it, the well-known paths on its host — and read off what
+           the catalog left as "Varies"                bench store prepare
+Approve    build the API from that document, vouch for it, put it on the
+           shelf. The hosts the document declares are what you approve.
+                                                       bench store approve
+Decline    not this one; kept as a state with its reason, not deleted
+```
+
+Preparing says on what **basis** each cell was filled, and the interface shows
+it under the value: `documented` (read out of the OpenAPI document: security
+schemes, response media types, parameter names, declared webhooks) or
+`heuristic` (words on the documentation page — "API key", "cursor", "webhook").
+A documented value is never overwritten by a guess, the catalog's own word is
+kept unless a document says otherwise, and a page that several listings share
+— an open-data portal — is not read at all, because whatever it says is about
+the portal. `bench store prepare --all --write-catalog bundled` puts what was
+found back into the catalog file, so the next fresh database starts from it.
 
 **My Library** is what you hold: the APIs you built, and the ones you took from
 the Store. Taking is one button — *Add to my library* — and copies nothing: the
@@ -513,10 +536,10 @@ API stays defined once, and what is recorded is that you hold it. Taking it back
 out is one click too, and touches nobody else's shelf.
 
 An API that is in the Store is **not** automatically in anyone's library. Before
-the Store existed an ownerless corpus API was everybody's; one the Store offers
-is yours when you took it — and using it in a project counts as taking it. What
-was never offered keeps the old rule, so an API you wrote into `corpus/` by hand
-is still yours on the next start.
+the Store existed an ownerless corpus API was everybody's; one the owner has
+vouched for is yours when you took it — and using it in a project counts as
+taking it. What was never vouched for keeps the old rule, so an API you wrote
+into `corpus/` by hand is still yours on the next start.
 
 **Search and filters** are the same on both tabs, and the same grammar the
 command line uses (`bench store list --q …`):
@@ -553,9 +576,10 @@ exists to be asked. Every take and release also lands in `input_event` like any
 other write, so the history survives a release.
 
 **Adding an API to a project** offers your library — the half of it that is
-ready to call. A catalog entry has no endpoints yet; *Build it from its
-documentation* opens New API with the name filled in and the documentation to
-hand, and the API you build is yours.
+ready to call. A catalog entry has no endpoints until the owner builds it;
+*Build it from its documentation* opens New API with the name filled in and the
+documentation to hand, and the API you build that way is yours rather than the
+Store's.
 
 **Accounts.** Signing up emails an activation link; until it is followed the
 account exists and cannot sign in. The link expires in a day and works once. A

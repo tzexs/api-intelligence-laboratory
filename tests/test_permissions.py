@@ -79,10 +79,25 @@ def test_the_ladder_never_takes_anything_away():
         assert below < above, f"{higher} does not strictly contain {lower}"
 
 
-def test_admin_keeps_the_one_thing_admin_could_already_do():
-    """Credentialing into the Store separated `admin` from `user` before this
-    vocabulary existed, and moving it to `owner` would have taken it away."""
-    assert may(db_models.ADMIN, Capability.PUBLISH)
+def test_no_workspace_role_decides_what_the_store_offers():
+    """Credentialing into the Store left the workspace vocabulary on 2026-09-07.
+
+    The Store is offered to every organisation on the installation, so what
+    goes into it is the application owner's act — a platform capability — and
+    not something a customer's admin, or even its owner, holds.
+    """
+    for role in db_models.WORKSPACE_ROLES:
+        assert not any(c.value == "publish" for c in ROLE_CAPABILITIES[role])
+    assert P.CURATE_STORE in platform_capabilities_for("admin")
+    assert P.CURATE_STORE not in platform_capabilities_for("support")
+    assert P.CURATE_STORE not in platform_capabilities_for(None)
+
+
+def test_the_local_operator_curates_the_store_and_nothing_else_on_the_platform():
+    """No account anywhere is somebody on their own laptop: the Store there is
+    theirs, the estate is still nobody's to administer."""
+    held = platform_capabilities_for(None, unauthenticated_operator=True)
+    assert held == frozenset({P.CURATE_STORE})
 
 
 def test_what_owner_has_that_admin_does_not():
@@ -191,12 +206,18 @@ def test_no_account_anywhere_means_one_local_operator():
         ("DELETE", "/api/secrets/s1", Capability.MANAGE_SECRETS),
         ("GET", "/api/secrets/browse", Capability.MANAGE_SECRETS),
         ("POST", "/api/destinations/d/test", Capability.MANAGE_CONNECTIONS),
-        # Asking to publish is editing; approving crosses organisations.
+        # Asking to publish is editing; deciding is the application owner's.
         ("POST", "/api/library/a/submit", Capability.EDIT),
-        ("POST", "/api/library/a/approve", Capability.PUBLISH),
+        ("POST", "/api/library/a/approve", P.CURATE_STORE),
+        ("POST", "/api/library/a/reject", P.CURATE_STORE),
+        ("GET", "/api/library/review", P.CURATE_STORE),
+        ("POST", "/api/store/a/prepare", P.CURATE_STORE),
+        ("POST", "/api/store/a/approve", P.CURATE_STORE),
+        ("POST", "/api/store/a/decline", P.CURATE_STORE),
         # Taking from the Store edits the record of who holds what; reading it is reading.
         ("POST", "/api/store/a/take", Capability.EDIT),
         ("GET", "/api/store", Capability.READ),
+        ("GET", "/api/library/mine", Capability.READ),
         ("PUT", "/api/users/u1", Capability.MANAGE_MEMBERS),
         ("GET", "/api/apis", Capability.READ),
         # Signing in cannot require being signed in.
@@ -260,7 +281,9 @@ def test_support_can_look_at_the_estate_and_change_nothing():
 
 def test_platform_admin_provisions_and_grants():
     held = platform_capabilities_for("admin")
-    assert {P.PROVISION_TENANT, P.GRANT_ACCESS, P.MANAGE_PLATFORM_PEOPLE} <= held
+    assert {
+        P.PROVISION_TENANT, P.GRANT_ACCESS, P.MANAGE_PLATFORM_PEOPLE, P.CURATE_STORE,
+    } <= held
 
 
 def test_no_platform_role_can_read_customer_data():

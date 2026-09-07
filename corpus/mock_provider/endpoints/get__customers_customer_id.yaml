@@ -1,0 +1,95 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   security         what it takes to be allowed to call this. An EMPTY LIST
+#                    means no source said anything; a record whose
+#                    `alternatives` is empty means a source said, explicitly,
+#                    that nothing is required. `support: unsupported` means this
+#                    build cannot attach the credential — never that there is none.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__customers_customer_id
+source:
+  kind: openapi
+  artifact_id: src_b08854922d47bb3545c2853c6878231b
+  uri: ../../mock_provider/openapi.json
+  pointer: '#/paths/~1customers~1{customer_id}/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /customers/{customer_id}
+  server: http://127.0.0.1:8099
+  operation_id: getCustomer
+  summary: Retrieve a single customer
+parameters:
+- name: customer_id
+  in: path
+  required: true
+  type: string
+  description: Unique identifier for the customer.
+  pointer: '#/paths/~1customers~1{customer_id}/get/parameters/0'
+body: unknown
+responses:
+- status: '200'
+  description: The customer.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1customers~1{customer_id}/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data.id
+  - $.data.name
+  - $.data.email
+  - $.data.created_at
+  - $.data.updated_at
+  - $.data.archived
+- status: '404'
+  description: No such customer.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1customers~1{customer_id}/get/responses/404/content/application~1json/schema'
+  schema_paths:
+  - $.error
+  - $.error.code
+  - $.error.message
+declared:
+  pagination:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known paging convention
+  pagination_params: unknown
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value: unknown
+    basis: absent
+    note: no query parameters are declared
+  date_params:
+    value: unknown
+    basis: absent
+    note: no parameter declares a date format or has a temporal name
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '404'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1customers~1{customer_id}/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 7 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1customers~1{customer_id}/get/responses/200/content/application~1json/schema'
+security: []
+constraints: []
+dependencies: []
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

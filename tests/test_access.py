@@ -372,9 +372,26 @@ def test_the_sign_in_routes_stay_reachable_without_a_session(client: TestClient)
     assert client.get("/api/health").status_code == 200
 
 
-def test_only_an_admin_may_credential_an_api_into_the_store(
-    client: TestClient, monkeypatch
+def test_only_the_application_owner_may_credential_an_api_into_the_store(
+    client: TestClient, corpus: Path, monkeypatch
 ):
+    """A workspace admin submits; the platform's owner decides.
+
+    The Store is offered to every organisation on the installation, so a
+    customer's admin credentialing into it would be one customer speaking for
+    the platform. `bench db platform-admin` is how the owner is named.
+    """
+    from typer.testing import CliRunner
+
+    from lab.bench.cli import app as cli
+
+    # Something to call, because the Store offers what is ready.
+    (corpus / "corpus" / "demo" / "endpoints" / "get__things.yaml").write_text(yaml.safe_dump({
+        "id": "get__things",
+        "operation": {"method": "GET", "path": "/things", "server": API_YAML["base_url"]},
+        "parameters": [], "responses": [], "declared": {}, "runtime": {},
+    }), encoding="utf-8")
+
     monkeypatch.setenv("P_ADA", PASSWORD)
     monkeypatch.setenv("P_BOB", PASSWORD)
     declare(client, "Ada", ADMIN)
@@ -386,14 +403,35 @@ def test_only_an_admin_may_credential_an_api_into_the_store(
     assert client.post("/api/library/demo/submit").json()["state"] == "submitted"
     refused = client.post("/api/library/demo/approve")
     assert refused.status_code == 403
-    assert "admin action" in refused.json()["detail"]
-    # Nor may a user quietly become one.
+    assert "application owner" in refused.json()["detail"]
+    # Nor may a user quietly become an admin.
     assert client.post("/api/users", json={
         "name": "Eve", "role": ADMIN, "password_ref": "env:P_EVE",
     }).status_code == 403
-
     client.post("/api/auth/logout")
+
+    # A workspace admin is not the owner either, and the queue is not theirs.
     client.post("/api/auth/login", json={"user": "ada", "password": PASSWORD})
+    assert client.post("/api/library/demo/approve").status_code == 403
+    assert client.get("/api/library/review").status_code == 403
+    assert "curate_store" not in client.get("/api/auth/me").json()["platform_capabilities"]
+    client.post("/api/auth/logout")
+
+    # The owner: a database account with the platform role.
+    client.post("/api/auth/signup", json={
+        "email": "owner@example.com", "password": "a-long-enough-password",
+        "confirmation": "a-long-enough-password",
+    })
+    from lab.access import accounts
+
+    accounts.create_account(corpus, "owner@example.com", "a-long-enough-password", role="owner")
+    named = CliRunner().invoke(cli, ["db", "platform-admin", "owner@example.com", "--root", str(corpus)])
+    assert named.exit_code == 0, named.output
+    client.post("/api/auth/login", json={
+        "user": "owner@example.com", "password": "a-long-enough-password",
+    })
+    assert "curate_store" in client.get("/api/auth/me").json()["platform_capabilities"]
+    assert client.get("/api/library/review").status_code == 200
     assert client.post("/api/library/demo/approve").json()["state"] == "published"
 
 

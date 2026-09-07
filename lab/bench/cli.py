@@ -1478,6 +1478,25 @@ store_app = typer.Typer(
 app.add_typer(store_app, name="store")
 
 
+def _store_engine(base: Path, url: str | None, *, seed: bool = True):
+    """The Store's database, settled and seeded — the way the workbench reaches it.
+
+    The file beside the workspace is a mirror and may be brought to head here;
+    a database named by URL is an operator's and is left as `db upgrade` finds
+    it, which `settle` refuses out loud when it is behind. ``seed=False`` is for
+    the one command whose job is the seeding, so it can say what it did.
+    """
+    from lab.db.engine import database_url
+    from lab.db.migrate import settle
+    from lab.store import registry as store_mod
+
+    engine = _database(base, url)
+    settle(engine, url or database_url(base))
+    if seed:
+        store_mod.ensure_seeded(engine)
+    return engine
+
+
 @store_app.command("seed")
 def store_seed(
     root: str = RootOpt,
@@ -1495,14 +1514,7 @@ def store_seed(
     from lab.store import registry as store_mod
 
     base = _root(root)
-    engine = _database(base, url)
-    if url is None:
-        # The file beside the workspace is a mirror and may be brought to head;
-        # a named database is an operator's and is left as `db upgrade` finds it.
-        from lab.db.engine import database_url  # noqa: PLC0415
-        from lab.db.migrate import settle  # noqa: PLC0415
-
-        settle(engine, database_url(base))
+    engine = _store_engine(base, url, seed=False)
     reports = store_mod.seed_bundled(engine, force=force)
     if not reports:
         typer.secho("no bundled catalogs", fg=typer.colors.YELLOW)
@@ -1555,15 +1567,15 @@ def store_list(
     root: str = RootOpt,
     url: str = typer.Option(None, "--url"),
 ) -> None:
-    """What the Store offers, searched the way the interface searches it."""
+    """Every listing the Store knows, offered or waiting, with the interface's search."""
     from lab.store import registry as store_mod
     from lab.store import search as store_search
     from lab.store.search import SearchError
 
     base = _root(root)
-    engine = _database(base, url)
+    engine = _store_engine(base, url)
     rows = [{**row, "auth_mode": row["auth"], "held": False, "in_use": []}
-            for row in store_mod.listings(engine)]
+            for row in store_mod.listings(engine, published_only=False)]
     try:
         result = store_search.apply(
             rows, query=query, filters={"region": region, "category": category, "kind": kind},
@@ -1574,7 +1586,8 @@ def store_list(
     typer.secho(f"{result['matched']} of {result['total']} listing(s)", bold=True)
     for row in result["rows"][:limit]:
         where = " · ".join(p for p in (row["region"], row["category"]) if p)
-        typer.echo(f"  {row['key']:<44} {row['kind']:<8} {where}")
+        state = "offered" if row["published"] else "waiting"
+        typer.echo(f"  {row['key']:<44} {row['kind']:<8} {state:<8} {where}")
     if result["matched"] > limit:
         typer.echo(f"  … {result['matched'] - limit} more; --limit to see them")
 
@@ -1588,12 +1601,12 @@ def store_stats(
     from lab.store import registry as store_mod
 
     base = _root(root)
-    engine = _database(base, url)
+    engine = _store_engine(base, url)
     report = store_mod.stats(engine)
     typer.secho("listings", bold=True)
     for row in report["listings"]:
-        state = "published" if row["published"] else "withdrawn"
-        typer.echo(f"  {row['kind']:<8} {state:<10} {row['count']}")
+        state = "offered" if row["published"] else "waiting"
+        typer.echo(f"  {row['kind']:<8} {state:<8} {row['count']}")
     typer.secho("\nby region", bold=True)
     for row in report["regions"]:
         typer.echo(f"  {(row['region'] or 'unknown'):<18} {row['count']}")
@@ -1601,3 +1614,157 @@ def store_stats(
         f"\n{report['held_listings']} listing(s) held by {report['holders']} holder(s), "
         f"{report['holdings']} holding(s) in all"
     )
+
+
+@store_app.command("prepare")
+def store_prepare(
+    keys: list[str] = typer.Argument(None, help="Listing keys. None means every catalog entry."),
+    workers: int = typer.Option(8, "--workers", help="Listings prepared at once."),
+    write_catalog: str = typer.Option(
+        None, "--write-catalog",
+        help="A catalog file to put what was found back into, so it ships; "
+             "`bundled` means the ones this package carries.",
+    ),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Find each listing's OpenAPI document and read off what the catalog left as "Varies".
+
+    Fetches documentation pages and well-known specification paths; calls no
+    API. Writes the outcome on each row -- where the document is, or how many
+    URLs were tried -- and fills authentication, protocol, pagination, formats,
+    webhooks and streaming with their basis: `documented` from a document,
+    `heuristic` from words on a page. Approving is a separate act, the owner's.
+    """
+    from lab.store import prepare as prepare_mod
+    from lab.store.catalog import bundled_catalogs
+
+    base = _root(root)
+    engine = _store_engine(base, url)
+
+    counts: dict[str, int] = {}
+
+    def progress(row: dict) -> None:
+        status = row.get("preparation") or "unknown"
+        counts[status] = counts.get(status, 0) + 1
+        mark = {"found": "+", "not_found": "-", "error": "!"}.get(status, "?")
+        note = (row.get("preparation_note") or "")[:90]
+        typer.echo(f"  {mark} {row['key']:<44} {note}")
+
+    results = prepare_mod.prepare_all(
+        engine, keys=keys or None, workers=workers, progress=progress
+    )
+    typer.secho(
+        f"\n{len(results)} listing(s): "
+        + ", ".join(f"{n} {status}" for status, n in sorted(counts.items())),
+        bold=True,
+    )
+    if write_catalog:
+        targets = bundled_catalogs() if write_catalog == "bundled" else [Path(write_catalog)]
+        for path in targets:
+            changed = prepare_mod.write_catalog(engine, path)
+            typer.echo(f"  {path.name}: {changed} row(s) updated")
+
+
+@store_app.command("review")
+def store_review(
+    query: str = typer.Option("", "--q", help='e.g. "standing:prepared region:Brazil"'),
+    limit: int = typer.Option(50, "--limit"),
+    root: str = RootOpt,
+) -> None:
+    """What is waiting on the owner: candidates, prepared or not, and submissions."""
+    from lab.workbench.service import Workbench, WorkbenchError
+
+    base = _root(root)
+    try:
+        result = Workbench(base).review(None, query=query)
+    except WorkbenchError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(2) from exc
+    typer.secho(f"{result['matched']} of {result['total']} waiting", bold=True)
+    for row in result["rows"][:limit]:
+        where = " · ".join(p for p in (row.get("region"), row.get("category")) if p)
+        typer.echo(f"  {row['key']:<44} {row['standing']:<10} {where}")
+        if row.get("preparation_note"):
+            typer.echo(f"      {row['preparation_note'][:110]}")
+    if result["matched"] > limit:
+        typer.echo(f"  … {result['matched'] - limit} more; --limit to see them")
+
+
+@store_app.command("approve")
+def store_approve(
+    keys: list[str] = typer.Argument(None, help="Listing keys, or corpus ids."),
+    all_prepared: bool = typer.Option(
+        False, "--all-prepared", help="Every catalog entry whose document was found."
+    ),
+    note: str = typer.Option(None, "--note", help="Why. The listing keeps it."),
+    root: str = RootOpt,
+) -> None:
+    """Build the API from the document that was found, vouch for it, and offer it.
+
+    The owner's act, from a shell: the hosts each document declares are approved
+    by the person running this, the same way the review screen's button does.
+    """
+    from lab.workbench.service import Workbench, WorkbenchError
+
+    base = _root(root)
+    workbench = Workbench(base)
+    wanted = list(keys or [])
+    if all_prepared:
+        queue = workbench.review(None, filters={"standing": "prepared"})
+        wanted.extend(row["key"] for row in queue["rows"] if row["kind"] == "catalog")
+    if not wanted:
+        typer.secho("nothing to approve: name a key, or --all-prepared", fg=typer.colors.YELLOW)
+        raise typer.Exit(1)
+    done = failed = 0
+    for key in dict.fromkeys(wanted):
+        try:
+            row = workbench.approve_listing(key, None, note=note)
+        except WorkbenchError as exc:
+            failed += 1
+            typer.secho(f"  ! {key}: {exc}", fg=typer.colors.YELLOW)
+            continue
+        done += 1
+        typer.echo(f"  + {key:<44} {row.get('api_id')} · {row.get('endpoint_count')} endpoint(s)")
+    typer.secho(f"\n{done} approved, {failed} refused", bold=True)
+
+
+@db.command("platform-admin")
+def db_platform_admin(
+    email: str = typer.Argument(..., help="The address of the account."),
+    revoke: bool = typer.Option(False, "--revoke", help="Take the platform role away."),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Name the application's owner: the one person who decides what the Store offers.
+
+    A platform role, not a workspace one. It grants nothing inside any customer's
+    workspace; what it grants is the review queue, and the estate the console
+    shows. Idempotent, so a deploy script can run it every time.
+    """
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from lab.db.engine import session_scope
+    from lab.db.models import PLATFORM_ADMIN, AppUser
+
+    base = _root(root)
+    engine = _database(base, url)
+    address = email.strip().lower()
+    with session_scope(engine) as session:
+        user = session.execute(select(AppUser).filter_by(email=address)).scalar_one_or_none()
+        if user is None:
+            typer.secho(
+                f"no account here is {address!r}. Sign up first, or `bench db account`.",
+                fg=typer.colors.RED,
+            )
+            raise typer.Exit(1)
+        user.platform_role = None if revoke else PLATFORM_ADMIN
+        user.updated_at = datetime.now(UTC)
+    if revoke:
+        typer.secho(f"{address} no longer works for the platform", bold=True)
+    else:
+        typer.secho(f"{address} is the application's owner", bold=True)
+        typer.echo("  may      review the Store's queue, approve and decline listings")
+        typer.echo("  may not  read any customer's workspace without a grant")

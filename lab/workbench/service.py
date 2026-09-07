@@ -128,6 +128,7 @@ from lab.secrets import catalog as secret_catalog_mod
 from lab.secrets import registry as declared_mod
 from lab.secrets.model import DeclaredSecret
 from lab.secrets.registry import SecretRegistryError
+from lab.store import prepare as store_prepare
 from lab.store import registry as store_mod
 from lab.store import search as store_search
 from lab.store.registry import StoreError
@@ -3444,7 +3445,12 @@ class Workbench:
         for api_id in self.api_ids():
             entry = by_id.get(api_id) or LibraryEntry(api_id=api_id)
             listing = corpus_listings.get(api_id)
-            offered = entry.state == PUBLISHED
+            # Vouched for is the file's word; ready is the corpus's. The Store
+            # offers what is both -- an API somebody stood behind that can be
+            # called today -- and the review queue holds the vouched-for API
+            # whose endpoints nobody has imported, because a shelf with a name
+            # and nothing behind it is the thing the Store must not show.
+            vouched = entry.state == PUBLISHED
             try:
                 api = self._corpus_api(api_id)
                 base = self._catalog_entry(api)
@@ -3455,7 +3461,15 @@ class Workbench:
                     "endpoint_count": 0, "run_count": 0,
                 }
                 facts = {"name": api_id}
+            ready = bool(base.get("endpoint_count"))
+            offered = vouched and ready
             holding = held.get(listing["id"]) if listing else None
+            if entry.state == SUBMITTED:
+                queue = "submitted"
+            elif vouched and not ready:
+                queue = "needs endpoints"
+            else:
+                queue = None
             rows.append({
                 **base,
                 "library": entry.to_json(),
@@ -3465,7 +3479,7 @@ class Workbench:
                 "kind": store_mod.CORPUS,
                 "api_id": api_id,
                 # A corpus API knows nothing about a region or a category unless
-                # somebody put that on its listing; the corpus describes how to
+                # it came in through the catalog; the corpus describes how to
                 # call it, not where it is from.
                 "region": listing["region"] if listing else None,
                 "category": listing["category"] if listing else None,
@@ -3475,17 +3489,28 @@ class Workbench:
                 "protocol": facts.get("protocol"),
                 "formats": facts.get("formats"),
                 "pagination": facts.get("pagination"),
-                "pricing": None,
-                "rate_limit": None,
-                "webhooks": None,
-                "streaming": None,
+                "pricing": listing["pricing"] if listing else None,
+                "rate_limit": listing["rate_limit"] if listing else None,
+                "webhooks": listing["webhooks"] if listing else None,
+                "streaming": listing["streaming"] if listing else None,
                 "suggested_project": listing["suggested_project"] if listing else None,
                 "difficulty": listing["difficulty"] if listing else None,
                 "difficulty_level": listing["difficulty_level"] if listing else None,
+                # What is read off imported endpoints is documented by definition.
+                "basis": store_mod.DOCUMENTED if ready else (listing or {}).get("basis"),
+                "spec_url": (listing or {}).get("spec_url"),
+                "preparation": (listing or {}).get("preparation"),
+                "preparation_note": (listing or {}).get("preparation_note"),
+                "declined_at": None,
+                "review_note": entry.review_note,
+                "ready": ready,
+                "vouched": vouched,
                 "offered": offered,
                 "standing": entry.state,
+                "queue": queue,
+                "in_review": queue is not None,
                 "held": self._holds(
-                    entry, offered=offered, holding=holding, user_id=user_id
+                    entry, offered=vouched, holding=holding, user_id=user_id
                 ),
                 "held_at": holding["added_at"] if holding else None,
                 "held_origin": holding["origin"] if holding else None,
@@ -3493,10 +3518,17 @@ class Workbench:
                 "in_use": in_use.get(api_id, []),
             })
 
-        for listing in store_mod.listings(engine):
+        for listing in store_mod.listings(engine, published_only=False):
             if listing["kind"] != store_mod.CATALOG:
                 continue
             holding = held.get(listing["id"])
+            declined = listing["declined_at"] is not None
+            if declined:
+                standing = "declined"
+            elif listing["preparation"] == store_mod.FOUND and listing["spec_url"]:
+                standing = "prepared"
+            else:
+                standing = "candidate"
             rows.append({
                 **listing,
                 # A string handle in `id`, like every other row on these screens.
@@ -3508,8 +3540,14 @@ class Workbench:
                 "auth_mode": listing["auth"],
                 "endpoint_count": None,
                 "run_count": None,
-                "offered": True,
-                "standing": None,
+                # A catalog entry is never on the shelf as itself: approving it
+                # builds a corpus API, and that is what gets offered.
+                "ready": False,
+                "vouched": False,
+                "offered": False,
+                "standing": standing,
+                "queue": None if declined else standing,
+                "in_review": not declined,
                 "held": holding is not None,
                 "held_at": holding["added_at"] if holding else None,
                 "held_origin": holding["origin"] if holding else None,
@@ -3533,10 +3571,7 @@ class Workbench:
         rows = data["rows"]
         mine = [row for row in rows if row["held"]]
         store = [row for row in rows if row["offered"]]
-        review = [
-            row for row in rows
-            if row["kind"] == store_mod.CORPUS and row["standing"] == SUBMITTED
-        ]
+        review = [row for row in rows if row["in_review"]]
         return {
             "mine": mine,
             "store": store,
@@ -3585,6 +3620,157 @@ class Workbench:
             "total": result["total"], "facets": result["facets"], "query": result["query"],
             "errors": data["errors"],
         }
+
+    def review(
+        self, user: Any = None, *, query: str | None = None,
+        filters: dict[str, Any] | None = None, sort: str | None = None,
+    ) -> dict[str, Any]:
+        """What is waiting on the application's owner, searched.
+
+        Three kinds of row: a corpus API somebody submitted, a vouched-for
+        corpus API with no endpoints to call, and a catalog entry not yet
+        approved -- prepared or not. Declined entries are out of the queue
+        unless asked for by name (``standing:declined``), because the queue is
+        the list of what still needs a decision.
+        """
+        data = self._library_rows(user)
+        asked = f"{query or ''} {(filters or {}).get('standing') or ''}".lower()
+        show_declined = "declined" in asked
+        rows = [
+            row for row in data["rows"]
+            if row["in_review"] or (show_declined and row["standing"] == "declined")
+        ]
+        result = self._searched(rows, query=query, filters=filters, sort=sort)
+        return {
+            "rows": result["rows"], "matched": result["matched"],
+            "total": result["total"], "facets": result["facets"], "query": result["query"],
+            "errors": data["errors"],
+        }
+
+    def prepare_listing(self, key: str) -> dict[str, Any]:
+        """Find the listing's OpenAPI document and read what it says. Writes no corpus entry."""
+        try:
+            prepared = store_prepare.prepare_listing(self._store_engine(), key)
+        except StoreError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return {**self.listing_detail(key), "discovery": prepared.get("discovery")}
+
+    def approve_listing(
+        self, key: str, user: Any, *, note: str | None = None,
+    ) -> dict[str, Any]:
+        """Build the API from the document that was found, vouch for it, offer it.
+
+        The owner's act, and the one place a catalog entry becomes something a
+        request can be sent to. The hosts are the servers the document
+        declares, approved by the person pressing this -- the same confirmation
+        the New API screen asks for, given here by the reviewer who can see
+        them on the queue. A corpus API named by key or by id goes through the
+        review the library files already have.
+        """
+        engine = self._store_engine()
+        listing = store_mod.listing(engine, key)
+        if listing is None:
+            if key in self.api_ids():
+                return self.review_api(key, approve=True, user=user, note=note)
+            raise WorkbenchError(f"nothing in the Store or its queue is {key!r}")
+        if listing["kind"] == store_mod.CORPUS and listing["api_id"]:
+            return self.review_api(listing["api_id"], approve=True, user=user, note=note)
+        if listing["preparation"] != store_mod.FOUND or not listing["spec_url"]:
+            raise WorkbenchError(
+                f"{listing['name']} has no OpenAPI document to build from. Prepare it "
+                f"first, or add it by hand from its documentation "
+                f"({listing.get('documentation_url') or 'no URL'})."
+            )
+
+        try:
+            data, media_type = fetch_spec(listing["spec_url"])
+            doc = parse_spec(data)
+        except DiscoveryError as exc:
+            raise WorkbenchError(f"{listing['name']}: {exc}") from exc
+        analysis = analyse(doc, spec_url=listing["spec_url"])
+        try:
+            # From the key rather than the name: the key already has its
+            # accents folded, and `Météo-France API` would otherwise become an
+            # id with underscores where the letters were.
+            api_id = free_api_id(self.root, listing["key"].replace("-", " "))
+        except DiscoveryError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        proposal = propose_api_config(analysis, api_id=api_id, name=listing["name"])
+        base_url = str(proposal.base_url.value or "").strip()
+        hosts = tuple(
+            str(h).strip() for h in (proposal.allowed_hosts.value or []) if str(h).strip()
+        )
+        if not base_url or not hosts:
+            raise WorkbenchError(
+                f"the document at {listing['spec_url']} declares no servers, so there is "
+                f"no base URL and no host to allow. Add {listing['name']} by hand with the "
+                f"URL its documentation gives."
+            )
+
+        def proposed(block: dict[str, Any], name: str, default: Any = None) -> Any:
+            value = (block.get(name) or {})
+            value = value.get("value") if isinstance(value, dict) else getattr(value, "value", None)
+            return default if value is None else value
+
+        auth = proposal.auth
+        try:
+            config = ApiConfig(
+                api_id=api_id,
+                name=listing["name"],
+                provider=str(proposal.provider.value or listing.get("provider") or "unknown"),
+                base_url=base_url,
+                allowed_hosts=hosts,
+                tier=str(proposal.tier.value or "A"),
+                auth_mode=str(proposed(auth, "mode", "none")),
+                auth_secret_ref=proposed(auth, "secret_ref"),
+                auth_header_name=proposed(auth, "header_name"),
+                auth_query_param=proposed(auth, "query_param"),
+                auth_required=bool(proposed(auth, "required", False)),
+                max_requests=int(proposed(proposal.budget, "max_requests", 20)),
+                min_interval_seconds=float(
+                    proposed(proposal.budget, "min_interval_seconds", 1.0)
+                ),
+                documentation_url=listing.get("documentation_url"),
+                api_version=analysis.api_version,
+                notes=(
+                    f"Built from the Store's catalog entry {key}"
+                    + (f" ({listing['region']}, {listing['category']})."
+                       if listing.get("region") and listing.get("category") else ".")
+                ),
+            )
+            result = create_api(
+                root=self.root, config=config, spec_bytes=data,
+                spec_uri=listing["spec_url"], media_type=media_type, server=base_url,
+            )
+        except (DiscoveryError, TypeError, ValueError) as exc:
+            raise WorkbenchError(f"{listing['name']} could not be built: {exc}") from exc
+
+        library_mod.save_entry(self.root, LibraryEntry(
+            api_id=result.api_id, state=PUBLISHED, owner=None,
+            reviewed_by=self._holder_key(user), reviewed_at=datetime.now(UTC),
+            review_note=note or f"Approved from the Store's catalog ({key}).",
+        ))
+        store_mod.approve_listing(engine, key, api_key=result.api_id, note=note)
+        store_mod.ensure_corpus_listing(
+            engine, result.api_id, **self._corpus_listing_values(self.api(result.api_id))
+        )
+        return self.listing_detail(key, user)
+
+    def decline_listing(
+        self, key: str, user: Any, *, note: str | None = None,
+    ) -> dict[str, Any]:
+        """Not this one. A corpus submission is rejected the way it always was;
+        a catalog entry is marked declined, with the reason, and leaves the queue."""
+        engine = self._store_engine()
+        listing = store_mod.listing(engine, key)
+        if listing is None:
+            if key in self.api_ids():
+                return self.review_api(key, approve=False, user=user, note=note)
+            raise WorkbenchError(f"nothing in the Store or its queue is {key!r}")
+        if listing["kind"] == store_mod.CORPUS and listing["api_id"]:
+            return self.review_api(listing["api_id"], approve=False, user=user, note=note)
+        store_mod.decline_listing(engine, key, note=note)
+        return self.listing_detail(key, user)
 
     def listing_detail(self, key: str, user: Any = None) -> dict[str, Any]:
         """One listing, everything known about it, and who holds it."""
@@ -3682,12 +3868,20 @@ class Workbench:
         because the person who submitted it needs the answer and the reason more
         than the queue needs to be short.
         """
-        self.api(api_id)
+        api = self.api(api_id)
         entry = self._library_entry(api_id)
         if entry.state != SUBMITTED:
             raise WorkbenchError(
                 f"{api_id!r} is {entry.state!r}, not submitted, so there is nothing "
                 f"to review"
+            )
+        if approve and not api.endpoints:
+            # The Store offers what can be called. Vouching for a name with no
+            # endpoints behind it would put a shelf with nothing on it in front
+            # of every organisation on the installation.
+            raise WorkbenchError(
+                f"{api_id!r} has no endpoint definitions, so there would be nothing to "
+                f"call. Import them first (bench import {api_id}), then approve it."
             )
         stored = library_mod.save_entry(self.root, entry.touched(
             state=PUBLISHED if approve else REJECTED,
