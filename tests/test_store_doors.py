@@ -68,6 +68,7 @@ REPO_SPEC = "https://raw.githubusercontent.com/acme/repo/HEAD/openapi.json"
 SHIPPED_DOCS = "https://portal.shipped.invalid/"
 TYPED_SITE = "https://www.typed.invalid/"
 TYPED_DOCS = "https://www.typed.invalid/docs"
+HOSTLESS_SPEC_URL = "https://hostless.invalid/openapi.json"
 
 #: Names no bundled row has, so a test catalog cannot rewrite a real listing.
 DOORS_CATALOG = f"""
@@ -82,10 +83,11 @@ DOORS_CATALOG = f"""
 | Repo Test API | Europe | Developer tools | <{REPO}> | <{REPO}> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Catalog | 2 — Basic |
 | Shipped Test API | Europe | Government | <{SHIPPED_DOCS}> | <{SHIPPED_DOCS}> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Open data | 3 — Intermediate |
 | Typed Test API | Europe | Finance | <{TYPED_SITE}> | <{TYPED_DOCS}> | API key | Free | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Rates | 3 — Intermediate |
+| Hostless Test API | Europe | Open data | <{HOSTLESS_SPEC_URL}> | <{HOSTLESS_SPEC_URL}> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Open data | 2 — Basic |
 """
 
 VERCEL, MAPS, REPO_KEY = "vercel-test-api", "maps-test-api", "repo-test-api"
-SHIPPED, TYPED = "shipped-test-api", "typed-test-api"
+SHIPPED, TYPED, HOSTLESS = "shipped-test-api", "typed-test-api", "hostless-test-api"
 
 
 def _spec(title: str, server: str) -> dict:
@@ -190,6 +192,11 @@ def _mock_the_web(router: respx.MockRouter, *, index: int = 200) -> None:
     router.get(TYPED_DOCS).mock(return_value=httpx.Response(
         200, text="<html><body><p>Requests need an API key.</p></body></html>", headers=html,
     ))
+    # A document with operations and no `servers`: four of the first catalog's
+    # thirty-six are like this.
+    router.get(HOSTLESS_SPEC_URL).mock(return_value=httpx.Response(200, json={
+        k: v for k, v in _spec("Hostless Test API", "unused").items() if k != "servers"
+    }))
     router.route().mock(return_value=httpx.Response(404))
 
 
@@ -383,6 +390,71 @@ def test_approving_a_shipped_document_builds_the_api_as_a_local_source(
     assert f"<bundled:{SHIPPED}.yaml>" in doors.read_text("utf-8")
     entry = next(e for e in load_catalog(doors).entries if e.key == SHIPPED)
     assert entry.spec_url == f"bundled:{SHIPPED}.yaml" and entry.basis == "documented"
+
+
+def test_a_document_without_servers_is_approved_with_a_base_url_the_owner_types(
+    client: TestClient, corpus: Path, doors: Path
+):
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        row = client.post(f"/api/store/{HOSTLESS}/prepare").json()
+        assert row["standing"] == "prepared" and "declares no servers" in row["preparation_note"]
+
+        refused = client.post(f"/api/store/{HOSTLESS}/approve")
+        assert refused.status_code == 400
+        assert "declares no servers" in refused.json()["error"]
+        assert "--base-url" in refused.json()["error"]
+        bad = client.post(f"/api/store/{HOSTLESS}/approve", json={"base_url": "api.hostless.invalid"})
+        assert bad.status_code == 400 and "not an http(s) URL" in bad.json()["error"]
+        assert not (corpus / "corpus" / "hostless_test").exists()
+
+        row = client.post(f"/api/store/{HOSTLESS}/approve", json={
+            "base_url": "https://api.hostless.invalid/v1", "note": "typed from the docs",
+        }).json()
+    assert row["kind"] == "corpus" and row["api_id"] == "hostless_test"
+    assert row["ready"] and row["offered"] and row["endpoint_count"] == 1
+    assert row["review_note"] == "typed from the docs"
+
+    stored = yaml.safe_load((corpus / "corpus" / "hostless_test" / "api.yaml").read_text("utf-8"))
+    assert stored["base_url"] == "https://api.hostless.invalid/v1"
+    assert stored["allowed_hosts"] == ["api.hostless.invalid"]
+    assert "typed by the owner" in stored["notes"] and "declares no server" in stored["notes"]
+    endpoint = yaml.safe_load(
+        (corpus / "corpus" / "hostless_test" / "endpoints" / "get__things.yaml").read_text("utf-8")
+    )
+    assert endpoint["operation"]["server"] == "https://api.hostless.invalid/v1"
+
+
+def test_bench_store_approve_takes_a_base_url_for_one_key_only(corpus: Path, doors: Path):
+    runner = CliRunner()
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        runner.invoke(cli, ["store", "prepare", HOSTLESS, "--workers", "1", "--root", str(corpus)])
+        two = runner.invoke(cli, [
+            "store", "approve", HOSTLESS, TYPED, "--base-url", "https://api.hostless.invalid",
+            "--root", str(corpus),
+        ])
+        assert two.exit_code == 2 and "exactly one key" in two.output
+        every = runner.invoke(cli, [
+            "store", "approve", "--all-prepared", "--base-url", "https://api.hostless.invalid",
+            "--root", str(corpus),
+        ])
+        assert every.exit_code == 2
+        # `--except` leaves a key in the queue. Named keys rather than
+        # `--all-prepared`, which would reach for the bundled catalog's real
+        # documents, which this suite does not fetch.
+        none = runner.invoke(cli, [
+            "store", "approve", HOSTLESS, "--except", HOSTLESS, "--root", str(corpus),
+        ])
+        assert none.exit_code == 1 and "nothing to approve" in none.output
+        one = runner.invoke(cli, [
+            "store", "approve", HOSTLESS, "--base-url", "https://api.hostless.invalid",
+            "--note", "typed", "--root", str(corpus),
+        ])
+        assert one.exit_code == 0, one.output
+        assert "1 approved, 0 refused" in one.output and "hostless_test" in one.output
+    stored = yaml.safe_load((corpus / "corpus" / "hostless_test" / "api.yaml").read_text("utf-8"))
+    assert stored["allowed_hosts"] == ["api.hostless.invalid"]
 
 
 def test_a_bundled_name_addresses_one_file_in_one_directory_and_nothing_else(shipped: Path):

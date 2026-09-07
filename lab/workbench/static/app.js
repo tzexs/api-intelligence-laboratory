@@ -2247,6 +2247,20 @@ function reviewActions(a) {
 /** One of the owner's three acts on a listing, then the queue again. */
 async function curate(a, action, prompt_for = null) {
   let note = null;
+  let baseUrl = null;
+  // A document that declares no server cannot say where requests go. The
+  // owner does, here, before anything is built — typed, never derived.
+  if (action === 'approve' && a.kind !== 'corpus'
+      && /declares no servers/.test(a.preparation_note || '')) {
+    baseUrl = prompt(`${a.name}: its document declares no server. Where is it served? `
+      + 'Paste the base URL from its documentation — requests go there and nowhere else.');
+    if (baseUrl === null) return;
+    baseUrl = baseUrl.trim();
+    if (!baseUrl) {
+      toast('A base URL is needed: the document does not say where requests go.');
+      return;
+    }
+  }
   if (prompt_for) {
     note = prompt(prompt_for);
     if (note === null) return;
@@ -2255,7 +2269,7 @@ async function curate(a, action, prompt_for = null) {
   toast(`${verb} ${a.name}…`);
   try {
     const result = await post(`/api/store/${encodeURIComponent(a.key)}/${action}`,
-      note ? { note } : {});
+      { ...(note ? { note } : {}), ...(baseUrl ? { base_url: baseUrl } : {}) });
     if (action === 'prepare') {
       const d = result.discovery || {};
       toast(d.status === 'found'

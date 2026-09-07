@@ -1701,13 +1701,23 @@ def store_approve(
     all_prepared: bool = typer.Option(
         False, "--all-prepared", help="Every catalog entry whose document was found."
     ),
+    skip: list[str] = typer.Option(
+        None, "--except", help="A key to leave in the queue; repeat for more.",
+    ),
     note: str = typer.Option(None, "--note", help="Why. The listing keeps it."),
+    base_url: str = typer.Option(
+        None, "--base-url",
+        help="Where requests go, for one key whose document declares no server (or a "
+             "wrong one). Typed by you, never derived.",
+    ),
     root: str = RootOpt,
 ) -> None:
     """Build the API from the document that was found, vouch for it, and offer it.
 
     The owner's act, from a shell: the hosts each document declares are approved
     by the person running this, the same way the review screen's button does.
+    A document that declares no server is approved with `--base-url`, one key at
+    a time.
     """
     from lab.workbench.service import Workbench, WorkbenchError
 
@@ -1717,13 +1727,19 @@ def store_approve(
     if all_prepared:
         queue = workbench.review(None, filters={"standing": "prepared"})
         wanted.extend(row["key"] for row in queue["rows"] if row["kind"] == "catalog")
+    wanted = [key for key in wanted if key not in set(skip or [])]
     if not wanted:
         typer.secho("nothing to approve: name a key, or --all-prepared", fg=typer.colors.YELLOW)
         raise typer.Exit(1)
+    if base_url and (all_prepared or len(dict.fromkeys(wanted)) != 1):
+        typer.secho(
+            "--base-url is one API's address: name exactly one key with it", fg=typer.colors.RED
+        )
+        raise typer.Exit(2)
     done = failed = 0
     for key in dict.fromkeys(wanted):
         try:
-            row = workbench.approve_listing(key, None, note=note)
+            row = workbench.approve_listing(key, None, note=note, base_url=base_url)
         except WorkbenchError as exc:
             failed += 1
             typer.secho(f"  ! {key}: {exc}", fg=typer.colors.YELLOW)

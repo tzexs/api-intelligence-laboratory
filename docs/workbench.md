@@ -516,7 +516,8 @@ Prepare    find the entry's OpenAPI document — one shipped with the catalog,
            the well-known paths on its host — and read off what the catalog
            left as "Varies"                             bench store prepare
 Approve    build the API from that document, vouch for it, put it on the
-           shelf. The hosts the document declares are what you approve.
+           shelf. The hosts the document declares are what you approve;
+           when it declares none, you type the base URL
                                                        bench store approve
 Build      describe it by hand from what the queue knows — the base URL and
            the first endpoints are yours to type — vouch for it, and make
@@ -560,7 +561,11 @@ well-known  /openapi.json, /swagger.json, /v3/api-docs … on its hosts
 Each of those is a document, prepares as `documented`, and is approved through
 the same button. A shipped one is recorded on the API as a *local* source,
 because there is no URL to go back to, and the note on the API says whose
-word it is. A document that declares no security scheme and an explicitly
+word it is. A document that declares no server — or declares one that is
+plainly not the API's, the way a third party's copy can say `localhost` —
+is approved with the base URL you type, on the review screen's prompt or
+with `bench store approve <key> --base-url URL`; the API's notes say it was
+typed, and by whom. A document that declares no security scheme and an explicitly
 empty top-level `security: []` has said something — no credential — and the
 authentication cell says `none`; one that simply omits both stays unknown.
 

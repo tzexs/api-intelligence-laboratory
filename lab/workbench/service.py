@@ -3669,7 +3669,7 @@ class Workbench:
         return {**self.listing_detail(key), "discovery": prepared.get("discovery")}
 
     def approve_listing(
-        self, key: str, user: Any, *, note: str | None = None,
+        self, key: str, user: Any, *, note: str | None = None, base_url: str | None = None,
     ) -> dict[str, Any]:
         """Build the API from the document that was found, vouch for it, offer it.
 
@@ -3679,6 +3679,11 @@ class Workbench:
         the New API screen asks for, given here by the reviewer who can see
         them on the queue. A corpus API named by key or by id goes through the
         review the library files already have.
+
+        ``base_url`` is the owner's word on where requests go, for a document
+        that declares no server -- four of the first catalog's thirty-six -- or
+        declares one that is not the API's, the way a third party's copy can
+        (``localhost``). Typed, never derived, and said so on the API.
         """
         engine = self._store_engine()
         listing = store_mod.listing(engine, key)
@@ -3714,15 +3719,28 @@ class Workbench:
         except DiscoveryError as exc:
             raise WorkbenchError(str(exc)) from exc
         proposal = propose_api_config(analysis, api_id=api_id, name=listing["name"])
-        base_url = str(proposal.base_url.value or "").strip()
-        hosts = tuple(
-            str(h).strip() for h in (proposal.allowed_hosts.value or []) if str(h).strip()
-        )
+        typed = str(base_url or "").strip()
+        if typed:
+            from urllib.parse import urlsplit  # noqa: PLC0415
+
+            parts = urlsplit(typed)
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                raise WorkbenchError(
+                    f"{typed!r} is not an http(s) URL with a host, so it cannot be where "
+                    f"{listing['name']} is served"
+                )
+            base_url, hosts = typed, (parts.hostname,)
+        else:
+            base_url = str(proposal.base_url.value or "").strip()
+            hosts = tuple(
+                str(h).strip() for h in (proposal.allowed_hosts.value or []) if str(h).strip()
+            )
         if not base_url or not hosts:
             raise WorkbenchError(
                 f"the document at {listing['spec_url']} declares no servers, so there is "
-                f"no base URL and no host to allow. Add {listing['name']} by hand with the "
-                f"URL its documentation gives."
+                f"no base URL and no host to allow. Approve {listing['name']} with the base "
+                f"URL its documentation gives (the prompt on the review screen, or "
+                f"`bench store approve {key} --base-url URL`), or build it by hand."
             )
 
         def proposed(block: dict[str, Any], name: str, default: Any = None) -> Any:
@@ -3759,6 +3777,13 @@ class Workbench:
                         f"the provider's documentation ({listing['spec_url']}), not the "
                         f"provider's own."
                         if shipped else ""
+                    )
+                    + (
+                        f" The base URL ({typed}) was typed by the owner: the document "
+                        + ("declares no server." if not analysis.servers
+                           else f"declares {', '.join(analysis.servers[:2])}, which is not "
+                                f"where this API is served.")
+                        if typed else ""
                     )
                 ),
             )
