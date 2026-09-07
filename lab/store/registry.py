@@ -35,6 +35,13 @@ SETTING_PREFIX = "store.catalog:"
 CATALOG = "catalog"
 CORPUS = "corpus"
 
+#: What preparing a listing can conclude. Mirrors `lab.store.prepare`.
+FOUND = "found"
+NOT_FOUND = "not_found"
+ERROR = "error"
+DOCUMENTED = "documented"
+HEURISTIC = "heuristic"
+
 #: How a holding came to exist. Closed; the check constraint agrees.
 ORIGIN_STORE = "store"
 ORIGIN_PROJECT = "project"
@@ -92,19 +99,30 @@ def _set_setting(session: Any, key: str, value: str) -> None:
         row.value = value
 
 
+#: Columns the catalog file always decides. The rest -- what preparation reads
+#: off a document or a page -- the file decides only when it has a value, so a
+#: re-seed cannot blank what a `bench store prepare` pass found.
+_CATALOG_OWNED: frozenset[str] = frozenset({
+    "name", "region", "category", "url", "documentation_url", "suggested_project",
+    "difficulty", "difficulty_level",
+})
+
+
 def _upsert_entries(
     session: Any, catalog: Catalog, report: SeedReport
 ) -> None:
-    """Every entry into `store_listing`, matched on its key. Idempotent."""
+    """Every entry into `store_listing`, matched on its key. Idempotent.
+
+    A new row is a *candidate*: ``published`` off until the application's owner
+    approves it. A row that was approved and became corpus-backed keeps its
+    ``api_key`` and its standing; the file only refreshes what a catalog knows.
+    """
     from sqlalchemy import select  # noqa: PLC0415
 
     from lab.db.models import StoreListing  # noqa: PLC0415
 
     existing = {
-        row.listing_key: row
-        for row in session.execute(
-            select(StoreListing).where(StoreListing.source == CATALOG)
-        ).scalars()
+        row.listing_key: row for row in session.execute(select(StoreListing)).scalars()
     }
     moment = datetime.now(UTC)
     for entry in catalog.entries:
@@ -112,17 +130,27 @@ def _upsert_entries(
         row = existing.get(entry.key)
         if row is None:
             session.add(StoreListing(
-                **values, source=CATALOG, catalog=catalog.name, published=True,
+                **values, source=CATALOG, catalog=catalog.name, published=False,
+                preparation=FOUND if entry.spec_url else None,
+                preparation_note="named by the catalog" if entry.spec_url else None,
                 created_at=moment, updated_at=moment,
             ))
             report.created += 1
             continue
         changed = False
         for column, value in values.items():
+            if column == "listing_key":
+                continue
+            if column not in _CATALOG_OWNED and value is None:
+                continue
             if getattr(row, column) != value:
                 setattr(row, column, value)
                 changed = True
-        if row.catalog != catalog.name:
+        if entry.spec_url and row.preparation != FOUND:
+            row.preparation = FOUND
+            row.preparation_note = "named by the catalog"
+            changed = True
+        if row.source == CATALOG and row.catalog != catalog.name:
             row.catalog = catalog.name
             changed = True
         if changed:
@@ -225,9 +253,152 @@ def listing_json(row: Any) -> dict[str, Any]:
         "catalog": row.catalog,
         "api_id": row.api_key,
         "published": bool(row.published),
+        "spec_url": row.spec_url,
+        "preparation": row.preparation,
+        "preparation_note": row.preparation_note,
+        "prepared_at": row.prepared_at.isoformat() if row.prepared_at else None,
+        "basis": row.basis,
+        "declined_at": row.declined_at.isoformat() if row.declined_at else None,
+        "review_note": row.review_note,
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
+
+
+#: The cells preparation fills, in the order the review screen shows them.
+FACT_COLUMNS: tuple[str, ...] = (
+    "auth", "protocol", "pagination", "formats", "webhooks", "streaming",
+)
+
+
+def record_preparation(
+    engine: Any, key: str, *, status: str, spec_url: str | None, note: str,
+    facts: Any = None,
+) -> dict[str, Any]:
+    """Write what preparing a listing found. The cells are filled, never emptied.
+
+    A document beats a page and a page beats nothing: a ``documented`` value is
+    not overwritten by a ``heuristic`` one, and a cell the catalog already had a
+    word for is kept unless a document says otherwise. A pass that could reach
+    nothing (``error``) after an earlier pass found a document keeps the
+    document -- the site being down today does not unfind it -- and says so in
+    the note. A pass that *answered* and concluded there is no document for this
+    listing (``not_found``) is a conclusion, and it replaces the earlier one.
+    """
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from lab.db.engine import session_scope  # noqa: PLC0415
+    from lab.db.models import StoreListing  # noqa: PLC0415
+
+    moment = datetime.now(UTC)
+    with session_scope(engine) as session:
+        row = session.execute(
+            select(StoreListing).filter_by(listing_key=key)
+        ).scalar_one_or_none()
+        if row is None:
+            raise StoreError(f"nothing in the Store is {key!r}")
+        row.prepared_at = moment
+        if status == FOUND:
+            row.preparation = FOUND
+            row.spec_url = spec_url
+            row.preparation_note = note
+        elif status == ERROR and row.preparation == FOUND and row.spec_url:
+            row.preparation_note = f"still named at {row.spec_url}; this pass: {note}"
+        else:
+            row.preparation = status
+            row.spec_url = None
+            row.preparation_note = note
+
+        if facts is not None:
+            filled = False
+            for column in FACT_COLUMNS:
+                value = getattr(facts, column, None)
+                if value is None:
+                    continue
+                current = getattr(row, column)
+                if isinstance(value, tuple):
+                    value = list(value)
+                documented_now = facts.basis == DOCUMENTED
+                if (current is None or documented_now) and current != value:
+                    setattr(row, column, value)
+                    filled = True
+            if filled and (row.basis is None or facts.basis == DOCUMENTED):
+                row.basis = facts.basis
+        row.updated_at = moment
+        session.flush()
+        return listing_json(row)
+
+
+def approve_listing(
+    engine: Any, key: str, *, api_key: str, note: str | None = None,
+) -> dict[str, Any]:
+    """A catalog row becomes the listing of the corpus API built from it.
+
+    The catalog's columns stay -- region, category, what the document said --
+    and the row now names the API that was imported, which is what puts it in
+    the Store and makes it takeable.
+    """
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from lab.db.engine import session_scope  # noqa: PLC0415
+    from lab.db.models import StoreListing  # noqa: PLC0415
+
+    with session_scope(engine) as session:
+        row = session.execute(
+            select(StoreListing).filter_by(listing_key=key)
+        ).scalar_one_or_none()
+        if row is None:
+            raise StoreError(f"nothing in the Store is {key!r}")
+        row.api_key = api_key
+        row.source = CORPUS
+        row.published = True
+        row.declined_at = None
+        row.review_note = note
+        row.updated_at = datetime.now(UTC)
+        session.flush()
+        return listing_json(row)
+
+
+def decline_listing(engine: Any, key: str, *, note: str | None = None) -> dict[str, Any]:
+    """The owner's decision not to offer a catalog entry. A state, kept with its reason."""
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from lab.db.engine import session_scope  # noqa: PLC0415
+    from lab.db.models import StoreListing  # noqa: PLC0415
+
+    with session_scope(engine) as session:
+        row = session.execute(
+            select(StoreListing).filter_by(listing_key=key)
+        ).scalar_one_or_none()
+        if row is None:
+            raise StoreError(f"nothing in the Store is {key!r}")
+        moment = datetime.now(UTC)
+        row.declined_at = moment
+        row.review_note = note
+        row.published = False
+        row.updated_at = moment
+        session.flush()
+        return listing_json(row)
+
+
+def restore_listing(engine: Any, key: str) -> dict[str, Any]:
+    """Back into the queue: a declined entry the owner wants to look at again."""
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from lab.db.engine import session_scope  # noqa: PLC0415
+    from lab.db.models import StoreListing  # noqa: PLC0415
+
+    with session_scope(engine) as session:
+        row = session.execute(
+            select(StoreListing).filter_by(listing_key=key)
+        ).scalar_one_or_none()
+        if row is None:
+            raise StoreError(f"nothing in the Store is {key!r}")
+        row.declined_at = None
+        row.review_note = None
+        row.updated_at = datetime.now(UTC)
+        session.flush()
+        return listing_json(row)
 
 
 def listings(engine: Any, *, published_only: bool = True) -> list[dict[str, Any]]:
@@ -578,6 +749,12 @@ def stats(engine: Any) -> dict[str, Any]:
 __all__ = [
     "CATALOG",
     "CORPUS",
+    "DOCUMENTED",
+    "ERROR",
+    "FACT_COLUMNS",
+    "FOUND",
+    "HEURISTIC",
+    "NOT_FOUND",
     "ORIGINS",
     "ORIGIN_FILE",
     "ORIGIN_OWNER",
@@ -586,7 +763,9 @@ __all__ = [
     "SETTING_PREFIX",
     "SeedReport",
     "StoreError",
+    "approve_listing",
     "corpus_listings",
+    "decline_listing",
     "ensure_corpus_listing",
     "ensure_seeded",
     "holder_counts",
@@ -597,7 +776,9 @@ __all__ = [
     "listing_for_api",
     "listing_json",
     "listings",
+    "record_preparation",
     "release",
+    "restore_listing",
     "retire_corpus_listing",
     "seed_bundled",
     "seed_catalog",

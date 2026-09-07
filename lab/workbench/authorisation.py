@@ -19,8 +19,10 @@ The rules worth reading twice are the ones that separate acts that look alike:
 ``datasets/preview``
     Looks like a read and runs SQL on the customer's warehouse. ``EXECUTE``.
 ``library/submit`` vs ``library/approve``
-    Asking to publish is editing. Approving is ``PUBLISH``, the one act that
-    crosses organisations.
+    Asking to publish is editing. Approving is ``CURATE_STORE``, a *platform*
+    capability: the Store is offered to every organisation on the installation,
+    so what goes into it is the application owner's decision and not a
+    workspace admin's.
 """
 
 from __future__ import annotations
@@ -96,8 +98,17 @@ RULES: tuple[Rule, ...] = (
     _rule(W, "profiles", _C.MANAGE_SECRETS),
 
     # -- crossing the organisation boundary --------------------------------
-    _rule(W, "library/*/approve", _C.PUBLISH),
-    _rule(W, "library/*/reject", _C.PUBLISH),
+    #
+    # Everything that decides what the Store offers. Platform capabilities,
+    # because the Store crosses every organisation on the installation; the
+    # review queue is read under the same rule, since it lists what has not
+    # been decided yet and that is the curator's to see.
+    _rule(ANY, "library/review", PlatformCapability.CURATE_STORE),
+    _rule(W, "library/*/approve", PlatformCapability.CURATE_STORE),
+    _rule(W, "library/*/reject", PlatformCapability.CURATE_STORE),
+    _rule(W, "store/*/prepare", PlatformCapability.CURATE_STORE),
+    _rule(W, "store/*/approve", PlatformCapability.CURATE_STORE),
+    _rule(W, "store/*/decline", PlatformCapability.CURATE_STORE),
 
     # -- the Store -----------------------------------------------------------
     #

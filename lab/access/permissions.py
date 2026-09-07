@@ -49,8 +49,6 @@ class Capability(StrEnum):
     MANAGE_CONNECTIONS = "manage_connections"
     #: Invite, remove, and change somebody's role.
     MANAGE_MEMBERS = "manage_members"
-    #: Credential an API into the Store, where another organisation can take it.
-    PUBLISH = "publish"
     #: Invite into the organisation, grant a platform employee read access to a
     #: workspace, delete a workspace. The things that are about the *account*
     #: rather than about the work, and the reason `owner` is not just a louder
@@ -62,22 +60,24 @@ _C = Capability
 
 #: Role → what it may do. Cumulative by construction rather than by inheritance,
 #: so reading one row answers the question without following a chain.
+#:
+#: Credentialing an API into the Store is not here, and was. Proposal 0005 made
+#: it the one thing that separated `admin` from `user`, and that held while the
+#: Store was one workspace's shelf. It is not: the Store is offered to every
+#: organisation on the installation, so publishing to it is an act on the
+#: *platform*, and it moved to :class:`PlatformCapability` on 2026-09-07. A
+#: workspace admin may still submit an API; the application's owner decides.
 ROLE_CAPABILITIES: dict[str, frozenset[Capability]] = {
     VIEWER: frozenset({_C.READ}),
     MEMBER: frozenset({_C.READ, _C.EDIT, _C.PLAN}),
     OPERATOR: frozenset({_C.READ, _C.EDIT, _C.PLAN, _C.EXECUTE}),
-    # `admin` keeps PUBLISH because `admin` already had it — Proposal 0005 made
-    # credentialing into the Store the one thing that separated `admin` from
-    # `user`. Moving it to `owner` would have been a capability somebody lost on
-    # the day the vocabulary landed, which is exactly what Proposal 0008 says
-    # must not happen. `tests/test_access.py` is what caught it.
     ADMIN: frozenset({
         _C.READ, _C.EDIT, _C.PLAN, _C.EXECUTE,
-        _C.MANAGE_SECRETS, _C.MANAGE_CONNECTIONS, _C.MANAGE_MEMBERS, _C.PUBLISH,
+        _C.MANAGE_SECRETS, _C.MANAGE_CONNECTIONS, _C.MANAGE_MEMBERS,
     }),
     OWNER: frozenset({
         _C.READ, _C.EDIT, _C.PLAN, _C.EXECUTE,
-        _C.MANAGE_SECRETS, _C.MANAGE_CONNECTIONS, _C.MANAGE_MEMBERS, _C.PUBLISH,
+        _C.MANAGE_SECRETS, _C.MANAGE_CONNECTIONS, _C.MANAGE_MEMBERS,
         _C.MANAGE_ORGANISATION,
     }),
 }
@@ -188,6 +188,14 @@ class PlatformCapability(StrEnum):
     GRANT_ACCESS = "grant_access"
     #: Decide who works for the platform at all.
     MANAGE_PLATFORM_PEOPLE = "manage_platform_people"
+    #: Decide what the Store offers: prepare a listing, credential an API into
+    #: the Store, decline one. The Store is offered to every organisation on the
+    #: installation, which is why this is the application owner's act and not a
+    #: workspace admin's — a word one customer's admin gives is not the
+    #: platform's word. The one platform capability the local operator holds
+    #: when no account exists: an installation with nobody in it is somebody on
+    #: their own laptop, and the Store on that laptop is theirs to curate.
+    CURATE_STORE = "curate_store"
 
 
 _P = PlatformCapability
@@ -200,13 +208,27 @@ PLATFORM_CAPABILITIES: dict[str, frozenset[PlatformCapability]] = {
     "support": frozenset({_P.VIEW_ESTATE}),
     "admin": frozenset({
         _P.VIEW_ESTATE, _P.PROVISION_TENANT, _P.GRANT_ACCESS,
-        _P.MANAGE_PLATFORM_PEOPLE,
+        _P.MANAGE_PLATFORM_PEOPLE, _P.CURATE_STORE,
     }),
 }
 
+#: What the local operator may do to the platform when no account exists. Only
+#: the Store: the estate is still nobody's to administer from a laptop.
+LOCAL_OPERATOR_PLATFORM: frozenset[PlatformCapability] = frozenset({_P.CURATE_STORE})
 
-def platform_capabilities_for(platform_role: str | None) -> frozenset[PlatformCapability]:
-    """What a platform role may do. NULL — a customer's person — may do nothing."""
+
+def platform_capabilities_for(
+    platform_role: str | None, *, unauthenticated_operator: bool = False,
+) -> frozenset[PlatformCapability]:
+    """What a platform role may do. NULL — a customer's person — may do nothing.
+
+    ``unauthenticated_operator`` is the laptop case: no account anywhere, one
+    person, and the Store on that machine is theirs to curate. It opens
+    :data:`LOCAL_OPERATOR_PLATFORM` and nothing else, so the estate routes stay
+    answered by a platform role or by nobody.
+    """
+    if unauthenticated_operator:
+        return LOCAL_OPERATOR_PLATFORM
     if not platform_role:
         return frozenset()
     return PLATFORM_CAPABILITIES.get(str(platform_role), frozenset())
@@ -218,6 +240,7 @@ def works_for_the_platform(platform_role: str | None) -> bool:
 
 
 __all__ = [
+    "LOCAL_OPERATOR_PLATFORM",
     "PLATFORM_CAPABILITIES", "ROLE_CAPABILITIES", "STAFF_CAPABILITIES",
     "Capability", "NotAllowed", "PlatformCapability", "capabilities_for",
     "capabilities_in", "grant_is_live", "may", "platform_capabilities_for",

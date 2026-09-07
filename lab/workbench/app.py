@@ -666,6 +666,13 @@ def create_app(root: Path | None = None) -> FastAPI:
             staff_grant=_staff_grant_for(user, request),
         )
 
+    def _platform_capabilities(request: Request) -> frozenset[Any]:
+        """What the caller may do to the platform, the local-operator door included."""
+        if not authentication_required():
+            return platform_capabilities_for(None, unauthenticated_operator=True)
+        user = signed_in(request)
+        return platform_capabilities_for(getattr(user, "platform_role", None) if user else None)
+
     def _staff_grant_for(user: Any, request: Request) -> Any:
         """A live grant letting this platform employee read this workspace.
 
@@ -708,7 +715,6 @@ def create_app(root: Path | None = None) -> FastAPI:
         from lab.access.permissions import (  # noqa: PLC0415
             Capability,
             PlatformCapability,
-            platform_capabilities_for,
         )
         from lab.workbench.authorisation import capability_for  # noqa: PLC0415
 
@@ -721,14 +727,23 @@ def create_app(root: Path | None = None) -> FastAPI:
             # door is about this workspace, not about the estate of them: an
             # installation with no accounts is somebody on their own laptop, and
             # there is no estate for them to administer. A platform route is
-            # answered by a platform role or by nobody.
-            user = signed_in(request)
-            if user is None:
-                return JSONResponse({"detail": "sign in first"}, status_code=401)
-            if needed in platform_capabilities_for(
-                getattr(user, "platform_role", None)
-            ):
+            # answered by a platform role or by nobody — with one exception,
+            # and `platform_capabilities_for` names it: the Store on that laptop
+            # is the local operator's to curate.
+            if needed in _platform_capabilities(request):
                 return await call_next(request)
+            if signed_in(request) is None:
+                return JSONResponse({"detail": "sign in first"}, status_code=401)
+            if needed is PlatformCapability.CURATE_STORE:
+                return JSONResponse(
+                    {"detail": (
+                        "deciding what the Store offers is the application owner's act. "
+                        "The Store is offered to every organisation on this installation, "
+                        "so a workspace admin cannot credential an API into it; "
+                        "`bench db platform-admin <email>` names the owner."
+                    )},
+                    status_code=403,
+                )
             return JSONResponse(
                 {"detail": "this is the platform console, and you work for a customer."},
                 status_code=403,
@@ -755,11 +770,6 @@ def create_app(root: Path | None = None) -> FastAPI:
                 "connecting a warehouse or a destination is an admin action."
             ),
             Capability.MANAGE_MEMBERS: "managing members is an admin action.",
-            Capability.PUBLISH: (
-                "credentialing an API into the Store is an admin action. "
-                "Publishing is the team saying this configuration is what it "
-                "claims to be, and a word anybody can give is not worth anything."
-            ),
             Capability.MANAGE_ORGANISATION: (
                 "this is an owner action: it changes who has access to the "
                 "organisation itself, not what is inside it."
@@ -880,12 +890,13 @@ def create_app(root: Path | None = None) -> FastAPI:
         return bool(accounts.accounts(workbench.root))
 
     def require_admin(request: Request):
-        """The caller, if they may credential an API into the Store.
+        """The caller, if they may manage who signs in.
 
         With authentication off there is one local operator and they are it --
-        the same person who could edit ``library/*.yaml`` by hand. With accounts
-        declared, the role is what decides, because a Store anybody can publish
-        to says nothing about anything.
+        the same person who could edit ``users/*.yaml`` by hand. With accounts
+        declared, the role is what decides. Credentialing an API into the Store
+        used to go through here too; it is a platform act now, and the route
+        table (`lab.workbench.authorisation`) is what gates it.
         """
         if not authentication_required():
             return None
@@ -893,12 +904,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         if user is None:
             raise HTTPException(401, "sign in first")
         if not user.is_admin:
-            raise HTTPException(
-                403,
-                "credentialing an API into the Store is an admin action. Publishing "
-                "is the team saying this configuration is what it claims to be, and "
-                "a word anybody can give is not worth anything.",
-            )
+            raise HTTPException(403, "managing who may sign in is an admin action.")
         return user
 
     @app.middleware("http")
@@ -940,11 +946,10 @@ def create_app(root: Path | None = None) -> FastAPI:
             # role anybody adds.
             "capabilities": sorted(_caller_capabilities(request)),
             "platform_role": getattr(user, "platform_role", None) if user else None,
-            "platform_capabilities": sorted(
-                platform_capabilities_for(
-                    getattr(user, "platform_role", None) if user else None
-                )
-            ),
+            # Resolved by the same function the middleware refuses with, so the
+            # Review tab and the routes behind it cannot disagree about who the
+            # application's owner is.
+            "platform_capabilities": sorted(_platform_capabilities(request)),
             # Which doors this build can offer. All of them are configuration of
             # the machine, not of the workspace, so the interface asks rather
             # than showing a button that cannot work.
@@ -1561,9 +1566,10 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.post("/api/library/{api_id}/approve")
     def approve_api(api_id: str, request: Request, payload: ReviewPayload | None = None):
-        """Credential an API into the Store. Admin only."""
+        """Credential an API into the Store. The application owner's act; the
+        route table gates it, so nothing here has to."""
         return workbench.review_api(
-            api_id, approve=True, user=require_admin(request),
+            api_id, approve=True, user=signed_in(request),
             note=payload.note if payload else None,
         )
 
@@ -1571,8 +1577,44 @@ def create_app(root: Path | None = None) -> FastAPI:
     def reject_api(api_id: str, request: Request, payload: ReviewPayload | None = None):
         """Decline a submission, with the reason the submitter will read."""
         return workbench.review_api(
-            api_id, approve=False, user=require_admin(request),
+            api_id, approve=False, user=signed_in(request),
             note=payload.note if payload else None,
+        )
+
+    # -- the review queue: what the Store could offer, decided by its owner --
+
+    @app.get("/api/library/review")
+    def review_queue(request: Request) -> dict[str, Any]:
+        """Everything waiting on the owner: submitted corpus APIs, catalog entries
+        not yet approved, and vouched APIs with no endpoints to call. Searched
+        the way the other two tabs are; ``standing:declined`` shows what was
+        declined."""
+        return workbench.review(signed_in(request), **_search_arguments(request))
+
+    @app.post("/api/store/{listing_key}/prepare")
+    def prepare_listing(listing_key: str) -> dict[str, Any]:
+        """Find the listing's OpenAPI document and read what it says. Writes no
+        corpus entry; the approval does that."""
+        return workbench.prepare_listing(listing_key)
+
+    @app.post("/api/store/{listing_key}/approve")
+    def approve_listing(
+        listing_key: str, request: Request, payload: ReviewPayload | None = None,
+    ) -> dict[str, Any]:
+        """Build the API from the document that was found, vouch for it, and put
+        it in the Store. The hosts the document declares are what the owner
+        approves by pressing this."""
+        return workbench.approve_listing(
+            listing_key, signed_in(request), note=payload.note if payload else None,
+        )
+
+    @app.post("/api/store/{listing_key}/decline")
+    def decline_listing(
+        listing_key: str, request: Request, payload: ReviewPayload | None = None,
+    ) -> dict[str, Any]:
+        """Not this one. Kept as a state with its reason, not deleted."""
+        return workbench.decline_listing(
+            listing_key, signed_in(request), note=payload.note if payload else None,
         )
 
     @app.post("/api/library/{api_id}/withdraw")

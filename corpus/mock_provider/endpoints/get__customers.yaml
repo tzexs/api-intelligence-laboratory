@@ -1,0 +1,140 @@
+# Generated endpoint definition. This file is CONFIGURATION FOR BUILDING A
+# REQUEST, not a conclusion about the API.
+#
+#   `unknown`        no source specified this. Not a default, not `false`.
+#   declared.*       what a DOCUMENT claims. Never what was observed.
+#   security         what it takes to be allowed to call this. An EMPTY LIST
+#                    means no source said anything; a record whose
+#                    `alternatives` is empty means a source said, explicitly,
+#                    that nothing is required. `support: unsupported` means this
+#                    build cannot attach the credential — never that there is none.
+#   runtime.*        yours to edit. Re-importing the spec preserves this block.
+id: get__customers
+source:
+  kind: openapi
+  artifact_id: src_b08854922d47bb3545c2853c6878231b
+  uri: ../../mock_provider/openapi.json
+  pointer: '#/paths/~1customers/get'
+  importer: openapi/v1
+operation:
+  method: GET
+  path: /customers
+  server: http://127.0.0.1:8099
+  operation_id: listCustomers
+  summary: List customers
+  description: Returns a paginated list of customers, ordered by updated_at ascending. Use the limit and
+    offset parameters to page through the full result set.
+parameters:
+- name: limit
+  in: query
+  required: unknown
+  type: integer
+  default: 10
+  description: Maximum number of customers to return per page.
+  pointer: '#/paths/~1customers/get/parameters/0'
+- name: offset
+  in: query
+  required: unknown
+  type: integer
+  default: 0
+  description: Number of customers to skip before returning results. Increment by the page size to retrieve
+    subsequent pages.
+  pointer: '#/paths/~1customers/get/parameters/1'
+- name: since
+  in: query
+  required: unknown
+  type: string
+  format: date-time
+  description: Return only customers modified at or after this timestamp. The comparison is inclusive
+    of the supplied instant.
+  pointer: '#/paths/~1customers/get/parameters/2'
+- name: include_archived
+  in: query
+  required: unknown
+  type: boolean
+  default: false
+  description: Include customers that have been archived.
+  pointer: '#/paths/~1customers/get/parameters/3'
+body: unknown
+responses:
+- status: '200'
+  description: A page of customers.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1customers/get/responses/200/content/application~1json/schema'
+  schema_paths:
+  - $.data
+  - $.data[]
+  - $.data[].id
+  - $.data[].name
+  - $.data[].email
+  - $.data[].created_at
+  - $.data[].updated_at
+  - $.data[].archived
+  - $.meta
+  - $.meta.total
+- status: '400'
+  description: Invalid request parameters.
+  media_types:
+  - application/json
+  schema_pointer: '#/paths/~1customers/get/responses/400/content/application~1json/schema'
+  schema_paths:
+  - $.error
+  - $.error.code
+  - $.error.message
+declared:
+  pagination:
+    value: offset
+    basis: heuristic
+    note: nominated from parameter name(s) ['limit', 'offset']; the specification declares the parameters,
+      not the contract. Requires the pagination experiment.
+    pointer: '#/paths/~1customers/get/parameters'
+  pagination_params:
+    value:
+      size: limit
+      offset: offset
+    basis: heuristic
+    note: nominated from parameter name(s) ['limit', 'offset']; the specification declares the parameters,
+      not the contract. Requires the pagination experiment.
+    pointer: '#/paths/~1customers/get/parameters'
+  ordering:
+    value: unknown
+    basis: absent
+    note: no parameter name matched a known ordering convention
+  filters:
+    value:
+    - include_archived
+    - limit
+    - offset
+    - since
+    basis: spec
+    note: every declared query parameter; filtering effect untested
+    pointer: '#/paths/~1customers/get/parameters'
+  date_params:
+    value:
+    - since
+    basis: spec
+    note: 'declared format: date or date-time'
+    pointer: '#/paths/~1customers/get/parameters'
+  authentication:
+    value: unknown
+    basis: absent
+    note: the specification declares no security requirement
+  error_statuses:
+    value:
+    - '400'
+    basis: spec
+    note: statuses the specification documents
+    pointer: '#/paths/~1customers/get/responses'
+  response_shape:
+    value: object_at_root
+    basis: spec
+    note: 10 field path(s) declared; top level only — where the records are is not decided here
+    pointer: '#/paths/~1customers/get/responses/200/content/application~1json/schema'
+security: []
+constraints: []
+dependencies: []
+runtime:
+  enabled: true
+  parameters: {}
+  accept: application/json

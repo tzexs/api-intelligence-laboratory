@@ -1,40 +1,56 @@
-"""The Store, and the library a person takes from it.
+"""The Store, the library a person takes from it, and the queue its owner decides.
 
-Four claims, and the tests are grouped around them.
+Five claims, and the tests are grouped around them.
 
 **A catalog is data, and "Varies" is not data.** Five hundred rows arrived with
 twelve columns that say nobody checked. Those columns load as *unknown* and are
 rendered as unknown -- the same rule as everywhere else in Forge API -- and what
 the catalog does know loads whole.
 
+**The Store offers what is ready and vouched for.** A catalog entry is a
+candidate: it sits in the review queue until its OpenAPI document is found,
+the application's owner approves it, and the API is built from that document.
+A corpus API somebody submitted waits in the same queue, and one with no
+endpoints stays there however vouched-for it is.
+
+**The queue is the application owner's.** Not a workspace admin's, not a tenant
+owner's: the Store crosses every organisation on the installation. The local
+operator with nobody else on the machine is that owner.
+
+**Preparing reads, and says on what basis.** A document found gives
+`documented` cells; words on a documentation page give `heuristic` ones; a
+documented value is never overwritten by a guess.
+
 **A library is personal.** Two people taking from the same Store hold two
 different libraries, and the Store says to each of them whether *they* hold a
 row. That is the relation the database exists to record.
-
-**An API the team vouched for is the Store's to hand out.** Before the Store
-existed an ownerless corpus API was everybody's. One that is offered in the
-Store is yours when you took it -- and using it in a project counts as taking
-it, because "in use" is the question My Library exists to answer.
-
-**Activation is a fact the database keeps.** A link that was emailed and a link
-that was shown on the page are different things to have told somebody, and a
-person whose link expired has a way to ask for another.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 import pytest
+import respx
 import yaml
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from lab.access import mail
 from lab.access.permissions import Capability
+from lab.access.permissions import PlatformCapability as P
 from lab.bench.cli import app as cli
+from lab.store import prepare as prepare_mod
+from lab.store import registry as store_mod
 from lab.store import search
-from lab.store.catalog import bundled_catalogs, listing_key, load_catalog, parse_catalog
+from lab.store.catalog import (
+    bundled_catalogs,
+    listing_key,
+    load_catalog,
+    parse_catalog,
+    render_catalog,
+)
 from lab.workbench.app import create_app
 from lab.workbench.authorisation import capability_for
 
@@ -55,38 +71,128 @@ ENDPOINT = {
     "parameters": [], "responses": [], "declared": {}, "runtime": {},
 }
 
-SMALL_CATALOG = """
+DOCS = "https://portail-api.meteofrance.invalid/"
+SPEC_URL = "https://portail-api.meteofrance.invalid/openapi.json"
+ARCHIVES_UK = "https://www.nationalarchives.invalid/"
+ARCHIVES_US = "https://www.archives.invalid/developer"
+PORTAL = "https://portal.archives.invalid/datasets"
+PORTAL_SPEC = "https://portal.archives.invalid/openapi.json"
+
+#: Names no bundled row has, so a test catalog cannot rewrite a real listing —
+#: which is exactly what happened when it could.
+SMALL_CATALOG = f"""
 # A small catalog
 
 ## Europe
 
 | API | Region | Category | URL | Documentation | Auth | Free/Paid | Rate limit | REST/GraphQL | JSON/XML/CSV | Pagination | Webhook | Streaming | Suggested project | Difficulty |
 |-----|--------|----------|-----|---------------|------|-----------|------------|--------------|--------------|------------|---------|-----------|-------------------|------------|
-| Météo-France API | Europe | Weather / Meteorology | <https://portail-api.meteofrance.fr/> | <https://portail-api.meteofrance.fr/> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Incremental weather pipeline | 3 — Intermediate |
-| National Archives API | Europe | Government | <https://www.nationalarchives.gov.uk/> | <https://www.nationalarchives.gov.uk/> | API key | Free | 60/min | REST | JSON/XML | cursor | yes | no | Catalog | 2 — Basic |
+| Météo-France Test API | Europe | Weather / Meteorology | <{DOCS}> | <{DOCS}> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Incremental weather pipeline | 3 — Intermediate |
+| Archives Test API | Europe | Government | <{ARCHIVES_UK}> | <{ARCHIVES_UK}> | API key | Free | 60/min | REST | JSON/XML | cursor | yes | no | Catalog | 2 — Basic |
 
 ## United States
 
 | API | Region | Category | URL | Documentation | Auth | Free/Paid | Rate limit | REST/GraphQL | JSON/XML/CSV | Pagination | Webhook | Streaming | Suggested project | Difficulty |
 |-----|--------|----------|-----|---------------|------|-----------|------------|--------------|--------------|------------|---------|-----------|-------------------|------------|
-| National Archives API | United States | Government | <https://www.archives.gov/developer> | <https://www.archives.gov/developer> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Catalog | 3 — Intermediate |
+| Archives Test API | United States | Government | <{ARCHIVES_US}> | <{ARCHIVES_US}> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Catalog | 3 — Intermediate |
+| NARA Test Catalog API | United States | Government | <{PORTAL}> | <{PORTAL}> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Catalog | 3 — Intermediate |
+| NARA Test Records API | United States | Government | <{PORTAL}> | <{PORTAL}> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Catalog | 3 — Intermediate |
 """
+
+METEO = "meteo-france-test-api"
+ARCHIVES_EU = "archives-test-api-europe"
+ARCHIVES_USA = "archives-test-api-united-states"
+NARA = ("nara-test-catalog-api", "nara-test-records-api")
+
+DOCS_HTML = """<html><body><h1>Météo-France</h1>
+<p>Our public API. <a href="/openapi.json">OpenAPI description</a></p></body></html>"""
+
+ARCHIVES_HTML = """<html><body><h1>Discovery API</h1>
+<p>Requests need an API key in the X-API-Key header. Results are paged with a
+cursor parameter. Webhooks notify you of new records.</p></body></html>"""
+
+SPEC = {
+    "openapi": "3.0.1",
+    "info": {"title": "Météo-France Public API", "version": "1.2"},
+    "servers": [{"url": "https://public-api.meteofrance.invalid/public"}],
+    "components": {"securitySchemes": {
+        "apikey": {"type": "apiKey", "in": "header", "name": "apikey"},
+    }},
+    "paths": {
+        "/forecast": {
+            "get": {
+                "operationId": "getForecast",
+                "parameters": [
+                    {"name": "page", "in": "query", "schema": {"type": "integer"}},
+                    {"name": "page_size", "in": "query", "schema": {"type": "integer"}},
+                ],
+                "responses": {"200": {
+                    "description": "ok", "content": {"application/json": {}},
+                }},
+            },
+        },
+    },
+}
 
 
 @pytest.fixture
 def corpus(root: Path) -> Path:
-    target = root / "corpus" / "demo"
-    (target / "endpoints").mkdir(parents=True, exist_ok=True)
-    (target / "api.yaml").write_text(yaml.safe_dump(API_YAML), encoding="utf-8")
-    (target / "endpoints" / "get__things.yaml").write_text(
-        yaml.safe_dump(ENDPOINT), encoding="utf-8"
-    )
+    _corpus_api(root, "demo")
     return root
+
+
+def _corpus_api(root: Path, api_id: str, *, endpoints: int = 1) -> None:
+    target = root / "corpus" / api_id
+    (target / "endpoints").mkdir(parents=True, exist_ok=True)
+    (target / "api.yaml").write_text(
+        yaml.safe_dump({**API_YAML, "id": api_id, "name": f"{api_id.title()} API"}),
+        encoding="utf-8",
+    )
+    for n in range(endpoints):
+        (target / "endpoints" / f"get__things{n}.yaml").write_text(yaml.safe_dump({
+            **ENDPOINT, "id": f"get__things{n}",
+            "operation": {**ENDPOINT["operation"], "path": f"/things{n}"},
+        }), encoding="utf-8")
 
 
 @pytest.fixture
 def client(corpus: Path) -> TestClient:
     return TestClient(create_app(corpus))
+
+
+@pytest.fixture
+def small_catalog(corpus: Path) -> Path:
+    """The bundled catalog, plus a small one whose hosts the tests can mock."""
+    from lab.db.migrate import settled_engine
+
+    path = corpus / "small.md"
+    path.write_text(SMALL_CATALOG, encoding="utf-8")
+    engine = settled_engine(corpus)
+    store_mod.ensure_seeded(engine)
+    store_mod.import_catalog(engine, path)
+    return path
+
+
+def _mock_the_web(router: respx.MockRouter) -> None:
+    """Every host the small catalog names, and a 404 for everything else."""
+    router.get(DOCS).mock(return_value=httpx.Response(
+        200, text=DOCS_HTML, headers={"content-type": "text/html"},
+    ))
+    router.get(SPEC_URL).mock(return_value=httpx.Response(200, json=SPEC))
+    router.get(ARCHIVES_UK).mock(return_value=httpx.Response(
+        200, text=ARCHIVES_HTML, headers={"content-type": "text/html"},
+    ))
+    router.get(ARCHIVES_US).mock(return_value=httpx.Response(
+        200, text=ARCHIVES_HTML, headers={"content-type": "text/html"},
+    ))
+    router.get(PORTAL).mock(return_value=httpx.Response(
+        200, text=ARCHIVES_HTML, headers={"content-type": "text/html"},
+    ))
+    # The portal has an API of its own, at a well-known path. It is the portal's.
+    router.get(PORTAL_SPEC).mock(return_value=httpx.Response(200, json={
+        **SPEC, "info": {"title": "Open Data Portal API", "version": "1"},
+    }))
+    router.route().mock(return_value=httpx.Response(404))
 
 
 def _sign_up(client: TestClient, address: str) -> None:
@@ -102,6 +208,13 @@ def _sign_in(client: TestClient, address: str) -> None:
     assert client.post("/api/auth/login", json={
         "user": address, "password": "a-long-enough-password",
     }).status_code == 200, address
+
+
+def _offer(client: TestClient, api_id: str = "demo") -> None:
+    """Submit and approve a corpus API: the local operator is the owner here."""
+    assert client.post(f"/api/library/{api_id}/submit").status_code == 200
+    approved = client.post(f"/api/library/{api_id}/approve")
+    assert approved.status_code == 200, approved.text
 
 
 def _corpus_ids(rows: list[dict]) -> list[str]:
@@ -124,31 +237,32 @@ def test_the_bundled_catalog_reads_whole():
     assert len(catalog.entries) == 496
     assert catalog.errors == ()
     assert catalog.regions == {"Brazil": 99, "Europe": 200, "United States": 197}
+    assert len({e.key for e in catalog.entries}) == 496
+    assert all(e.documentation_url and e.url for e in catalog.entries)
     # The bundled copy is English through and through; only the API names,
     # which are proper nouns, keep the spelling their owners use.
     assert {e.difficulty for e in catalog.entries} == {"3 — Intermediate"}
     assert all(e.category and e.category.isascii() for e in catalog.entries)
-    assert len({e.key for e in catalog.entries}) == 496
-    assert all(e.documentation_url and e.url for e in catalog.entries)
 
 
 def test_a_cell_that_says_nobody_checked_loads_as_unknown():
     """`Varies`, `N/A`, `REST/other`, `JSON/XML/CSV or other` are placeholders, not facts."""
     catalog = parse_catalog(SMALL_CATALOG, name="small")
-    meteo = next(e for e in catalog.entries if e.key == "meteo-france-api")
+    meteo = next(e for e in catalog.entries if e.key == METEO)
     assert meteo.auth is None and meteo.pricing is None and meteo.rate_limit is None
     assert meteo.protocol is None and meteo.formats is None
     assert meteo.webhooks is None and meteo.streaming is None
+    assert meteo.spec_url is None and meteo.basis is None
     # What the row does say is kept, the name's accents included.
-    assert meteo.name == "Météo-France API"
+    assert meteo.name == "Météo-France Test API"
     assert meteo.category == "Weather / Meteorology"
     assert meteo.suggested_project == "Incremental weather pipeline"
     assert meteo.difficulty == "3 — Intermediate" and meteo.difficulty_level == 3
 
     # A row that does know things keeps them, typed.
-    archives = next(e for e in catalog.entries if e.key == "national-archives-api-europe")
+    archives = next(e for e in catalog.entries if e.key == ARCHIVES_EU)
     assert archives.auth == "API key" and archives.pricing == "Free"
-    assert archives.protocol == "REST" and archives.formats == ("JSON", "XML")
+    assert archives.protocol == "REST" and archives.formats == ("json", "xml")
     assert archives.webhooks is True and archives.streaming is False
     assert archives.difficulty_level == 2
 
@@ -157,10 +271,19 @@ def test_a_name_two_regions_share_carries_the_region_in_both_keys():
     """Neither gets the plain slug: the key must not depend on which row was read first."""
     catalog = parse_catalog(SMALL_CATALOG, name="small")
     keys = {e.key for e in catalog.entries}
-    assert "national-archives-api-europe" in keys
-    assert "national-archives-api-united-states" in keys
-    assert "national-archives-api" not in keys
+    assert ARCHIVES_EU in keys and ARCHIVES_USA in keys
+    assert "archives-test-api" not in keys
     assert listing_key("Câmara dos Deputados API") == "camara-dos-deputados-api"
+
+
+def test_the_catalog_file_round_trips_through_render():
+    """What `bench store prepare --write-catalog` writes is what the parser reads."""
+    [path] = bundled_catalogs()
+    text = path.read_text("utf-8")
+    catalog = load_catalog(path)
+    again = parse_catalog(render_catalog(text, list(catalog.entries)), name=catalog.name)
+    assert [e.to_row() for e in again.entries] == [e.to_row() for e in catalog.entries]
+    assert "## Sources verified" in render_catalog(text, list(catalog.entries))
 
 
 # ---------------------------------------------------------------------------
@@ -227,69 +350,388 @@ def test_facets_count_unknown_and_sorting_puts_unknown_last():
 
 
 # ---------------------------------------------------------------------------
-# The Store ships seeded, and a library is personal
+# The Store offers what is ready and vouched for; the rest waits in the queue
 # ---------------------------------------------------------------------------
 
 
-def test_the_store_is_seeded_on_first_read_and_only_once(client: TestClient, corpus: Path):
+def test_the_catalog_seeds_the_queue_not_the_shelf(client: TestClient, corpus: Path):
     from lab.db.migrate import settled_engine
-    from lab.store import registry as store_mod
 
-    store = client.get("/api/store").json()
-    assert store["total"] == 496
-    assert {f["value"] for f in store["facets"]["kind"]} == {"catalog"}
-    assert store["facets"]["region"][0]["value"] == "Europe"
+    assert client.get("/api/store").json()["total"] == 0
+    queue = client.get("/api/library/review").json()
+    assert queue["total"] == 496
+    # What the file says is what the queue says: the entries whose document a
+    # preparation pass found are `prepared`, the rest are candidates.
+    [path] = bundled_catalogs()
+    named = sum(1 for e in load_catalog(path).entries if e.spec_url)
+    standing = {f["value"]: f["count"] for f in queue["facets"]["standing"]}
+    assert standing == {"candidate": 496 - named, "prepared": named}
+    assert queue["facets"]["region"][0]["value"] == "Europe"
 
     # A second pass over an unchanged file writes nothing.
     reports = store_mod.seed_bundled(settled_engine(corpus))
     assert [r.skipped for r in reports] == [True]
 
 
+def test_a_vouched_api_with_endpoints_is_offered_and_one_without_waits(
+    client: TestClient, corpus: Path
+):
+    _corpus_api(corpus, "empty", endpoints=0)
+    client.post("/api/library/empty/submit")
+    refused = client.post("/api/library/empty/approve")
+    assert refused.status_code == 400
+    assert "no endpoint definitions" in refused.json()["error"]
+
+    _offer(client, "demo")
+    store = client.get("/api/store").json()
+    assert _corpus_ids(store["listings"]) == ["demo"]
+    row = store["listings"][0]
+    assert row["ready"] is True and row["offered"] is True
+    assert row["auth_mode"] == "none" and row["protocol"] == "rest_get"
+    assert row["basis"] == "documented"
+
+    # Vouched for by hand, with nothing to call: the queue says so.
+    from lab.library.model import PUBLISHED, LibraryEntry
+    from lab.library.registry import save_entry
+
+    save_entry(corpus, LibraryEntry(api_id="empty", state=PUBLISHED))
+    queue = client.get("/api/library/review", params={"kind": "corpus"}).json()
+    waiting = {r["api_id"]: r["queue"] for r in queue["rows"]}
+    assert waiting == {"empty": "needs endpoints"}
+    assert _corpus_ids(client.get("/api/store").json()["listings"]) == ["demo"]
+    # And it is nobody's library by default: the Store's to hand out, once it can.
+    assert _corpus_ids(client.get("/api/library/mine").json()["apis"]) == []
+
+
+def test_a_vouched_api_leaves_everyones_library_and_waits_on_the_shelf(client: TestClient):
+    """Before the Store, an ownerless corpus API was everybody's. Offered, it is taken."""
+    assert _keys(client.get("/api/library/mine").json()["apis"]) == ["demo"]
+    _offer(client)
+    assert _keys(client.get("/api/library/mine").json()["apis"]) == []
+
+    taken = client.post("/api/store/demo/take").json()
+    assert taken["already"] is False
+    mine = client.get("/api/library/mine").json()["apis"]
+    assert _corpus_ids(mine) == ["demo"] and mine[0]["held_origin"] == "store"
+
+    # Withdrawn: off the shelf, and whoever took it keeps it.
+    client.post("/api/library/demo/withdraw")
+    assert client.get("/api/store").json()["listings"] == []
+    assert _corpus_ids(client.get("/api/library/mine").json()["apis"]) == ["demo"]
+    refused = client.post("/api/store/demo/take")
+    assert refused.status_code == 400
+    assert "withdrawn from the Store" in refused.json()["error"]
+
+
+def test_a_catalog_entry_cannot_be_taken_before_it_is_built(client: TestClient):
+    refused = client.post("/api/store/ibge-api/take")
+    assert refused.status_code == 400
+    assert "cannot be taken" in refused.json()["error"]
+    detail = client.get("/api/store/ibge-api").json()
+    assert detail["offered"] is False and detail["standing"] == "candidate"
+    assert detail["in_review"] is True
+
+
+# ---------------------------------------------------------------------------
+# Preparing reads, and says on what basis
+# ---------------------------------------------------------------------------
+
+
+def test_preparing_finds_the_document_and_reads_the_cells_off_it(
+    client: TestClient, small_catalog: Path
+):
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        row = client.post(f"/api/store/{METEO}/prepare").json()
+
+    assert row["preparation"] == "found" and row["spec_url"] == SPEC_URL
+    assert "1 operation" in row["preparation_note"]
+    assert row["auth_mode"] == "api_key_header"
+    assert row["protocol"] == "rest"
+    assert row["pagination"] == "page_number"
+    assert row["formats"] == ["json"]
+    assert row["basis"] == "documented"
+    assert row["standing"] == "prepared"
+    # Not the document's word, so still unknown rather than "no".
+    assert row["webhooks"] is None and row["streaming"] is None
+    assert row["discovery"]["facts"]["title"] == "Météo-France Public API"
+
+
+def test_a_page_with_no_document_is_read_for_hints_and_says_so(
+    client: TestClient, small_catalog: Path
+):
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        row = client.post(f"/api/store/{ARCHIVES_USA}/prepare").json()
+
+    assert row["preparation"] == "not_found"
+    assert "read for hints" in row["preparation_note"]
+    # Everything the catalog left unknown, filled from the page, and marked.
+    assert row["auth_mode"] == "api_key" and row["pagination"] == "cursor"
+    assert row["webhooks"] is True and row["streaming"] is None
+    assert row["basis"] == "heuristic"
+
+
+def test_the_catalogs_own_word_stands_against_a_hint(client: TestClient, small_catalog: Path):
+    """A page saying "API key" corroborates a row that said so; it fills nothing."""
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        row = client.post(f"/api/store/{ARCHIVES_EU}/prepare").json()
+
+    assert row["preparation"] == "not_found"
+    assert row["auth_mode"] == "API key" and row["pagination"] == "cursor"
+    assert row["basis"] is None
+
+
+def test_a_page_shared_by_several_listings_is_the_portals_not_the_apis(
+    corpus: Path, small_catalog: Path
+):
+    """Whatever a portal says — its words, its own OpenAPI document — is about
+    the portal, not about any one API listed on it. Reported by title; not
+    recorded as this listing's."""
+    from lab.db.migrate import settled_engine
+
+    engine = settled_engine(corpus)
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        rows = prepare_mod.prepare_all(engine, keys=list(NARA), workers=2)
+    assert len(rows) == 2
+    for row in rows:
+        assert row["preparation"] == "not_found" and row["spec_url"] is None
+        assert "Open Data Portal API" in row["preparation_note"]
+        assert "shared with other listings" in row["preparation_note"]
+        assert row["auth"] is None and row["basis"] is None
+
+
+def test_a_document_with_the_wrong_name_on_it_is_flagged(client: TestClient, small_catalog: Path):
+    """Found, and said to be found — with the mismatch beside the title."""
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        router.get(SPEC_URL).mock(return_value=httpx.Response(200, json={
+            **SPEC, "info": {"title": "Something Else Entirely", "version": "1"},
+        }))
+        row = client.post(f"/api/store/{METEO}/prepare").json()
+    assert row["preparation"] == "found"
+    assert "does not mention this listing's name" in row["preparation_note"]
+
+
+def test_a_documented_value_is_never_overwritten_by_a_guess(corpus: Path, small_catalog: Path):
+    from lab.db.migrate import settled_engine
+
+    engine = settled_engine(corpus)
+    key = METEO
+    documented = prepare_mod.Facts(basis="documented", auth="bearer", pagination="cursor")
+    store_mod.record_preparation(
+        engine, key, status="found", spec_url=SPEC_URL, note="a document", facts=documented,
+    )
+    hint = prepare_mod.Facts(basis="heuristic", auth="api_key", protocol="soap")
+    row = store_mod.record_preparation(
+        engine, key, status="error", spec_url=None, note="nothing answered", facts=hint,
+    )
+    assert row["auth"] == "bearer" and row["pagination"] == "cursor"
+    assert row["protocol"] == "soap"  # a gap a hint may fill
+    assert row["basis"] == "documented"
+    # The document is not unfound by one bad day.
+    assert row["preparation"] == "found" and row["spec_url"] == SPEC_URL
+    assert "still named at" in row["preparation_note"]
+
+    # But a pass that answered and concluded otherwise is a conclusion.
+    row = store_mod.record_preparation(
+        engine, key, status="not_found", spec_url=None, note="the document is the portal's",
+    )
+    assert row["preparation"] == "not_found" and row["spec_url"] is None
+    assert row["auth"] == "bearer"  # what was read stays read
+
+
+def test_the_catalog_file_carries_what_preparation_found(corpus: Path, small_catalog: Path):
+    from lab.db.migrate import settled_engine
+
+    engine = settled_engine(corpus)
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        prepare_mod.prepare_all(engine, keys=[METEO], workers=1)
+    changed = prepare_mod.write_catalog(engine, small_catalog)
+    assert changed == 1
+    again = load_catalog(small_catalog)
+    meteo = next(e for e in again.entries if e.key == METEO)
+    assert meteo.spec_url == SPEC_URL and meteo.basis == "documented"
+    assert meteo.auth == "api_key_header" and meteo.pagination == "page_number"
+
+    # Seeded again into a fresh database, the file's word is what the row says.
+    fresh = corpus / "fresh.db"
+    from lab.db.engine import engine_for
+    from lab.db.migrate import upgrade
+
+    url = f"sqlite:///{fresh}"
+    upgrade(url)
+    store_mod.import_catalog(engine_for(url=url), small_catalog)
+    row = store_mod.listing(engine_for(url=url), METEO)
+    assert row["preparation"] == "found" and row["spec_url"] == SPEC_URL
+    assert row["published"] is False
+
+
+# ---------------------------------------------------------------------------
+# Approving builds the API, vouches for it, and puts it on the shelf
+# ---------------------------------------------------------------------------
+
+
+def test_approving_a_prepared_entry_builds_the_api_and_offers_it(
+    client: TestClient, corpus: Path, small_catalog: Path
+):
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        refused = client.post(f"/api/store/{METEO}/approve")
+        assert refused.status_code == 400
+        assert "no OpenAPI document" in refused.json()["error"]
+
+        client.post(f"/api/store/{METEO}/prepare")
+        row = client.post(f"/api/store/{METEO}/approve", json={"note": "checked"}).json()
+
+    assert row["kind"] == "corpus" and row["api_id"] == "meteo_france_test"
+    assert row["ready"] is True and row["offered"] is True and row["endpoint_count"] == 1
+    # The catalog's columns travel with it.
+    assert row["region"] == "Europe" and row["category"] == "Weather / Meteorology"
+    assert row["standing"] == "published" and row["review_note"] == "checked"
+
+    stored = yaml.safe_load(
+        (corpus / "corpus" / "meteo_france_test" / "api.yaml").read_text("utf-8")
+    )
+    assert stored["base_url"] == "https://public-api.meteofrance.invalid/public"
+    assert stored["allowed_hosts"] == ["public-api.meteofrance.invalid"]
+    assert stored["auth"]["mode"] == "api_key_header"
+    assert stored["auth"]["header_name"] == "apikey"
+    assert METEO in stored["notes"]
+
+    store = client.get("/api/store").json()
+    assert _keys(store["listings"]) == [METEO]
+    # 496 bundled candidates plus the small catalog's four others.
+    assert client.get("/api/library/review").json()["total"] == 500
+
+    taken = client.post(f"/api/store/{METEO}/take").json()
+    assert taken["already"] is False
+    mine = client.get("/api/library/mine", params={"kind": "corpus"}).json()["apis"]
+    # `demo` is there too: personal, never offered, and so still the workspace's.
+    assert [(a["api_id"], a["region"]) for a in mine if a["api_id"] != "demo"] == [
+        ("meteo_france_test", "Europe"),
+    ]
+
+
+def test_declining_keeps_the_entry_with_its_reason_and_out_of_the_queue(
+    client: TestClient, small_catalog: Path
+):
+    key = NARA[0]
+    declined = client.post(f"/api/store/{key}/decline", json={"note": "duplicate"}).json()
+    assert declined["standing"] == "declined" and declined["review_note"] == "duplicate"
+    assert key not in _keys(client.get("/api/library/review").json()["rows"])
+    shown = client.get("/api/library/review", params={"standing": "declined"}).json()
+    assert _keys(shown["rows"]) == [key]
+
+
+# ---------------------------------------------------------------------------
+# The queue is the application owner's
+# ---------------------------------------------------------------------------
+
+
+def test_the_review_queue_is_the_application_owners(client: TestClient, corpus: Path):
+    _sign_up(client, "ada@example.com")  # the first account: a workspace admin
+    _sign_up(client, "bob@example.com")
+
+    _sign_in(client, "ada@example.com")
+    assert client.get("/api/auth/me").json()["user"]["role"] == "admin"
+    refused = client.get("/api/library/review")
+    assert refused.status_code == 403
+    assert "application owner" in refused.json()["detail"]
+    assert client.post("/api/store/ibge-api/prepare").status_code == 403
+    assert "curate_store" not in client.get("/api/auth/me").json()["platform_capabilities"]
+
+    named = CliRunner().invoke(cli, ["db", "platform-admin", "ada@example.com", "--root", str(corpus)])
+    assert named.exit_code == 0, named.output
+    assert "application's owner" in named.output
+    assert client.get("/api/library/review").status_code == 200
+    assert "curate_store" in client.get("/api/auth/me").json()["platform_capabilities"]
+    client.post("/api/auth/logout")
+
+    _sign_in(client, "bob@example.com")
+    assert client.get("/api/library/review").status_code == 403
+    assert client.post("/api/store/ibge-api/decline").status_code == 403
+    client.post("/api/auth/logout")
+
+    revoked = CliRunner().invoke(cli, [
+        "db", "platform-admin", "ada@example.com", "--revoke", "--root", str(corpus),
+    ])
+    assert revoked.exit_code == 0
+    _sign_in(client, "ada@example.com")
+    assert client.get("/api/library/review").status_code == 403
+
+
+def test_the_local_operator_is_the_owner_of_the_store_on_their_own_machine(client: TestClient):
+    me = client.get("/api/auth/me").json()
+    assert me["required"] is False
+    assert me["platform_capabilities"] == ["curate_store"]
+    assert client.get("/api/library/review").status_code == 200
+    # And still not the estate's.
+    assert client.get("/api/platform/organisations").status_code == 401
+
+
+def test_the_route_table_names_every_act_on_the_store():
+    assert capability_for("POST", "/api/store/x/take") is Capability.EDIT
+    assert capability_for("POST", "/api/store/x/release") is Capability.EDIT
+    assert capability_for("GET", "/api/store") is Capability.READ
+    assert capability_for("GET", "/api/library/mine") is Capability.READ
+    assert capability_for("GET", "/api/library/review") is P.CURATE_STORE
+    assert capability_for("POST", "/api/store/x/prepare") is P.CURATE_STORE
+    assert capability_for("POST", "/api/store/x/approve") is P.CURATE_STORE
+    assert capability_for("POST", "/api/library/x/approve") is P.CURATE_STORE
+
+
+# ---------------------------------------------------------------------------
+# A library is personal
+# ---------------------------------------------------------------------------
+
+
 def test_taking_puts_a_listing_in_my_library_and_releasing_takes_it_out(client: TestClient):
     """The button, for the local operator: no accounts, one person, a NULL holder."""
-    assert client.get("/api/library/mine").json()["total"] == 1  # the demo API, personal
-    taken = client.post("/api/store/ibge-api/take").json()
+    _offer(client)
+    assert client.get("/api/library/mine").json()["total"] == 0
+    taken = client.post("/api/store/demo/take").json()
     assert taken["already"] is False and "in your library now" in taken["detail"]
 
     mine = client.get("/api/library/mine").json()
-    assert _keys(mine["apis"]) == ["demo", "ibge-api"]
-    row = next(a for a in mine["apis"] if a["key"] == "ibge-api")
-    assert row["kind"] == "catalog" and row["held"] is True
+    assert _keys(mine["apis"]) == ["demo"]
+    row = mine["apis"][0]
+    assert row["kind"] == "corpus" and row["held"] is True
     assert row["held_origin"] == "store" and row["in_use"] == []
-    assert row["region"] == "Brazil" and row["endpoint_count"] is None
 
     # Twice is the button pressed twice, and one row.
-    again = client.post("/api/store/ibge-api/take").json()
-    assert again["already"] is True
-    assert client.get("/api/store/ibge-api").json()["holders"] == 1
+    assert client.post("/api/store/demo/take").json()["already"] is True
+    assert client.get("/api/store/demo").json()["holders"] == 1
 
-    released = client.post("/api/store/ibge-api/release").json()
+    released = client.post("/api/store/demo/release").json()
     assert released["released"] is True
-    assert _keys(client.get("/api/library/mine").json()["apis"]) == ["demo"]
+    assert client.get("/api/library/mine").json()["apis"] == []
     # Still in the Store: releasing is about your shelf.
-    assert client.get("/api/store/ibge-api").json()["held"] is False
+    assert client.get("/api/store/demo").json()["held"] is False
 
 
 def test_a_library_is_personal(client: TestClient):
+    _offer(client)  # the local operator, before anybody signs up, is the owner
     _sign_up(client, "ada@example.com")
     _sign_up(client, "bob@example.com")
 
     _sign_in(client, "ada@example.com")
-    client.post("/api/store/ibge-api/take")
-    assert _keys(client.get("/api/library/mine").json()["apis"]) == ["demo", "ibge-api"]
+    client.post("/api/store/demo/take")
+    assert _keys(client.get("/api/library/mine").json()["apis"]) == ["demo"]
     client.post("/api/auth/logout")
 
     _sign_in(client, "bob@example.com")
-    assert _keys(client.get("/api/library/mine").json()["apis"]) == ["demo"]
+    assert client.get("/api/library/mine").json()["apis"] == []
     # The Store tells Bob it is *not* his, and that one person holds it.
-    row = client.get("/api/store/ibge-api").json()
+    row = client.get("/api/store/demo").json()
     assert row["held"] is False and row["holders"] == 1
     assert [h["holder"] for h in row["holder_list"]] == ["db:1"]
-    # `held:no` is the filter for what he has not taken yet.
-    not_held = client.get("/api/store", params={"held": "no"}).json()
-    assert not_held["matched"] == 496
-    client.post("/api/store/ibge-api/take")
-    assert client.get("/api/store/ibge-api").json()["holders"] == 2
+    assert client.get("/api/store", params={"held": "no"}).json()["matched"] == 1
+    client.post("/api/store/demo/take")
+    assert client.get("/api/store/demo").json()["holders"] == 2
 
 
 def test_a_viewer_may_read_the_store_and_not_take_from_it(client: TestClient, corpus: Path):
@@ -299,83 +741,37 @@ def test_a_viewer_may_read_the_store_and_not_take_from_it(client: TestClient, co
     accounts.create_account(corpus, "vic@example.com", "a-long-enough-password", role="viewer")
     _sign_in(client, "vic@example.com")
     assert client.get("/api/store").status_code == 200
-    refused = client.post("/api/store/ibge-api/take")
-    assert refused.status_code == 403
-
-
-def test_the_route_table_names_the_take_button():
-    assert capability_for("POST", "/api/store/x/take") is Capability.EDIT
-    assert capability_for("POST", "/api/store/x/release") is Capability.EDIT
-    assert capability_for("GET", "/api/store") is Capability.READ
-    assert capability_for("GET", "/api/library/mine") is Capability.READ
-
-
-# ---------------------------------------------------------------------------
-# An API the team vouched for is the Store's to hand out
-# ---------------------------------------------------------------------------
-
-
-def test_a_vouched_api_leaves_everyones_library_and_waits_on_the_shelf(client: TestClient):
-    """Before the Store, an ownerless corpus API was everybody's. Offered, it is taken."""
-    assert _keys(client.get("/api/library/mine").json()["apis"]) == ["demo"]
-
-    client.post("/api/library/demo/submit")
-    client.post("/api/library/demo/approve", json={"note": "checked"})
-
-    assert _keys(client.get("/api/library/mine").json()["apis"]) == []
-    store = client.get("/api/store", params={"kind": "corpus"}).json()
-    assert _corpus_ids(store["listings"]) == ["demo"]
-    row = store["listings"][0]
-    assert row["key"] == "demo" and row["endpoint_count"] == 1
-    assert row["auth_mode"] == "none" and row["protocol"] == "rest_get"
-    assert row["standing"] == "published" and row["held"] is False
-
-    # Taking it — by its corpus id, which is what every link carries.
-    taken = client.post("/api/store/demo/take").json()
-    assert taken["already"] is False
-    mine = client.get("/api/library/mine").json()["apis"]
-    assert _corpus_ids(mine) == ["demo"] and mine[0]["held_origin"] == "store"
-
-    # Withdrawn: off the shelf, and whoever took it keeps it.
-    client.post("/api/library/demo/withdraw")
-    assert _corpus_ids(client.get("/api/store").json()["listings"]) == []
-    assert _corpus_ids(client.get("/api/library/mine").json()["apis"]) == ["demo"]
-    refused = client.post("/api/store/demo/take")
-    assert refused.status_code == 400
-    assert "withdrawn from the Store" in refused.json()["error"]
-    assert "still has it" in refused.json()["error"]
+    assert client.post("/api/store/demo/take").status_code == 403
 
 
 def test_the_old_import_route_is_the_take_button(client: TestClient):
-    client.post("/api/library/demo/submit")
-    client.post("/api/library/demo/approve")
+    _offer(client)
     imported = client.post("/api/library/demo/import").json()
     assert imported["already"] is False
     assert _corpus_ids(client.get("/api/library/mine").json()["apis"]) == ["demo"]
 
 
-def test_in_use_is_which_projects_reference_it_and_is_a_filter(client: TestClient):
-    client.post("/api/store/ibge-api/take")
+def test_in_use_is_which_projects_reference_it_and_is_a_filter(client: TestClient, corpus: Path):
+    _corpus_api(corpus, "other")
     client.post("/api/projects", json={"name": "Grid"})
     client.post("/api/projects/grid/apis", json={"api_id": "demo"})
 
     mine = {a["key"]: a for a in client.get("/api/library/mine").json()["apis"]}
     assert mine["demo"]["in_use"] == ["grid"]
-    assert mine["ibge-api"]["in_use"] == []
+    assert mine["other"]["in_use"] == []
 
     used = client.get("/api/library/mine", params={"in_use": "yes"}).json()
     assert _keys(used["apis"]) == ["demo"]
     idle = client.get("/api/library/mine", params={"in_use": "no"}).json()
-    assert _keys(idle["apis"]) == ["ibge-api"]
+    assert _keys(idle["apis"]) == ["other"]
     by_project = client.get("/api/library/mine", params={"q": "project:grid"}).json()
     assert _keys(by_project["apis"]) == ["demo"]
     assert used["facets"]["in_use"] == [{"value": "no", "count": 1}, {"value": "yes", "count": 1}]
 
 
 def test_using_an_offered_api_in_a_project_is_holding_it(client: TestClient):
-    client.post("/api/library/demo/submit")
-    client.post("/api/library/demo/approve")
-    assert _corpus_ids(client.get("/api/library/mine").json()["apis"]) == []
+    _offer(client)
+    assert client.get("/api/library/mine").json()["apis"] == []
 
     client.post("/api/projects", json={"name": "Grid"})
     client.post("/api/projects/grid/apis", json={"api_id": "demo"})
@@ -393,10 +789,10 @@ def test_an_unknown_filter_is_refused_readably_over_http(client: TestClient):
 
 
 def test_facets_count_the_whole_tab_and_the_search_counts_the_matches(client: TestClient):
-    found = client.get("/api/store", params={"q": "weather", "region": "Brazil"}).json()
+    found = client.get("/api/library/review", params={"q": "weather", "region": "Brazil"}).json()
     assert 0 < found["matched"] < found["total"] == 496
-    assert all(r["region"] == "Brazil" for r in found["listings"])
-    assert all("weather" in (r["category"] or "").lower() for r in found["listings"])
+    assert all(r["region"] == "Brazil" for r in found["rows"])
+    assert all("weather" in (r["category"] or "").lower() for r in found["rows"])
     # The facets still offer the other regions, so the select can switch.
     assert {f["value"] for f in found["facets"]["region"]} == {"Brazil", "Europe", "United States"}
 
@@ -409,6 +805,7 @@ def test_a_listing_detail_carries_what_the_catalog_knew(client: TestClient):
     assert detail["difficulty_level"] == 3
     # Unknown stays unknown, never a word that sounds like an answer.
     assert detail["auth_mode"] is None and detail["pricing"] is None
+    assert detail["basis"] is None and detail["preparation"] is None
     assert detail["holder_list"] == []
     missing = client.get("/api/store/nothing-here")
     assert missing.status_code == 400
@@ -558,11 +955,44 @@ def test_bench_store_seeds_lists_and_counts(corpus: Path):
     ])
     assert listed.exit_code == 0, listed.output
     assert "of 496 listing(s)" in listed.output
-    assert "inmet-api" in listed.output
+    assert "inmet-api" in listed.output and "waiting" in listed.output
 
     refused = runner.invoke(cli, ["store", "list", "--root", str(corpus), "--q", "regoin:x"])
     assert refused.exit_code == 2
 
     stats = runner.invoke(cli, ["store", "stats", "--root", str(corpus)])
     assert stats.exit_code == 0, stats.output
-    assert "catalog  published  496" in stats.output
+    assert "catalog  waiting  496" in stats.output
+
+
+def test_bench_store_prepares_reviews_and_approves(corpus: Path, small_catalog: Path):
+    runner = CliRunner()
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        prepared = runner.invoke(cli, [
+            "store", "prepare", METEO, ARCHIVES_EU, "--workers", "1",
+            "--write-catalog", str(small_catalog), "--root", str(corpus),
+        ])
+        assert prepared.exit_code == 0, prepared.output
+        assert "1 found" in prepared.output and "1 not_found" in prepared.output
+        assert "1 row(s) updated" in prepared.output
+
+        queue = runner.invoke(cli, [
+            "store", "review", "--q", "standing:prepared", "--root", str(corpus),
+        ])
+        assert queue.exit_code == 0, queue.output
+        assert METEO in queue.output and "prepared" in queue.output
+
+        # By key. `--all-prepared` would also reach for the bundled catalog's
+        # real documents, which this suite does not fetch.
+        approved = runner.invoke(cli, [
+            "store", "approve", METEO, ARCHIVES_EU, "--note", "batch", "--root", str(corpus),
+        ])
+        assert approved.exit_code == 0, approved.output
+        assert "1 approved, 1 refused" in approved.output
+        assert "meteo_france_test" in approved.output
+        assert "no OpenAPI document" in approved.output
+
+    assert (corpus / "corpus" / "meteo_france_test" / "endpoints").exists()
+    nothing = runner.invoke(cli, ["store", "approve", "--root", str(corpus)])
+    assert nothing.exit_code == 1

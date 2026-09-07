@@ -954,9 +954,34 @@ class StoreListing(Row):
     #: The corpus id, for a `corpus` row. Unique when set: two listings for one
     #: API would be two answers to "is this in the Store".
     api_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    #: Withdrawn listings stay as rows with this off, so a holding that points
+    #: Approved into the Store by the application's owner. A catalog row starts
+    #: with this off -- a catalog is a list of candidates, not a shelf -- and a
+    #: withdrawn listing keeps its row with this off, so a holding that points
     #: at one keeps pointing at something.
     published: Mapped[bool] = mapped_column(Boolean, default=True)
+    #: Where an OpenAPI document for this API was found, when one was: named by
+    #: the catalog, or found by `bench store prepare`. Shown on the review screen
+    #: before anybody approves, because the document is what gets imported.
+    spec_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: found | not_found | error. NULL is "nobody has looked", which is a
+    #: different state from "looked and found nothing".
+    preparation: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    preparation_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    prepared_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: Where `auth`, `protocol`, `pagination`, `formats`, `webhooks` and
+    #: `streaming` came from: `documented` (read out of an OpenAPI document),
+    #: `heuristic` (keywords on a documentation page), NULL (the catalog's own
+    #: word). One basis per row rather than one per cell, because the cells
+    #: are filled in one pass from one source; the interface says which.
+    basis: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    #: The owner's decision not to offer this one, and why. A state rather than
+    #: a deletion, for the reason a rejected library entry is.
+    declined_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
@@ -966,6 +991,14 @@ class StoreListing(Row):
 
     __table_args__ = (
         CheckConstraint("source in ('catalog', 'corpus')", name="ck_store_listing_source"),
+        CheckConstraint(
+            "preparation is null or preparation in ('found', 'not_found', 'error')",
+            name="ck_store_listing_preparation",
+        ),
+        CheckConstraint(
+            "basis is null or basis in ('documented', 'heuristic')",
+            name="ck_store_listing_basis",
+        ),
         UniqueConstraint("api_key", name="uq_store_listing_api_key"),
         Index("ix_store_listing_region", "region"),
         Index("ix_store_listing_category", "category"),

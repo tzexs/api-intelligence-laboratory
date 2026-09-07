@@ -299,11 +299,11 @@ def _corpus_ids(rows: list[dict]) -> list[str]:
 def test_an_api_starts_personal_and_that_is_not_a_gap(client: TestClient):
     library = client.get("/api/library").json()
     assert [a["id"] for a in library["mine"]] == ["demo"]
-    # The Store ships with a catalog, so it is never empty. What it does not
-    # hold yet is a corpus API nobody has vouched for.
-    assert _corpus_ids(library["store"]) == []
-    assert len([a for a in library["store"] if a["kind"] == "catalog"]) > 400
-    assert library["review"] == []
+    # The Store offers what the owner approved, so it starts empty. The catalog
+    # it ships with is the review queue: candidates, not a shelf.
+    assert library["store"] == []
+    assert _corpus_ids(library["review"]) == []
+    assert len([a for a in library["review"] if a["kind"] == "catalog"]) > 400
     assert library["mine"][0]["library"]["state"] == "personal"
 
 
@@ -311,7 +311,7 @@ def test_submitting_moves_it_to_the_queue_and_approving_to_the_store(
     client: TestClient
 ):
     assert client.post("/api/library/demo/submit").json()["state"] == "submitted"
-    assert [a["id"] for a in client.get("/api/library").json()["review"]] == ["demo"]
+    assert _corpus_ids(client.get("/api/library").json()["review"]) == ["demo"]
 
     approved = client.post("/api/library/demo/approve",
                            json={"note": "hosts checked"}).json()
