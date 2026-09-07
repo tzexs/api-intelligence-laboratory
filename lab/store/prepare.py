@@ -7,7 +7,19 @@ document the endpoints come from, and read off what the catalog left as
 whether it has webhooks or streams. This module does the finding and the
 reading, and it is careful about which of the two it did.
 
-Two sources, two bases, kept apart on the row (``basis``):
+Four places a document is looked for, in this order, and the note on the row
+says which one answered:
+
+1. a document this package ships for the listing, written by hand from the
+   documentation (:mod:`lab.store.bundled`);
+2. apis.guru's index of published documents, matched on the registered domain
+   of the listing's URLs *and* on its name -- a provider with forty documents
+   is not a match, one of its forty named like the listing is;
+3. the listing's own pages: the documentation URL, the links on it that look
+   like a specification, the root of a GitHub repository it points at;
+4. the well-known paths on its hosts.
+
+Two bases, kept apart on the row (``basis``):
 
 ``documented``
     An OpenAPI document was found and parsed. Authentication comes from its
@@ -33,6 +45,7 @@ plain one, outside the runtime's host allowlist and budget -- the same rule
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 from collections import Counter
@@ -42,7 +55,7 @@ from dataclasses import dataclass, replace
 from html import unescape
 from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 
@@ -50,7 +63,9 @@ from lab.bench.shape import format_label
 from lab.discover.analysis import MAX_SPEC_BYTES, DiscoveryError, analyse, parse_spec
 from lab.extract.heuristics import pagination_from_params
 from lab.extract.openapi import HTTP_METHODS
+from lab.runtime.auth import AuthMode
 from lab.runtime.client import USER_AGENT
+from lab.store import bundled
 from lab.store.catalog import fold
 
 DOCUMENTED = "documented"
@@ -68,9 +83,44 @@ WELL_KNOWN_PATHS: tuple[str, ...] = (
     "/swagger/v1/swagger.json", "/api/openapi.json", "/api/swagger.json",
 )
 
+#: apis.guru's directory of published OpenAPI documents, keyed by provider
+#: domain. Read once per pass; a document it names is somebody else's
+#: publication and is read the same way one linked from a documentation page is.
+APIS_GURU_INDEX = "https://api.apis.guru/v2/list.json"
+
+#: The formats a document's ``x-origin`` may declare for the provider's own copy
+#: to be worth fetching before apis.guru's. Anything else -- a Google discovery
+#: document, a Postman collection -- is only readable as the mirror's conversion.
+READABLE_ORIGINS: frozenset[str] = frozenset({"swagger", "openapi"})
+
+#: What a listing pointing at ``github.com/<org>/<repo>`` is tried for at the
+#: root of that repository.
+GITHUB_ROOT_FILES: tuple[str, ...] = (
+    "openapi.json", "openapi.yaml", "openapi.yml", "swagger.json", "swagger.yaml",
+)
+
+#: Second-level labels under which a registered domain is three labels long
+#: (``bcb.gov.br``, ``api.gov.uk``), so ``www.bcb.gov.br`` and ``dadosabertos.
+#: bcb.gov.br`` are the same provider and ``gov.br`` is nobody.
+_SECOND_LEVEL: frozenset[str] = frozenset({
+    "com", "co", "gov", "org", "net", "edu", "ac", "gob", "or", "go", "leg", "jus", "mil",
+})
+
+#: Words that name nothing when a listing's name is matched against a
+#: document's title: the generic ones, the domain labels, and the words a
+#: document's URL is made of.
+_STOP_WORDS: frozenset[str] = frozenset({
+    "api", "apis", "the", "and", "for", "rest", "web", "platform", "data", "open",
+    "service", "services", "com", "org", "net", "gov", "io", "uk", "br", "de", "fr",
+    "us", "www", "v1", "v2", "v3", "json", "yaml", "yml", "docs", "doc", "master",
+    "main", "raw", "assets", "spec", "specs", "swagger", "openapi", "dist", "blob",
+    "tree", "latest", "github", "githubusercontent", "pages", "version", "versions",
+    "developer", "developers", "cloud", "public", "official",
+})
+
 #: How many URLs one listing is allowed to cost. Enough for the seeds, the
-#: links a documentation page carries, and the well-known paths; a bound rather
-#: than a crawl.
+#: links a documentation page carries, what the index names, and the well-known
+#: paths; a bound rather than a crawl.
 MAX_CANDIDATES = 14
 #: How many links off one documentation page are followed.
 MAX_PAGE_LINKS = 6
@@ -233,9 +283,15 @@ def facts_from_spec(doc: Any, spec_url: str | None) -> Facts:
     style = pagination_from_params(sorted(p for p in params if p))
     formats = sorted({format_label(m) for m in media if m}) or None
     lowered = {m.lower().split(";", 1)[0] for m in media}
+    auth = _auth_of(analysis)
+    if auth is None and raw.get("security") == [] and not analysis.schemes:
+        # A document that declares no scheme and an *explicitly empty* top-level
+        # security requirement has said something: nothing is needed. One that
+        # simply omits both has not, and stays unknown.
+        auth = str(AuthMode.NONE)
     return Facts(
         basis=DOCUMENTED,
-        auth=_auth_of(analysis),
+        auth=auth,
         protocol="rest",
         pagination=(getattr(style, "value", None) or str(style)) if style else None,
         formats=tuple(formats) if formats else None,
@@ -328,6 +384,194 @@ def _dedupe(values: Iterable[str | None]) -> list[str]:
     return out
 
 
+def _with(note: str, remarks: Iterable[str]) -> str:
+    extra = [r for r in remarks if r]
+    return note + ("; " + "; ".join(extra) if extra else "")
+
+
+# ---------------------------------------------------------------------------
+# Looking a document up before searching for it
+# ---------------------------------------------------------------------------
+
+
+def registered_domain(host: str | None) -> str | None:
+    """``developer.twilio.com`` is ``twilio.com``; ``www.bcb.gov.br`` is ``bcb.gov.br``."""
+    if not host:
+        return None
+    labels = host.lower().strip(".").split(".")
+    if len(labels) < 2:
+        return None
+    if len(labels) >= 3 and labels[-2] in _SECOND_LEVEL:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+
+def name_words(text: str | None) -> set[str]:
+    """The words of a name that could identify an API. Folded; nothing generic."""
+    return {
+        w for w in re.findall(r"[a-z0-9]+", fold(text or ""))
+        if len(w) > 2 and w not in _STOP_WORDS
+    }
+
+
+@dataclass(frozen=True)
+class IndexEntry:
+    """One document apis.guru lists: whose it is, what it is called, where it is."""
+
+    key: str
+    domain: str
+    service: str
+    title: str | None
+    #: apis.guru's own copy, always an OpenAPI document.
+    mirror: str | None
+    #: The provider's own URL, when it is in a format this build reads.
+    origin: str | None
+
+    def words(self) -> set[str]:
+        """What this document is named: its title, its service, its origin's URL.
+
+        The origin's host is read without the provider's own domain labels, so
+        ``queimadas.dgi.inpe.br`` contributes ``queimadas`` and not ``inpe`` --
+        the provider matched on the domain already, and every one of its
+        documents would otherwise match every one of its listings.
+        """
+        found = name_words(self.title) | name_words(self.service.replace("_", " "))
+        if self.origin:
+            parts = urlsplit(self.origin)
+            skip = set((registered_domain(parts.hostname) or "").split("."))
+            found |= name_words(" ".join(
+                label for label in (parts.hostname or "").split(".") if label not in skip
+            ))
+            found |= name_words(unquote(parts.path))
+        return found
+
+    def candidates(self) -> list[str]:
+        """The provider's copy first, then apis.guru's. Either is the document."""
+        return _dedupe([self.origin, self.mirror])
+
+    def own(self) -> list[str]:
+        """The provider's own copy, when the index names one this build reads."""
+        return _dedupe([self.origin])
+
+    def copies(self) -> list[str]:
+        """apis.guru's copy: a third party's, tried after the provider's own paths."""
+        return _dedupe([self.mirror])
+
+
+def parse_index(raw: dict[str, Any]) -> dict[str, list[IndexEntry]]:
+    """apis.guru's ``list.json`` by provider domain, the preferred version of each."""
+    out: dict[str, list[IndexEntry]] = {}
+    for key, entry in raw.items():
+        if not isinstance(entry, dict):
+            continue
+        domain, _, service = str(key).partition(":")
+        versions = entry.get("versions") or {}
+        if not isinstance(versions, dict) or not versions:
+            continue
+        preferred = entry.get("preferred")
+        version = (
+            versions.get(preferred) if preferred in versions else next(iter(versions.values()))
+        )
+        if not isinstance(version, dict):
+            continue
+        info = version.get("info") or {}
+        origin: str | None = None
+        for item in info.get("x-origin") or []:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "")
+            if (str(item.get("format") or "").lower() in READABLE_ORIGINS
+                    and url.startswith(("http://", "https://"))):
+                origin = url
+                break
+        mirror = version.get("swaggerUrl") or version.get("swaggerYamlUrl")
+        out.setdefault(domain, []).append(IndexEntry(
+            key=str(key), domain=domain, service=service,
+            title=str(info.get("title") or "").strip() or None,
+            mirror=str(mirror) if mirror else None, origin=origin,
+        ))
+    return out
+
+
+def index_lookup(
+    index: dict[str, list[IndexEntry]], name: str | None, urls: Iterable[str | None],
+) -> tuple[list[IndexEntry], str | None]:
+    """The one document the index lists for this listing, or why none was taken.
+
+    Matched twice. The registered domain of the listing's URLs says which
+    provider; the listing's name says which of the provider's documents, and it
+    has to say it -- a provider with one document that is not named like the
+    listing is not a match either (``google.com`` lists one document, and it is
+    not the Maps API). Two documents named like the listing is an ambiguity,
+    reported and not resolved: picking one would be a guess dressed as a find.
+    Precision over yield, because a found document is one click from the shelf.
+    """
+    domains = sorted({
+        d for d in (registered_domain(urlsplit(u).hostname) for u in urls if u) if d
+    })
+    entries: list[IndexEntry] = []
+    for domain in domains:
+        for entry in index.get(domain, []):
+            if entry not in entries:
+                entries.append(entry)
+    if not entries:
+        return [], None
+    words = name_words(name)
+    hits = [e for e in entries if words & e.words()]
+    if len(hits) > 1:
+        # The provider's own name is on every one of its documents; among
+        # several, only the listing's other words can tell them apart. "Twilio
+        # Messaging" is one of Twilio's forty-four; "Twilio API" is none of them.
+        labels = {label for domain in domains for label in domain.split(".")}
+        distinct = words - labels
+        hits = [e for e in entries if distinct & e.words()] if distinct else []
+    where = ", ".join(domains)
+    if len(hits) == 1:
+        return hits, None
+    if not hits:
+        titles = "; ".join(f"{e.key}: {e.title or 'untitled'}" for e in entries[:3])
+        more = f" and {len(entries) - 3} more" if len(entries) > 3 else ""
+        return [], (
+            f"apis.guru lists {len(entries)} document(s) for {where} ({titles}{more}), "
+            f"none named like this listing"
+        )
+    named = ", ".join(h.key for h in hits[:4])
+    return [], (
+        f"apis.guru lists {len(hits)} documents for {where} named like this listing "
+        f"({named}); none taken, because choosing would be a guess"
+    )
+
+
+def github_candidates(url: str | None) -> list[str]:
+    """The conventional names at the root of a GitHub repository a listing points at."""
+    parts = urlsplit(url or "")
+    if parts.hostname not in ("github.com", "www.github.com"):
+        return []
+    segments = [s for s in parts.path.split("/") if s]
+    if len(segments) < 2 or segments[0] in (
+        "orgs", "topics", "search", "marketplace", "features", "settings", "login", "sponsors",
+    ):
+        return []
+    org, repo = segments[0], segments[1].removesuffix(".git")
+    return [
+        f"https://raw.githubusercontent.com/{org}/{repo}/HEAD/{name}"
+        for name in GITHUB_ROOT_FILES
+    ]
+
+
+def found_note(doc: Any, facts: Facts) -> str:
+    """What a found document is, in the words the queue shows."""
+    note = (
+        f"OpenAPI {doc.openapi_version}: "
+        f"{facts.title or 'untitled'}, {facts.operations} operation(s)"
+    )
+    if facts.servers:
+        note += f", served at {', '.join(facts.servers[:3])}"
+    else:
+        note += ", and it declares no servers"
+    return note
+
+
 # ---------------------------------------------------------------------------
 # The probe
 # ---------------------------------------------------------------------------
@@ -341,13 +585,19 @@ class Probe:
     threads :func:`prepare_all` runs, which is why the cache has a lock.
     """
 
-    def __init__(self, client: httpx.Client | None = None, *, timeout: float = 10.0) -> None:
+    def __init__(
+        self, client: httpx.Client | None = None, *, timeout: float = 10.0,
+        index_url: str | None = APIS_GURU_INDEX,
+    ) -> None:
         self._owned = client is None
         self._client = client or httpx.Client(
             timeout=timeout, headers={"User-Agent": USER_AGENT}, follow_redirects=True,
         )
         self._cache: dict[str, tuple[bytes | None, str, str | None]] = {}
         self._lock = threading.Lock()
+        self._index_url = index_url
+        self._index: dict[str, list[IndexEntry]] | None = None
+        self._index_note: str | None = None
 
     def close(self) -> None:
         if self._owned:
@@ -374,23 +624,88 @@ class Probe:
             self._cache[url] = result
         return result
 
+    def index(self) -> dict[str, list[IndexEntry]]:
+        """apis.guru's list, read once per probe and kept. Empty when it cannot be.
+
+        Empty is not an error for the pass: the listing's own pages are still
+        searched, and the note on a row nothing was found for says the index
+        was unreachable, so "not listed" and "could not ask" stay apart.
+        """
+        with self._lock:
+            if self._index is not None:
+                return self._index
+        index: dict[str, list[IndexEntry]] = {}
+        note: str | None = None
+        if self._index_url:
+            data, _media, error = self.fetch(self._index_url)
+            if data is None:
+                note = f"apis.guru could not be read ({error})"
+            else:
+                try:
+                    index = parse_index(json.loads(data.decode("utf-8")))
+                except (ValueError, UnicodeDecodeError, AttributeError) as exc:
+                    note = f"apis.guru's list could not be read ({type(exc).__name__})"
+        with self._lock:
+            self._index = index
+            self._index_note = note
+        return index
+
     def discover(
-        self, url: str | None, documentation_url: str | None, *, read_page: bool = True,
-        shared: bool = False,
+        self, url: str | None, documentation_url: str | None, *, name: str | None = None,
+        read_page: bool = True, shared: bool = False,
     ) -> Discovery:
         """Find the document, or say what was tried and read the page instead.
+
+        ``name`` is the listing's, and it is what lets a document be looked up
+        rather than searched for: apis.guru is asked for the listing's provider
+        and answers with a document named like the listing, or with nothing.
+        A repository the listing points at is tried at its root too. The order
+        is whose word comes first: the listing's own pages, then the provider's
+        own copy the index names, then the repository root and the well-known
+        paths on the provider's hosts, and apis.guru's mirror last -- a third
+        party's copy is the document only when the provider's own cannot be
+        had (Notion's openapi.json at a well-known path beats apis.guru's
+        conversion of Notion's Postman collection).
 
         ``shared`` is the portal case: the documentation URL is one that several
         listings point at, so a document found there -- or on that host's
         well-known paths -- describes the portal and not any one of them. Such a
         document is reported, by title, and **not** recorded as this listing's:
         building "Banco Central Pix" out of the open-data portal's own API would
-        be an API with the wrong name on it, which is worse than no API.
+        be an API with the wrong name on it, which is worse than no API. A
+        document the index named for this listing is not the portal's: it was
+        matched on the listing's name, and it is kept.
         """
         seeds = _dedupe([documentation_url, url])
         candidates = list(seeds)
+        # Where a candidate came from when it was not the listing's own pages;
+        # said in the note beside the document it finds.
+        via: dict[str, str] = {}
+        remarks: list[str] = []
+        entries: list[IndexEntry] = []
+        if name:
+            entries, why = index_lookup(self.index(), name, seeds)
+            for entry in entries:
+                for candidate in entry.own():
+                    if candidate not in candidates:
+                        candidates.append(candidate)
+                        via[candidate] = f"listed by apis.guru as {entry.key}"
+            if why:
+                remarks.append(why)
+            if self._index_note and not entries:
+                remarks.append(self._index_note)
+        for seed in seeds:
+            for candidate in github_candidates(seed):
+                if candidate not in candidates:
+                    candidates.append(candidate)
+                    via[candidate] = "at the root of the repository the listing points at"
         for origin in _dedupe(_origin(s) for s in seeds):
             candidates.extend(origin + path for path in WELL_KNOWN_PATHS)
+        for entry in entries:
+            for candidate in entry.copies():
+                if candidate not in candidates:
+                    candidates.append(candidate)
+                    via[candidate] = f"apis.guru's copy, listed as {entry.key}"
 
         tried: list[str] = []
         answered = 0
@@ -413,21 +728,18 @@ class Probe:
                     doc = None
                 if doc is not None:
                     facts = facts_from_spec(doc, candidate)
-                    if shared:
+                    if shared and candidate not in via:
                         note = (
                             f"the document at {candidate} is the portal's "
                             f"({facts.title or 'untitled'}), shared with other listings; "
                             f"not recorded as this API's"
                         )
-                        return Discovery(NOT_FOUND, None, note, None, tuple(tried))
-                    note = (
-                        f"OpenAPI {doc.openapi_version}: "
-                        f"{facts.title or 'untitled'}, {facts.operations} operation(s)"
-                    )
-                    if facts.servers:
-                        note += f", served at {', '.join(facts.servers[:3])}"
-                    else:
-                        note += ", and it declares no servers"
+                        return Discovery(
+                            NOT_FOUND, None, _with(note, remarks), None, tuple(tried)
+                        )
+                    note = found_note(doc, facts)
+                    if candidate in via:
+                        note += f"; {via[candidate]}"
                     return Discovery(FOUND, candidate, note, facts, tuple(tried))
                 continue
             if b"<" in data[:512]:
@@ -439,13 +751,13 @@ class Probe:
         facts = facts_from_page(page) if (read_page and page) else None
         if answered == 0:
             note = f"nothing answered at {len(tried)} URL(s)"
-            return Discovery(ERROR, None, note, None, tuple(tried))
+            return Discovery(ERROR, None, _with(note, remarks), None, tuple(tried))
         note = f"no OpenAPI document at {len(tried)} URL(s) tried"
         if facts is not None:
             note += "; the documentation page was read for hints"
         elif page is not None and not read_page:
             note += "; the documentation page is shared with other listings and was not read"
-        return Discovery(NOT_FOUND, None, note, facts, tuple(tried))
+        return Discovery(NOT_FOUND, None, _with(note, remarks), facts, tuple(tried))
 
 
 # ---------------------------------------------------------------------------
@@ -468,16 +780,25 @@ def prepare_listing(
     row = store_mod.listing(engine, key)
     if row is None:
         raise store_mod.StoreError(f"nothing in the Store is {key!r}")
-    owned = probe is None
-    probe = probe or Probe()
-    try:
-        portal = row.get("documentation_url") in (shared or set())
-        found = probe.discover(
-            row.get("url"), row.get("documentation_url"), read_page=not portal, shared=portal,
-        )
-    finally:
-        if owned:
-            probe.close()
+    shipped = bundled.bundled_for(key)
+    if shipped is not None:
+        # A document written by hand, from the documentation, by the people
+        # who ship the catalog. It is a document and the cells say so; whose
+        # word it is goes in the note, because that is what the owner
+        # approving it needs to know.
+        found = bundled_discovery(shipped)
+    else:
+        owned = probe is None
+        probe = probe or Probe()
+        try:
+            portal = row.get("documentation_url") in (shared or set())
+            found = probe.discover(
+                row.get("url"), row.get("documentation_url"), name=row.get("name"),
+                read_page=not portal, shared=portal,
+            )
+        finally:
+            if owned:
+                probe.close()
     note = found.note
     if found.status == FOUND and found.facts and found.facts.title:
         # A document on the right host with the wrong name on it is the thing
@@ -494,9 +815,21 @@ def prepare_listing(
     return {**store_mod.listing(engine, key), "discovery": found.to_json()}
 
 
+def bundled_discovery(uri: str) -> Discovery:
+    """What preparing a listing concludes when this package ships its document."""
+    data, _media = bundled.read_spec(uri)
+    doc = parse_spec(data)
+    facts = facts_from_spec(doc, None)
+    note = found_note(doc, facts) + (
+        f"; written by hand by the platform's maintainers from the documentation and "
+        f"shipped with the catalog ({uri}) — not the provider's own document"
+    )
+    return Discovery(FOUND, uri, note, facts, (uri,))
+
+
 def prepare_all(
     engine: Any, *, keys: Iterable[str] | None = None, workers: int = 8,
-    progress: Callable[[dict[str, Any]], None] | None = None,
+    progress: Callable[[dict[str, Any]], None] | None = None, timeout: float = 10.0,
 ) -> list[dict[str, Any]]:
     """Prepare every catalog listing, or the ones named. Threads, one probe."""
     from lab.store import registry as store_mod  # noqa: PLC0415
@@ -509,7 +842,7 @@ def prepare_all(
     if wanted is not None:
         rows = [r for r in rows if r["key"] in wanted]
     shared = shared_documentation(rows)
-    probe = Probe()
+    probe = Probe(timeout=timeout)
 
     def one(row: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -575,22 +908,32 @@ def write_catalog(engine: Any, path: Path) -> int:
 
 
 __all__ = [
+    "APIS_GURU_INDEX",
     "DOCUMENTED",
     "ERROR",
     "FOUND",
+    "GITHUB_ROOT_FILES",
     "HEURISTIC",
     "MAX_CANDIDATES",
     "NOT_FOUND",
     "WELL_KNOWN_PATHS",
     "Discovery",
     "Facts",
+    "IndexEntry",
     "Probe",
+    "bundled_discovery",
     "facts_from_page",
     "facts_from_spec",
+    "found_note",
+    "github_candidates",
+    "index_lookup",
+    "name_words",
     "page_links",
     "page_text",
+    "parse_index",
     "prepare_all",
     "prepare_listing",
+    "registered_domain",
     "shared_documentation",
     "write_catalog",
 ]

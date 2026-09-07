@@ -115,6 +115,22 @@ def _url(value: str) -> str | None:
     return text
 
 
+def _spec_url(value: str) -> str | None:
+    """The ``OpenAPI`` column: a URL, or the name of a document this package ships.
+
+    ``bundled:<file>`` is a document under ``lab/store/specs/``, written by hand
+    from the provider's documentation -- see :mod:`lab.store.bundled`. Only that
+    column accepts the form; a website or a documentation page is always a URL.
+    """
+    text = _cell(value)
+    if text is None:
+        return None
+    text = text.strip("<>").strip()
+    if text.startswith("bundled:"):
+        return text
+    return _url(text)
+
+
 def _flag(value: str) -> bool | None:
     """``yes``/``no`` to a boolean; anything else stays unknown."""
     text = _cell(value)
@@ -306,6 +322,14 @@ def parse_catalog(text: str, *, name: str = "catalog") -> Catalog:
             continue
         keys.add(key)
         difficulty = _cell(values["difficulty"])
+        spec_url = _spec_url(values["spec_url"])
+        basis = _basis(values["basis"])
+        if basis == "documented" and not spec_url:
+            # A document's word with no document named is a portal's document
+            # read as this listing's -- what a pass before the shared-page rule
+            # did to nine rows. The cells stay, as the catalog's word; the claim
+            # that a document said them does not.
+            basis = None
         entries.append(CatalogEntry(
             key=key,
             name=display,
@@ -324,8 +348,8 @@ def parse_catalog(text: str, *, name: str = "catalog") -> Catalog:
             suggested_project=_cell(values["suggested_project"]),
             difficulty=difficulty,
             difficulty_level=_level(difficulty),
-            spec_url=_url(values["spec_url"]),
-            basis=_basis(values["basis"]),
+            spec_url=spec_url,
+            basis=basis,
             section=section_name,
         ))
         regions[region] = regions.get(region, 0) + 1

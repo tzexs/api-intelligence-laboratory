@@ -1,0 +1,122 @@
+# Written by hand by Forge API's maintainers from the provider's documentation
+# (https://viacep.com.br), 2026-09-07. ViaCEP publishes no OpenAPI document.
+# This one names the server, the lookups the documentation describes, and the
+# absence of authentication; nothing the documentation does not state is
+# claimed. Delete it the day the provider publishes its own -- preparation
+# reads this file first.
+openapi: 3.0.3
+info:
+  title: ViaCEP
+  version: '1'
+  description: >-
+    Brazilian postal codes (CEP) to addresses, and addresses to postal codes.
+    A code that does not exist answers 200 with {"erro": true}; a malformed
+    one answers 400. Hand-written minimal description; see the comment at the
+    top of the file.
+  contact:
+    url: https://viacep.com.br
+servers:
+  - url: https://viacep.com.br/ws
+# No credential of any kind: the documentation describes an open API.
+security: []
+paths:
+  /{cep}/json/:
+    get:
+      operationId: getAddressByCep
+      summary: The address of one postal code, as JSON
+      parameters:
+        - name: cep
+          in: path
+          required: true
+          description: Eight digits, with or without the hyphen.
+          schema:
+            type: string
+            pattern: '^[0-9]{5}-?[0-9]{3}$'
+            example: '01001000'
+      responses:
+        '200':
+          description: 'The address, or {"erro": true} when no such code exists'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Address'
+        '400':
+          description: The code is malformed
+  /{cep}/xml/:
+    get:
+      operationId: getAddressByCepXml
+      summary: The address of one postal code, as XML
+      parameters:
+        - name: cep
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9]{5}-?[0-9]{3}$'
+      responses:
+        '200':
+          description: The address
+          content:
+            application/xml:
+              schema:
+                type: string
+  /{uf}/{cidade}/{logradouro}/json/:
+    get:
+      operationId: searchCepByAddress
+      summary: The postal codes matching a street in a city
+      description: The city and the street need at least three characters each.
+      parameters:
+        - name: uf
+          in: path
+          required: true
+          description: Two-letter state abbreviation.
+          schema:
+            type: string
+            example: SP
+        - name: cidade
+          in: path
+          required: true
+          schema:
+            type: string
+            example: São Paulo
+        - name: logradouro
+          in: path
+          required: true
+          schema:
+            type: string
+            example: Praça da Sé
+      responses:
+        '200':
+          description: The matching addresses, at most fifty
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Address'
+        '400':
+          description: A part of the address is too short
+components:
+  schemas:
+    Address:
+      type: object
+      properties:
+        cep:
+          type: string
+        logradouro:
+          type: string
+        complemento:
+          type: string
+        bairro:
+          type: string
+        localidade:
+          type: string
+        uf:
+          type: string
+        ibge:
+          type: string
+          description: The municipality's IBGE code
+        ddd:
+          type: string
+        siafi:
+          type: string

@@ -1,0 +1,182 @@
+# Written by hand by Forge API's maintainers from the provider's documentation
+# (https://servicodados.ibge.gov.br/api/docs/localidades), 2026-09-07. IBGE
+# publishes no OpenAPI document for this API. This one names the servers, the
+# operations most pipelines start from, and the absence of authentication;
+# nothing the documentation does not state is claimed. Delete it the day IBGE
+# publishes its own -- preparation reads this file first.
+openapi: 3.0.3
+info:
+  title: IBGE Localidades API
+  version: v1
+  description: >-
+    Brazil's official territorial divisions -- regions, states, mesoregions,
+    microregions, municipalities and districts -- with their IBGE codes.
+    Hand-written minimal description; see the comment at the top of the file.
+  contact:
+    url: https://servicodados.ibge.gov.br/api/docs/localidades
+servers:
+  - url: https://servicodados.ibge.gov.br/api/v1/localidades
+# No credential of any kind: the documentation describes an open API.
+security: []
+paths:
+  /regioes:
+    get:
+      operationId: listRegions
+      summary: The five macro-regions
+      parameters:
+        - name: orderBy
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [id, nome]
+      responses:
+        '200':
+          description: One object per region
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Regiao'
+  /estados:
+    get:
+      operationId: listStates
+      summary: Every state and the Federal District
+      parameters:
+        - name: orderBy
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [id, sigla, nome]
+      responses:
+        '200':
+          description: One object per state
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Estado'
+  /estados/{UF}:
+    get:
+      operationId: getState
+      summary: One state, by IBGE code or two-letter abbreviation
+      parameters:
+        - name: UF
+          in: path
+          required: true
+          description: The state's IBGE code (35) or abbreviation (SP). Several may be given separated by "|".
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Estado'
+  /estados/{UF}/municipios:
+    get:
+      operationId: listMunicipalitiesOfState
+      summary: The municipalities of one state
+      parameters:
+        - name: UF
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: orderBy
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [id, nome]
+      responses:
+        '200':
+          description: One object per municipality
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Municipio'
+  /municipios/{municipio}:
+    get:
+      operationId: getMunicipality
+      summary: One municipality, by its seven-digit IBGE code
+      parameters:
+        - name: municipio
+          in: path
+          required: true
+          description: The municipality's IBGE code (3550308 is São Paulo). Several may be given separated by "|".
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The municipality
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Municipio'
+  /municipios/{municipio}/distritos:
+    get:
+      operationId: listDistrictsOfMunicipality
+      summary: The districts of one municipality
+      parameters:
+        - name: municipio
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: One object per district
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: integer
+                    nome:
+                      type: string
+components:
+  schemas:
+    Regiao:
+      type: object
+      properties:
+        id:
+          type: integer
+        sigla:
+          type: string
+        nome:
+          type: string
+    Estado:
+      type: object
+      properties:
+        id:
+          type: integer
+        sigla:
+          type: string
+        nome:
+          type: string
+        regiao:
+          $ref: '#/components/schemas/Regiao'
+    Municipio:
+      type: object
+      properties:
+        id:
+          type: integer
+        nome:
+          type: string
+        microrregiao:
+          type: object
+          properties:
+            id:
+              type: integer
+            nome:
+              type: string

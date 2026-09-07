@@ -109,6 +109,10 @@ RULES: tuple[Rule, ...] = (
     _rule(W, "store/*/prepare", PlatformCapability.CURATE_STORE),
     _rule(W, "store/*/approve", PlatformCapability.CURATE_STORE),
     _rule(W, "store/*/decline", PlatformCapability.CURATE_STORE),
+    # Building a catalog entry by hand, from the queue, is approving it: the
+    # API it creates is vouched for and the listing becomes its. Reading what
+    # the form would start from is a read, and falls through to the catch-all.
+    _rule(W, "store/*/build", PlatformCapability.CURATE_STORE),
 
     # -- the Store -----------------------------------------------------------
     #

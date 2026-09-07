@@ -1784,7 +1784,10 @@ const LIBRARY_BLURB = {
     + 'endpoints to call. Prepare finds an entry\'s OpenAPI document and reads '
     + 'off what the catalog left as "Varies"; Approve builds the API from that '
     + 'document — the hosts it declares are what you approve — and puts it in '
-    + 'the Store. `bench store prepare` does the finding for the whole catalog.',
+    + 'the Store. `bench store prepare` does the finding for the whole catalog. '
+    + 'Build it by hand takes an entry no document describes: the base URL and '
+    + 'the first endpoints are yours to type, the rest is filled from what the '
+    + 'queue knows.',
 };
 
 /** The application's owner, or the local operator with nobody else here. */
@@ -1830,6 +1833,7 @@ const PREPARATION_LABELS = {
 const BASIS_LABELS = {
   documented: 'from the OpenAPI document',
   heuristic: 'from words on the documentation page',
+  operator: 'described by hand — an operator\'s assertion',
   unknown: 'the catalog\'s own word',
 };
 
@@ -2170,6 +2174,7 @@ function listingMenu(a, tab) {
     items.push({ label: 'Open its endpoints →', onclick: () => selectApi(a.api_id) });
   } else {
     items.push({ label: 'Build it from its documentation →', onclick: () => showNewApiFor(a) });
+    items.push({ label: 'Build it by hand →', onclick: () => showManualApiFor(a) });
   }
 
   if (a.held) {
@@ -2229,7 +2234,12 @@ function reviewActions(a) {
     });
   }
   if (!corpus) {
-    items.push({ label: 'Build it by hand →', onclick: () => showNewApiFor(a) });
+    items.push({
+      label: 'Build it by hand →',
+      note: 'you type the base URL and the first endpoints; the rest is filled from the queue',
+      onclick: () => showManualApiFor(a),
+    });
+    items.push({ label: 'Build it from a document →', onclick: () => showNewApiFor(a) });
   }
   return items;
 }
@@ -2450,6 +2460,9 @@ async function showListingInfo(key) {
       corpus ? null
         : el('button', { class: 'btn', onclick: () => showNewApiFor(a) },
           'Build it from its documentation →'),
+      corpus ? null
+        : el('button', { class: 'btn', onclick: () => showManualApiFor(a) },
+          'Build it by hand →'),
       el('button', { class: 'btn ghost', onclick: back },
         a.held ? '← My library' : '← Store'))));
 }
@@ -2473,6 +2486,22 @@ function showNewApiFor(a) {
         a.documentation_url),
       '. Paste the specification URL above, or upload the file.'));
   }
+}
+
+/** Describe by hand, starting from what the queue knows about a catalog entry.
+ *
+ *  The server says what the form starts from — `/api/store/<key>/build` — so
+ *  the id it proposes is one the corpus does not have yet, and the
+ *  authentication it fills in carries its basis. */
+async function showManualApiFor(a) {
+  let build;
+  try {
+    build = await api(`/api/store/${encodeURIComponent(a.key)}/build`);
+  } catch (e) {
+    if (!e.unauthorized) toast(e.message, { sticky: true });
+    return;
+  }
+  showManualApi(build);
 }
 
 async function libraryAction(a, action, prompt_for = null) {
@@ -6064,20 +6093,55 @@ function addApiTabs(active) {
     }, 'Describe by hand'));
 }
 
-/** Create an API from what a person knows, with no document to read. */
-function showManualApi() {
+/** Create an API from what a person knows, with no document to read.
+ *
+ *  `build` is a catalog entry from the Store, as `/api/store/<key>/build`
+ *  describes it: everything the queue knows is filled in beside where it came
+ *  from, and the two things it never knows — where requests go, and what the
+ *  operations are — are left for the person. The application's owner building
+ *  one this way vouches for it and the listing becomes its; anybody else gets
+ *  an API of their own, with the same fields filled in. */
+function showManualApi(build = null) {
   $('#welcome').hidden = true;
   const ws = $('#workspace');
   ws.hidden = false;
+  const owner = Boolean(build) && canCurate();
+  const auth = (build && build.auth) || {};
 
   const f = {};
-  const field = (id, label, placeholder, note, value = '') => {
-    f[id] = el('input', { type: 'text', id: `ma-${id}`, placeholder, value });
+  const row = (id, label, control, note) => {
+    f[id] = control;
     return [
       el('label', { for: `ma-${id}` }, label),
-      el('div', {}, f[id], note ? el('div', { class: 'field-note dim' }, note) : null),
+      el('div', {}, control, note ? el('div', { class: 'field-note dim' }, note) : null),
     ];
   };
+  const field = (id, label, placeholder, note, value = '', extra = {}) => row(id, label,
+    el('input', { type: 'text', id: `ma-${id}`, placeholder, value: value || '', ...extra }),
+    note);
+  const select = (id, label, options, value, note) => row(id, label,
+    el('select', { id: `ma-${id}` }, ...options.map(([v, text]) =>
+      el('option', { value: v, selected: v === value ? '' : null }, text))),
+    note);
+
+  // The hosts follow the base URL until somebody edits them by hand: the one
+  // host requests go to is the usual answer, and typing it twice is how a typo
+  // gets into an allowlist.
+  let hostsTouched = false;
+  const syncHosts = () => {
+    if (hostsTouched) return;
+    try { f.hosts.value = new URL(f.base_url.value.trim()).hostname; } catch (e) { /* not a URL yet */ }
+  };
+
+  /** `GET /v1/things  a summary`, one per line. */
+  const endpointLines = () => f.endpoints.value.split('\n')
+    .map((line) => line.trim()).filter(Boolean)
+    .map((line) => {
+      const m = line.match(/^([A-Za-z]+)\s+(\S+)(?:\s+(.*))?$/);
+      return m
+        ? { method: m[1].toUpperCase(), path: m[2], summary: m[3] || null }
+        : { method: 'GET', path: line, summary: null };
+    });
 
   const submit = async () => {
     const v = (k) => (f[k] ? f[k].value.trim() : '');
@@ -6087,38 +6151,85 @@ function showManualApi() {
     if (!$('#ma-approve').checked) {
       toast('Approve the hosts this API may contact before creating it.'); return;
     }
+    const payload = {
+      api_id: v('api_id'),
+      name: v('name'),
+      provider: v('provider') || 'unknown',
+      base_url: v('base_url'),
+      allowed_hosts: v('hosts').split(',').map((h) => h.trim()).filter(Boolean),
+      tier: 'C',
+      auth_mode: v('auth_mode') || 'none',
+      auth_header_name: v('auth_header') || null,
+      auth_query_param: v('auth_query') || null,
+      auth_secret_ref: v('auth_secret') || null,
+      auth_required: false,
+      documentation_url: v('documentation_url') || null,
+      max_requests: Number(v('max_requests')) || 20,
+      min_interval_seconds: Number(v('interval')) || 1.0,
+      notes: v('notes') || null,
+      approved_hosts: true,
+    };
+    const endpoints = endpointLines();
     try {
-      const created = await post('/api/apis/manual', {
-        api_id: v('api_id'),
-        name: v('name'),
-        provider: v('provider') || 'unknown',
-        base_url: v('base_url'),
-        allowed_hosts: v('hosts').split(',').map((h) => h.trim()).filter(Boolean),
-        tier: 'C',
-        auth_mode: 'none',
-        max_requests: Number(v('max_requests')) || 20,
-        min_interval_seconds: Number(v('interval')) || 1.0,
-        notes: v('notes') || null,
-        approved_hosts: true,
-        project: S.projectId,
-      });
+      if (owner) {
+        const result = await post(`/api/store/${encodeURIComponent(build.key)}/build`,
+          { ...payload, endpoints });
+        const n = ((result.created || {}).endpoints || []).length;
+        toast(n
+          ? `${result.name} is in the Store with ${n} endpoint${n === 1 ? '' : 's'}.`
+          : `${result.name} is built and vouched for. It reaches the shelf when it has an `
+            + 'endpoint — add one from its endpoints screen.', { sticky: !n });
+        await showListingInfo(build.key);
+        return;
+      }
+      const created = await post('/api/apis/manual', { ...payload, project: S.projectId });
+      for (const ep of endpoints) {
+        await post(`/api/apis/${encodeURIComponent(created.api_id)}/endpoints`, ep);
+      }
       if (S.projectId) {
         S.project = await api(`/api/projects/${S.projectId}`);
         renderProjectNav();
       }
-      toast(`API "${created.name}" created. Add its endpoints by hand.`);
+      toast(`API "${created.name}" created.`
+        + (endpoints.length ? ` ${endpoints.length} endpoint(s) described by hand.`
+          : ' Add its endpoints by hand.'));
       await selectApi(created.api_id);
     } catch (e) {
-      toast(e.message);
+      toast(e.message, { sticky: true });
     }
   };
 
+  const link = (url) => el('a', { href: url, target: '_blank', rel: 'noopener' }, url);
+  const fromStore = build ? el('div', { class: 'banner info' },
+    el('b', {}, `From the Store: ${build.name}`),
+    ' What the queue knows is filled in. The base URL is not: the catalog\'s website (',
+    build.url ? link(build.url) : 'none',
+    ') is where people read about this API, not where requests are sent. The '
+    + 'documentation says where that is: ',
+    build.documentation_url ? link(build.documentation_url) : 'no documentation URL',
+    owner ? '. Building it here vouches for it, and the listing becomes this API\'s.'
+      : '. The API you build here is yours; the Store\'s owner decides what the Store offers.')
+    : null;
+
+  const authNote = build
+    ? `The listing says ${auth.listing_says ? `"${auth.listing_says}"` : 'nothing'}`
+      + ` (${auth.basis_words || BASIS_LABELS.unknown})${auth.note ? ` — ${auth.note}` : ''}.`
+    : 'How a credential travels. It is named by reference below; the value is read from '
+      + 'the environment at request time and never enters this form.';
+
+  const endpointsBox = el('textarea', {
+    id: 'ma-endpoints', rows: 4, class: 'endpoint-lines',
+    placeholder: 'GET /v1/things  a summary\nGET /v1/things/{id}',
+  });
+
   ws.replaceChildren(el('div', { class: 'workspace' },
     el('div', { class: 'ws-head' },
-      el('div', { class: 'ws-title' }, 'Describe an API by hand'),
-      el('div', { class: 'ws-sub' },
-        S.projectId ? `to ${S.project ? S.project.name : S.projectId}` : 'to the corpus')),
-    addApiTabs('manual'),
+      el('div', { class: 'ws-title' }, build ? `Build ${build.name} by hand` : 'Describe an API by hand'),
+      el('div', { class: 'ws-sub' }, build
+        ? (owner ? `from the Store's queue · ${build.key}` : `from the Store · ${build.key}`)
+        : (S.projectId ? `to ${S.project ? S.project.name : S.projectId}` : 'to the corpus'))),
+    build ? null : addApiTabs('manual'),
+    fromStore,
     el('p', { class: 'muted' },
       'For an API with no OpenAPI document — a SOAP service, an undocumented '
       + 'partner endpoint, anything a person knows and no file describes. '
@@ -6126,25 +6237,53 @@ function showManualApi() {
       + 'never gets mistaken later for something a provider stated.'),
     el('div', { class: 'grid' },
       ...field('api_id', 'API id *', 'yardi_residentdata',
-        'Lowercase letters, digits and underscores. Becomes corpus/<id>/.'),
-      ...field('name', 'Name *', 'Yardi ResidentData'),
-      ...field('provider', 'Provider', 'yardi'),
-      ...field('base_url', 'Base URL *', 'https://www.yardiasp.com'),
-      ...field('hosts', 'Allowed hosts', 'www.yardiasp.com',
+        'Lowercase letters, digits and underscores. Becomes corpus/<id>/.',
+        build ? build.api_id : ''),
+      ...field('name', 'Name *', 'Yardi ResidentData', null, build ? build.name : ''),
+      ...field('provider', 'Provider', 'yardi', null, build ? build.provider : ''),
+      ...field('base_url', 'Base URL *', 'https://api.example.com',
+        build ? 'Read it off the documentation. Requests are sent here; nothing else on this '
+          + 'screen decides that.' : null,
+        '', { oninput: syncHosts }),
+      ...field('hosts', 'Allowed hosts', 'api.example.com',
         'Comma separated. The only hosts a request may ever be sent to; '
-        + 'anything else fails closed.'),
+        + 'anything else fails closed.', '', { oninput: () => { hostsTouched = true; } }),
+      ...field('documentation_url', 'Documentation', 'https://developer.example.com/docs',
+        null, build ? (build.documentation_url || '') : ''),
+      ...select('auth_mode', 'Authentication', [
+        ['none', 'none — sent unauthenticated'],
+        ['api_key_header', 'API key in a header'],
+        ['api_key_query', 'API key in a query parameter'],
+        ['bearer', 'bearer token'],
+      ], auth.mode || 'none', authNote),
+      ...field('auth_header', 'Header name', 'X-API-Key',
+        'For an API key in a header. Authorization for a bearer token.',
+        auth.header_name || ''),
+      ...field('auth_query', 'Query parameter', 'api_key',
+        'For an API key in the query string.', auth.query_param || ''),
+      ...field('auth_secret', 'Credential reference', 'my_api/api-key',
+        'A reference, never a value: resolved from the environment at request time.',
+        auth.secret_ref || ''),
       ...field('max_requests', 'Request budget', '20',
         'The run aborts at this many rather than throttling.', '20'),
       ...field('interval', 'Min seconds between requests', '1.0', '', '1.0'),
-      ...field('notes', 'Notes', 'SOAP. Credentials travel inside the envelope.')),
+      ...field('notes', 'Notes', 'SOAP. Credentials travel inside the envelope.',
+        null, build ? build.notes : ''),
+      ...row('endpoints', 'First endpoints', endpointsBox,
+        'One per line: METHOD /path, then a summary if you like. Each becomes an '
+        + 'endpoint described by hand; more can be added from the endpoints screen.'
+        + (owner ? ' With at least one the API is on the shelf; with none it waits in '
+          + 'the queue as "needs endpoints".' : ''))),
     el('label', { class: 'approve' },
       el('input', { type: 'checkbox', id: 'ma-approve' }),
       ' I have read the hosts above and approve them for runtime execution'),
     learnPanel(['protocol', 'authentication', 'credentials', 'hosts', 'budget'],
       { title: 'New to this? What each of these decides' }),
     el('div', { class: 'actions' },
-      el('button', { class: 'btn primary', onclick: submit }, 'Create API'),
-      el('button', { class: 'btn ghost', onclick: () => showAddApi() }, 'Cancel'))));
+      el('button', { class: 'btn primary', onclick: submit },
+        owner ? 'Build it and vouch for it' : 'Create API'),
+      el('button', { class: 'btn ghost', onclick: () => (build ? showListingInfo(build.key) : showAddApi()) },
+        'Cancel'))));
 }
 
 /** Add an API already held here. A reference; nothing is copied. */

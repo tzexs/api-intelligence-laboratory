@@ -1,0 +1,269 @@
+# Written by hand by Forge API's maintainers from the provider's documentation
+# (https://brasilapi.com.br/docs), 2026-09-07. BrasilAPI's documentation is a
+# rendered page and no OpenAPI document is published at a stable address. This
+# one names the server, the endpoints most pipelines start from, and the
+# absence of authentication; nothing the documentation does not state is
+# claimed. Delete it the day the provider publishes its own -- preparation
+# reads this file first.
+openapi: 3.0.3
+info:
+  title: BrasilAPI
+  version: '1'
+  description: >-
+    A community-run gateway to Brazilian public data: postal codes, company
+    registrations (CNPJ), banks, area codes, holidays, IBGE codes, interest
+    rates. Hand-written minimal description; see the comment at the top of
+    the file.
+  contact:
+    url: https://brasilapi.com.br/docs
+servers:
+  - url: https://brasilapi.com.br/api
+# No credential of any kind: the documentation describes an open API.
+security: []
+paths:
+  /cep/v1/{cep}:
+    get:
+      operationId: getCepV1
+      summary: The address of one postal code
+      parameters:
+        - name: cep
+          in: path
+          required: true
+          schema:
+            type: string
+            example: '01001000'
+      responses:
+        '200':
+          description: The address
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cep'
+        '404':
+          description: No such postal code
+  /cep/v2/{cep}:
+    get:
+      operationId: getCepV2
+      summary: The address of one postal code, with coordinates when known
+      parameters:
+        - name: cep
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The address, and a location block
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cep'
+        '404':
+          description: No such postal code
+  /cnpj/v1/{cnpj}:
+    get:
+      operationId: getCompanyByCnpj
+      summary: The public registration of one company
+      parameters:
+        - name: cnpj
+          in: path
+          required: true
+          description: Fourteen digits.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The registration
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: No such registration
+  /banks/v1:
+    get:
+      operationId: listBanks
+      summary: Every bank with a compensation code
+      responses:
+        '200':
+          description: One object per bank
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Bank'
+  /banks/v1/{code}:
+    get:
+      operationId: getBank
+      summary: One bank, by compensation code
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: The bank
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Bank'
+        '404':
+          description: No such code
+  /ddd/v1/{ddd}:
+    get:
+      operationId: getAreaCode
+      summary: The state and cities of one telephone area code
+      parameters:
+        - name: ddd
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: The state and its cities under that code
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state:
+                    type: string
+                  cities:
+                    type: array
+                    items:
+                      type: string
+        '404':
+          description: No such area code
+  /feriados/v1/{ano}:
+    get:
+      operationId: listNationalHolidays
+      summary: The national holidays of one year
+      parameters:
+        - name: ano
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: One object per holiday
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    date:
+                      type: string
+                    name:
+                      type: string
+                    type:
+                      type: string
+  /ibge/uf/v1:
+    get:
+      operationId: listStates
+      summary: Every state, with its IBGE code
+      responses:
+        '200':
+          description: One object per state
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+  /ibge/municipios/v1/{siglaUF}:
+    get:
+      operationId: listMunicipalitiesOfState
+      summary: The municipalities of one state
+      parameters:
+        - name: siglaUF
+          in: path
+          required: true
+          schema:
+            type: string
+            example: SP
+        - name: providers
+          in: query
+          required: false
+          description: Which upstream source to read, comma separated (dados-abertos-br, gov, wikipedia).
+          schema:
+            type: string
+      responses:
+        '200':
+          description: One object per municipality
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    nome:
+                      type: string
+                    codigo_ibge:
+                      type: string
+  /taxas/v1:
+    get:
+      operationId: listRates
+      summary: The current official interest and inflation rates
+      responses:
+        '200':
+          description: One object per rate
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    nome:
+                      type: string
+                    valor:
+                      type: number
+  /cambio/v1/moedas:
+    get:
+      operationId: listExchangeCurrencies
+      summary: The currencies the exchange-rate endpoints know
+      responses:
+        '200':
+          description: One object per currency
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+components:
+  schemas:
+    Cep:
+      type: object
+      properties:
+        cep:
+          type: string
+        state:
+          type: string
+        city:
+          type: string
+        neighborhood:
+          type: string
+        street:
+          type: string
+        service:
+          type: string
+    Bank:
+      type: object
+      properties:
+        ispb:
+          type: string
+        name:
+          type: string
+        code:
+          type: integer
+        fullName:
+          type: string

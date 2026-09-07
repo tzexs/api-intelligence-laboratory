@@ -144,9 +144,12 @@ The workbench also carries a **Store**: APIs that are ready to call and vouched
 for by the application's owner, searchable and filterable, with one button that
 puts one in your own library. A catalog of 496 candidates across Brazil, Europe
 and the United States (`lab/store/catalogs/`) feeds the owner's review queue;
-`bench store prepare` finds each one's OpenAPI document and reads off what the
-catalog left blank, `bench store approve` builds it. Who holds what is the
-first thing this repository records in the database rather than in a file —
+`bench store prepare` finds each one's OpenAPI document — one shipped with the
+catalog, one apis.guru lists, one on its own pages — and reads off what the
+catalog left blank; `bench store approve` builds it, and `bench store build`
+builds an entry no document describes from what the queue knows plus a base
+URL and the first endpoints typed by the owner. Who holds what is the first
+thing this repository records in the database rather than in a file —
 [workbench.md §14](docs/workbench.md#14-the-store-and-my-library) says why.
 
 ```bash

@@ -1,0 +1,608 @@
+"""More than one door into the Store.
+
+Proposal 0011: an OpenAPI document found on the listing's own pages is one way
+an entry becomes ready, and it covered 13 of 496. Four claims here, one per
+door, and a fifth that holds over all of them.
+
+**A document is looked up before it is searched for.** apis.guru is asked for
+the listing's provider and answers with a document named like the listing, or
+with nothing -- a provider with one document that is not named like the
+listing is not a match. A repository the listing points at is tried at its
+root. Both are somebody else's publication, and the note says so.
+
+**A document this package ships is a document.** Written by hand from the
+provider's documentation, it prepares as ``documented``, is approved through
+the same path a found one is, and is recorded as a *local* source, because
+there is no URL to go back to. The note says whose word it is.
+
+**An entry can be built by hand from the queue, pre-filled.** What the queue
+knows -- name, documentation, authentication with its basis -- is on the form;
+the base URL and the endpoints are typed. The API is vouched for and the
+listing becomes its, on the shelf when it has an endpoint and in the queue
+when it has none. The owner's act, in the route table.
+
+**Nothing derives where requests go from where the documentation is.** Every
+door either takes servers from a document or takes a base URL from a person.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+import yaml
+from fastapi.testclient import TestClient
+from typer.testing import CliRunner
+
+from lab.access.permissions import Capability
+from lab.access.permissions import PlatformCapability as P
+from lab.bench.cli import app as cli
+from lab.discover.analysis import parse_spec
+from lab.store import build as build_mod
+from lab.store import bundled as bundled_mod
+from lab.store import prepare as prepare_mod
+from lab.store import registry as store_mod
+from lab.store.catalog import bundled_catalogs, load_catalog
+from lab.workbench.app import create_app
+from lab.workbench.authorisation import capability_for
+
+pytest.importorskip("sqlalchemy")
+
+BASE = "https://api.demo.invalid"
+
+API_YAML = {
+    "id": "demo", "provider": "Demo", "name": "Demo API", "tier": "A",
+    "base_url": BASE, "allowed_hosts": ["api.demo.invalid"],
+    "auth": {"mode": "none", "required": False},
+    "budget": {"max_requests": 30, "min_interval_seconds": 0.0},
+}
+
+VERCEL_DOCS = "https://vercel.invalid/docs"
+VERCEL_ORIGIN = "https://openapi.vercel.invalid/spec.json"
+VERCEL_MIRROR = "https://api.apis.guru/v2/specs/vercel.invalid/1/openapi.json"
+MAPS_DOCS = "https://maps.provider.invalid/"
+REPO = "https://github.com/acme/repo"
+REPO_SPEC = "https://raw.githubusercontent.com/acme/repo/HEAD/openapi.json"
+SHIPPED_DOCS = "https://portal.shipped.invalid/"
+TYPED_SITE = "https://www.typed.invalid/"
+TYPED_DOCS = "https://www.typed.invalid/docs"
+
+#: Names no bundled row has, so a test catalog cannot rewrite a real listing.
+DOORS_CATALOG = f"""
+# Doors
+
+## Europe
+
+| API | Region | Category | URL | Documentation | Auth | Free/Paid | Rate limit | REST/GraphQL | JSON/XML/CSV | Pagination | Webhook | Streaming | Suggested project | Difficulty |
+|-----|--------|----------|-----|---------------|------|-----------|------------|--------------|--------------|------------|---------|-----------|-------------------|------------|
+| Vercel Test API | Europe | Developer tools | <{VERCEL_DOCS}> | <{VERCEL_DOCS}> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Deploy pipeline | 2 — Basic |
+| Maps Test API | Europe | Geo | <{MAPS_DOCS}> | <{MAPS_DOCS}> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Geocoding | 2 — Basic |
+| Repo Test API | Europe | Developer tools | <{REPO}> | <{REPO}> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Catalog | 2 — Basic |
+| Shipped Test API | Europe | Government | <{SHIPPED_DOCS}> | <{SHIPPED_DOCS}> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Open data | 3 — Intermediate |
+| Typed Test API | Europe | Finance | <{TYPED_SITE}> | <{TYPED_DOCS}> | API key | Free | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Rates | 3 — Intermediate |
+"""
+
+VERCEL, MAPS, REPO_KEY = "vercel-test-api", "maps-test-api", "repo-test-api"
+SHIPPED, TYPED = "shipped-test-api", "typed-test-api"
+
+
+def _spec(title: str, server: str) -> dict:
+    return {
+        "openapi": "3.0.1",
+        "info": {"title": title, "version": "1"},
+        "servers": [{"url": server}],
+        "paths": {"/things": {"get": {
+            "operationId": "listThings",
+            "responses": {"200": {"description": "ok", "content": {"application/json": {}}}},
+        }}},
+    }
+
+
+INDEX = {
+    "vercel.invalid": {"preferred": "1", "versions": {"1": {
+        "info": {"title": "Vercel Test API",
+                 "x-origin": [{"format": "openapi", "url": VERCEL_ORIGIN}]},
+        "swaggerUrl": VERCEL_MIRROR,
+    }}},
+    # One document, and it is not the Maps API: `google.com` in the real index.
+    "provider.invalid": {"preferred": "3", "versions": {"3": {
+        "info": {"title": "Travel Partner API",
+                 "x-origin": [{"format": "google", "url": "https://travel.provider.invalid/$discovery"}]},
+        "swaggerUrl": "https://api.apis.guru/v2/specs/provider.invalid/3/openapi.json",
+    }}},
+}
+
+SHIPPED_SPEC = """\
+openapi: 3.0.3
+info: {title: Shipped Test API, version: '1'}
+servers: [{url: https://api.shipped.invalid/v1}]
+security: []
+paths:
+  /things:
+    get:
+      operationId: listThings
+      responses:
+        '200': {description: ok, content: {application/json: {}}}
+"""
+
+
+@pytest.fixture
+def corpus(root: Path) -> Path:
+    target = root / "corpus" / "demo"
+    (target / "endpoints").mkdir(parents=True)
+    (target / "api.yaml").write_text(yaml.safe_dump(API_YAML), encoding="utf-8")
+    return root
+
+
+@pytest.fixture
+def client(corpus: Path) -> TestClient:
+    return TestClient(create_app(corpus))
+
+
+@pytest.fixture
+def doors(corpus: Path) -> Path:
+    """The bundled catalog, plus the small one whose hosts the tests mock."""
+    from lab.db.migrate import settled_engine
+
+    path = corpus / "doors.md"
+    path.write_text(DOORS_CATALOG, encoding="utf-8")
+    engine = settled_engine(corpus)
+    store_mod.ensure_seeded(engine)
+    store_mod.import_catalog(engine, path)
+    return path
+
+
+@pytest.fixture
+def shipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A document this package ships for `shipped-test-api`, in a directory of its own."""
+    specs = tmp_path / "specs"
+    specs.mkdir()
+    (specs / f"{SHIPPED}.yaml").write_text(SHIPPED_SPEC, encoding="utf-8")
+    monkeypatch.setattr(bundled_mod, "SPECS_DIR", specs)
+    return specs
+
+
+def _mock_the_web(router: respx.MockRouter, *, index: int = 200) -> None:
+    html = {"content-type": "text/html"}
+    router.get(prepare_mod.APIS_GURU_INDEX).mock(
+        return_value=httpx.Response(index, json=INDEX if index == 200 else None)
+    )
+    router.get(VERCEL_DOCS).mock(return_value=httpx.Response(
+        200, text="<html><body><h1>Vercel</h1><p>Deploy things.</p></body></html>", headers=html,
+    ))
+    router.get(VERCEL_ORIGIN).mock(return_value=httpx.Response(
+        200, json=_spec("Vercel Test API", "https://api.vercel.invalid/v2")
+    ))
+    router.get(VERCEL_MIRROR).mock(return_value=httpx.Response(
+        200, json=_spec("Vercel Test API", "https://api.vercel.invalid/v2")
+    ))
+    router.get(MAPS_DOCS).mock(return_value=httpx.Response(
+        200, text="<html><body><h1>Maps</h1></body></html>", headers=html,
+    ))
+    router.get(REPO).mock(return_value=httpx.Response(
+        200, text="<html><body><h1>acme/repo</h1></body></html>", headers=html,
+    ))
+    router.get(REPO_SPEC).mock(return_value=httpx.Response(
+        200, json=_spec("Repo Test API", "https://api.repo.invalid")
+    ))
+    router.get(TYPED_DOCS).mock(return_value=httpx.Response(
+        200, text="<html><body><p>Requests need an API key.</p></body></html>", headers=html,
+    ))
+    router.route().mock(return_value=httpx.Response(404))
+
+
+def _sign_up(client: TestClient, address: str) -> None:
+    body = client.post("/api/auth/signup", json={
+        "email": address, "password": "a-long-enough-password",
+        "confirmation": "a-long-enough-password",
+    }).json()
+    client.get(f"/api/auth/confirm?token={body['confirm_url'].split('token=')[1]}")
+
+
+def _sign_in(client: TestClient, address: str) -> None:
+    assert client.post("/api/auth/login", json={
+        "user": address, "password": "a-long-enough-password",
+    }).status_code == 200, address
+
+
+def _keys(rows: list[dict]) -> list[str]:
+    return sorted(a["key"] for a in rows)
+
+
+# ---------------------------------------------------------------------------
+# Looked up before searched for
+# ---------------------------------------------------------------------------
+
+
+def test_a_provider_is_its_registered_domain_and_a_name_is_its_own_words():
+    assert prepare_mod.registered_domain("developer.twilio.com") == "twilio.com"
+    assert prepare_mod.registered_domain("www.bcb.gov.br") == "bcb.gov.br"
+    assert prepare_mod.registered_domain("dadosabertos.camara.leg.br") == "camara.leg.br"
+    assert prepare_mod.registered_domain("api.gov.uk") == "api.gov.uk"
+    assert prepare_mod.registered_domain("localhost") is None
+    # "API", "gov" and "io" name nothing; "Polygon" does.
+    assert prepare_mod.name_words("Polygon.io API") == {"polygon"}
+    assert prepare_mod.name_words("Data.gov API") == set()
+    assert prepare_mod.name_words("Météo-France API") == {"meteo", "france"}
+
+
+def test_the_index_answers_with_one_document_named_like_the_listing_or_with_nothing():
+    index = prepare_mod.parse_index({
+        "twilio.com:api": {"preferred": "1", "versions": {"1": {
+            "info": {"title": "Twilio - Api"}, "swaggerUrl": "https://m/twilio-api.json"}}},
+        "twilio.com:twilio_messaging_v1": {"preferred": "1", "versions": {"1": {
+            "info": {"title": "Twilio - Messaging"}, "swaggerUrl": "https://m/messaging.json"}}},
+        "twilio.com:twilio_video_v1": {"preferred": "1", "versions": {"1": {
+            "info": {"title": "Twilio - Video"}, "swaggerUrl": "https://m/video.json"}}},
+        "inpe.br:dados-abertos": {"preferred": "1", "versions": {"1": {
+            "info": {"title": "Dados Abertos - API", "x-origin": [
+                {"format": "swagger", "url": "http://queimadas.dgi.inpe.br/api/swagger.json"}]},
+            "swaggerUrl": "https://m/inpe.json"}}},
+        "google.com": {"preferred": "3", "versions": {"3": {
+            "info": {"title": "Travel Partner API",
+                     "x-origin": [{"format": "google", "url": "https://t.googleapis.com/$d"}]},
+            "swaggerUrl": "https://m/google.json"}}},
+    })
+    # One of a provider's many, named like the listing.
+    hits, why = prepare_mod.index_lookup(index, "Twilio Messaging API", ["https://www.twilio.com/docs"])
+    assert [h.key for h in hits] == ["twilio.com:twilio_messaging_v1"] and why is None
+    # None named like it: reported, none taken.
+    hits, why = prepare_mod.index_lookup(index, "SendGrid API", ["https://docs.twilio.com/sendgrid"])
+    assert hits == [] and "apis.guru lists 3 document(s) for twilio.com" in why
+    assert "none named like this listing" in why
+    # The origin's own host names the document when the title does not; the
+    # provider's domain labels do not, or every INPE listing would match it.
+    hits, _ = prepare_mod.index_lookup(index, "INPE Queimadas", ["https://www.inpe.br/queimadas"])
+    assert [h.key for h in hits] == ["inpe.br:dados-abertos"]
+    hits, why = prepare_mod.index_lookup(index, "INPE TerraBrasilis", ["https://www.inpe.br/tb"])
+    assert hits == [] and "Dados Abertos - API" in why
+    # A provider with one document that is not this listing is not a match.
+    hits, why = prepare_mod.index_lookup(index, "Google Maps API", ["https://developers.google.com/maps"])
+    assert hits == [] and "Travel Partner API" in why
+    # The provider's own copy is tried before the mirror's; an unreadable
+    # origin format leaves only the mirror.
+    assert index["inpe.br"][0].candidates() == [
+        "http://queimadas.dgi.inpe.br/api/swagger.json", "https://m/inpe.json",
+    ]
+    assert index["google.com"][0].candidates() == ["https://m/google.json"]
+    # Nobody the index knows: nothing, and nothing to say.
+    assert prepare_mod.index_lookup(index, "Whatever", ["https://x.invalid/"]) == ([], None)
+
+
+def test_preparing_asks_the_index_after_the_listings_own_page_and_says_so(
+    client: TestClient, doors: Path
+):
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        row = client.post(f"/api/store/{VERCEL}/prepare").json()
+    assert row["preparation"] == "found" and row["basis"] == "documented"
+    # The provider's own copy, named by the index, before apis.guru's mirror.
+    assert row["spec_url"] == VERCEL_ORIGIN
+    assert "listed by apis.guru as vercel.invalid" in row["preparation_note"]
+    assert "served at https://api.vercel.invalid/v2" in row["preparation_note"]
+    assert row["discovery"]["tried"][:2] == [VERCEL_DOCS, VERCEL_ORIGIN]
+    assert row["standing"] == "prepared"
+
+
+def test_a_providers_only_document_that_is_not_this_listing_is_not_taken(
+    client: TestClient, doors: Path
+):
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        row = client.post(f"/api/store/{MAPS}/prepare").json()
+    assert row["preparation"] == "not_found" and row["spec_url"] is None
+    assert "apis.guru lists 1 document(s) for provider.invalid" in row["preparation_note"]
+    assert "Travel Partner API" in row["preparation_note"]
+    assert "none named like this listing" in row["preparation_note"]
+
+
+def test_an_index_that_cannot_be_read_is_said_and_the_pages_are_still_searched(
+    client: TestClient, doors: Path
+):
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router, index=500)
+        row = client.post(f"/api/store/{MAPS}/prepare").json()
+        vercel = client.post(f"/api/store/{VERCEL}/prepare").json()
+    assert row["preparation"] == "not_found"
+    assert "apis.guru could not be read (HTTP 500)" in row["preparation_note"]
+    # "Could not ask" is not "not listed": the page was still read, and the
+    # well-known paths still tried.
+    assert len(row["discovery"]["tried"]) > 1
+    assert vercel["preparation"] == "not_found"
+
+
+def test_a_repository_the_listing_points_at_is_tried_at_its_root(
+    client: TestClient, doors: Path
+):
+    assert prepare_mod.github_candidates("https://github.com/acme/repo/tree/main/docs")[:2] == [
+        "https://raw.githubusercontent.com/acme/repo/HEAD/openapi.json",
+        "https://raw.githubusercontent.com/acme/repo/HEAD/openapi.yaml",
+    ]
+    assert prepare_mod.github_candidates("https://github.com/orgs/acme") == []
+    assert prepare_mod.github_candidates("https://docs.github.com/en/rest") == []
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        row = client.post(f"/api/store/{REPO_KEY}/prepare").json()
+    assert row["preparation"] == "found" and row["spec_url"] == REPO_SPEC
+    assert "at the root of the repository" in row["preparation_note"]
+
+
+# ---------------------------------------------------------------------------
+# A document this package ships is a document
+# ---------------------------------------------------------------------------
+
+
+def test_a_shipped_document_prepares_as_documented_and_says_whose_word_it_is(
+    client: TestClient, doors: Path, shipped: Path
+):
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        row = client.post(f"/api/store/{SHIPPED}/prepare").json()
+        # No URL was asked for: the document was on the disk.
+        assert not any(call.request.url.host.endswith("shipped.invalid") for call in router.calls)
+    assert row["preparation"] == "found" and row["spec_url"] == f"bundled:{SHIPPED}.yaml"
+    assert row["basis"] == "documented"
+    assert row["auth"] == "none"  # `security: []` is a statement; see the next test
+    assert "written by hand by the platform's maintainers" in row["preparation_note"]
+    assert "not the provider's own document" in row["preparation_note"]
+    assert row["discovery"]["tried"] == [f"bundled:{SHIPPED}.yaml"]
+
+
+def test_an_explicit_empty_security_requirement_is_none_and_an_omitted_one_is_unknown():
+    said = parse_spec(SHIPPED_SPEC.encode())
+    assert prepare_mod.facts_from_spec(said, None).auth == "none"
+    silent = parse_spec(SHIPPED_SPEC.replace("security: []\n", "").encode())
+    assert prepare_mod.facts_from_spec(silent, None).auth is None
+
+
+def test_approving_a_shipped_document_builds_the_api_as_a_local_source(
+    client: TestClient, corpus: Path, doors: Path, shipped: Path
+):
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        client.post(f"/api/store/{SHIPPED}/prepare")
+        row = client.post(f"/api/store/{SHIPPED}/approve", json={"note": "read it"}).json()
+    assert row["kind"] == "corpus" and row["api_id"] == "shipped_test"
+    assert row["ready"] and row["offered"] and row["endpoint_count"] == 1
+    assert row["basis"] == "documented"
+
+    stored = yaml.safe_load((corpus / "corpus" / "shipped_test" / "api.yaml").read_text("utf-8"))
+    assert stored["base_url"] == "https://api.shipped.invalid/v1"
+    assert stored["allowed_hosts"] == ["api.shipped.invalid"]
+    # Local, content-addressed, under the API's own directory: there is no URL
+    # `lab acquire` could go back to, and the file does not pretend there is.
+    [source] = stored["sources"]
+    assert source["local"] is True and source["uri"].startswith("sources/openapi-")
+    assert (corpus / "corpus" / "shipped_test" / source["uri"]).read_text("utf-8") == SHIPPED_SPEC
+    assert "wrote by hand" in stored["notes"] and f"bundled:{SHIPPED}.yaml" in stored["notes"]
+
+    # The catalog file carries the name and reads it back.
+    prepare_mod.write_catalog(client.app.state.workbench._store_engine(), doors)
+    assert f"<bundled:{SHIPPED}.yaml>" in doors.read_text("utf-8")
+    entry = next(e for e in load_catalog(doors).entries if e.key == SHIPPED)
+    assert entry.spec_url == f"bundled:{SHIPPED}.yaml" and entry.basis == "documented"
+
+
+def test_a_bundled_name_addresses_one_file_in_one_directory_and_nothing_else(shipped: Path):
+    assert bundled_mod.bundled_for(SHIPPED) == f"bundled:{SHIPPED}.yaml"
+    assert bundled_mod.bundled_for("nobody") is None
+    assert bundled_mod.bundled_path(f"bundled:{SHIPPED}.yaml") == shipped / f"{SHIPPED}.yaml"
+    for wrong in ("bundled:../secrets.yaml", "bundled:/etc/passwd", "bundled:x/y.yaml",
+                  "bundled:missing.yaml", "https://x.invalid/openapi.json"):
+        with pytest.raises(bundled_mod.BundledSpecError):
+            bundled_mod.bundled_path(wrong)
+
+
+def test_a_documented_basis_without_a_document_is_read_as_the_catalogs_own_word():
+    """Nine rows of the first catalog carried a portal document's cells as `documented`."""
+    from lab.store.catalog import parse_catalog
+
+    columns = ("API | Region | Category | URL | Documentation | Auth | Free/Paid | Rate limit | "
+               "REST/GraphQL | JSON/XML/CSV | Pagination | Webhook | Streaming | Suggested project | "
+               "Difficulty | OpenAPI | Basis")
+    tail = "Free | N/A | rest | json | Varies | Varies | Varies | Catalog | 2 — Basic"
+    catalog = parse_catalog("\n".join([
+        "## Europe",
+        f"| {columns} |",
+        "|" + "---|" * 17,
+        f"| Portal Fed API | Europe | Government | <https://p.invalid/> | <https://p.invalid/> | api_key_header | {tail} | N/A | documented |",
+        f"| Own Doc API | Europe | Government | <https://o.invalid/> | <https://o.invalid/> | api_key_header | {tail} | <https://o.invalid/openapi.json> | documented |",
+        f"| Shipped Doc API | Europe | Government | <https://s.invalid/> | <https://s.invalid/> | none | {tail} | <bundled:shipped-doc-api.yaml> | documented |",
+        f"| Hinted API | Europe | Government | <https://h.invalid/> | <https://h.invalid/> | api_key | {tail} | N/A | heuristic |",
+    ]))
+    assert not catalog.errors
+    by_key = {e.key: e for e in catalog.entries}
+    # The cells stay as the catalog's word; the claim that a document said them does not.
+    assert by_key["portal-fed-api"].basis is None
+    assert by_key["portal-fed-api"].auth == "api_key_header"
+    assert by_key["own-doc-api"].basis == "documented"
+    assert by_key["shipped-doc-api"].basis == "documented"
+    assert by_key["shipped-doc-api"].spec_url == "bundled:shipped-doc-api.yaml"
+    assert by_key["hinted-api"].basis == "heuristic"
+
+
+def test_the_documents_shipped_for_the_first_catalog_read_whole():
+    """Five Brazilian APIs, hand-written: each names servers, operations, no credential."""
+    [path] = bundled_catalogs()
+    keys = {e.key for e in load_catalog(path).entries}
+    names = {p.stem for p in bundled_mod.bundled_specs()}
+    assert names == {
+        "banco-central-ptax-api", "banco-central-sgs-api", "brasilapi",
+        "ibge-localidades-api", "viacep",
+    }
+    for stem in names:
+        assert stem in keys, f"{stem} is not a listing of the bundled catalog"
+        uri = bundled_mod.bundled_for(stem)
+        assert uri == f"bundled:{stem}.yaml"
+        discovery = prepare_mod.bundled_discovery(uri)
+        assert discovery.status == "found" and discovery.facts is not None
+        assert discovery.facts.servers, f"{stem} declares no servers"
+        assert discovery.facts.auth == "none", f"{stem} does not say it needs no credential"
+        assert (discovery.facts.operations or 0) >= 2, f"{stem} declares too few operations"
+        assert "written by hand" in discovery.note
+
+
+# ---------------------------------------------------------------------------
+# Built by hand from the queue, pre-filled
+# ---------------------------------------------------------------------------
+
+
+def test_the_form_starts_from_what_the_queue_knows_and_never_from_a_base_url(
+    client: TestClient, doors: Path
+):
+    starting = client.get(f"/api/store/{TYPED}/build").json()
+    assert starting["api_id"] == "typed_test" and starting["name"] == "Typed Test API"
+    assert starting["provider"] == "Typed Test"
+    assert starting["documentation_url"] == TYPED_DOCS and starting["url"] == TYPED_SITE
+    assert starting["base_url"] is None
+    auth = starting["auth"]
+    assert auth["mode"] == "api_key_header" and auth["listing_says"] == "API key"
+    assert auth["secret_ref"] == "typed_test/api-key" and auth["required"] is False
+    assert auth["basis"] is None and auth["basis_words"] == "the catalog's own word"
+    assert "not where it travels" in auth["note"]
+    assert TYPED in starting["notes"] and "Europe" in starting["notes"]
+
+    # What the listing's word becomes, and what it cannot.
+    assert build_mod.auth_prefill("oauth2", "x", basis="heuristic")["mode"] == "none"
+    assert "cannot attach" in build_mod.auth_prefill("oauth2", "x", basis="heuristic")["note"]
+    assert build_mod.auth_prefill("bearer", "x", basis=None)["secret_ref"] == "x/token"
+    assert build_mod.auth_prefill(None, "x", basis=None)["mode"] == "none"
+    assert build_mod.auth_prefill("api_key_query", "x", basis="documented")["mode"] == "api_key_query"
+
+    # Already built: nothing to start from.
+    refused = client.get("/api/store/demo/build")
+    assert refused.status_code == 400 or refused.status_code == 404
+
+
+def test_building_by_hand_from_the_queue_vouches_for_it_and_offers_it(
+    client: TestClient, corpus: Path, doors: Path
+):
+    row = client.post(f"/api/store/{TYPED}/build", json={
+        "base_url": "https://api.typed.invalid/v2",
+        "allowed_hosts": ["api.typed.invalid"],
+        "approved_hosts": True,
+        "endpoints": [
+            {"method": "GET", "path": "/rates", "summary": "Every rate"},
+            {"method": "get", "path": "/rates/{code}"},
+        ],
+        "note": "typed in from the documentation",
+    })
+    assert row.status_code == 200, row.text
+    row = row.json()
+    assert row["kind"] == "corpus" and row["api_id"] == "typed_test"
+    assert row["ready"] and row["offered"] and row["endpoint_count"] == 2
+    assert row["standing"] == "published" and row["review_note"] == "typed in from the documentation"
+    # The catalog's columns travel; the basis says an operator described it.
+    assert row["region"] == "Europe" and row["category"] == "Finance"
+    assert row["basis"] == "operator"
+    assert [e["endpoint_id"] for e in row["created"]["endpoints"]] == [
+        "get__rates", "get__rates_code",
+    ]
+
+    stored = yaml.safe_load((corpus / "corpus" / "typed_test" / "api.yaml").read_text("utf-8"))
+    assert stored["base_url"] == "https://api.typed.invalid/v2"
+    assert stored["allowed_hosts"] == ["api.typed.invalid"]
+    assert stored["sources"] == []  # nothing was acquired, and the file says so
+    assert stored["auth"]["mode"] == "api_key_header"
+    assert stored["auth"]["secret_ref"] == "typed_test/api-key"
+    assert stored["documentation_url"] == TYPED_DOCS
+    assert TYPED in stored["notes"]
+    endpoint = yaml.safe_load(
+        (corpus / "corpus" / "typed_test" / "endpoints" / "get__rates.yaml").read_text("utf-8")
+    )
+    assert endpoint["source"]["kind"] == "manual"
+    assert endpoint["operation"]["summary"] == "Every rate"
+    standing = yaml.safe_load((corpus / "library" / "typed_test.yaml").read_text("utf-8"))
+    assert standing["state"] == "published"
+
+    assert _keys(client.get("/api/store").json()["listings"]) == [TYPED]
+    assert TYPED not in _keys(client.get("/api/library/review").json()["rows"])
+    facets = {f["value"]: f["count"] for f in client.get("/api/store").json()["facets"]["basis"]}
+    assert facets == {"operator": 1}
+
+
+def test_building_without_an_endpoint_waits_in_the_queue_as_needs_endpoints(
+    client: TestClient, doors: Path
+):
+    row = client.post(f"/api/store/{TYPED}/build", json={
+        "base_url": "https://api.typed.invalid", "approved_hosts": True,
+        "allowed_hosts": ["api.typed.invalid"], "auth_mode": "none",
+    }).json()
+    assert row["kind"] == "corpus" and row["api_id"] == "typed_test"
+    assert row["ready"] is False and row["offered"] is False
+    assert row["queue"] == "needs endpoints" and row["standing"] == "published"
+    assert client.get("/api/store").json()["total"] == 0
+    queue = client.get("/api/library/review").json()["rows"]
+    waiting = next(r for r in queue if r["api_id"] == "typed_test")
+    assert waiting["queue"] == "needs endpoints"
+    # The one typed override held: none, not the listing's API key.
+    assert waiting["auth_mode"] == "none"
+
+
+def test_a_slip_in_the_endpoints_writes_nothing(client: TestClient, corpus: Path, doors: Path):
+    refused = client.post(f"/api/store/{TYPED}/build", json={
+        "base_url": "https://api.typed.invalid", "approved_hosts": True,
+        "allowed_hosts": ["api.typed.invalid"],
+        "endpoints": [{"method": "GET", "path": "/ok"}, {"method": "GET", "path": "no-slash"}],
+    })
+    assert refused.status_code == 400 and "start with '/'" in refused.json()["error"]
+    twice = client.post(f"/api/store/{TYPED}/build", json={
+        "base_url": "https://api.typed.invalid", "approved_hosts": True,
+        "allowed_hosts": ["api.typed.invalid"],
+        "endpoints": [{"method": "GET", "path": "/a/b"}, {"method": "GET", "path": "/a_b"}],
+    })
+    assert twice.status_code == 400 and "same definition" in twice.json()["error"]
+    unapproved = client.post(f"/api/store/{TYPED}/build", json={
+        "base_url": "https://api.typed.invalid", "allowed_hosts": ["api.typed.invalid"],
+    })
+    assert unapproved.status_code == 400 and "not been approved" in unapproved.json()["error"]
+    assert not (corpus / "corpus" / "typed_test").exists()
+    assert client.get(f"/api/store/{TYPED}").json()["kind"] == "catalog"
+
+
+def test_building_from_the_queue_is_the_owners_act(client: TestClient, corpus: Path, doors: Path):
+    assert capability_for("POST", "/api/store/x/build") is P.CURATE_STORE
+    assert capability_for("GET", "/api/store/x/build") is Capability.READ
+    _sign_up(client, "ada@example.com")  # the first account: a workspace admin, not the owner
+    _sign_in(client, "ada@example.com")
+    assert client.get(f"/api/store/{TYPED}/build").status_code == 200
+    refused = client.post(f"/api/store/{TYPED}/build", json={
+        "base_url": "https://api.typed.invalid", "approved_hosts": True,
+        "allowed_hosts": ["api.typed.invalid"],
+    })
+    assert refused.status_code == 403 and "application owner" in refused.json()["detail"]
+    assert not (corpus / "corpus" / "typed_test").exists()
+
+
+def test_bench_store_build_from_a_shell(corpus: Path, doors: Path):
+    runner = CliRunner()
+    built = runner.invoke(cli, [
+        "store", "build", TYPED, "--base-url", "https://api.typed.invalid/v2",
+        "-e", "GET /rates every rate", "-e", "GET /rates/{code}",
+        "--auth", "none", "--note", "from a shell", "--root", str(corpus),
+    ])
+    assert built.exit_code == 0, built.output
+    assert "Typed Test API is built as typed_test" in built.output
+    assert "+ GET /rates  (get__rates)" in built.output
+    assert "on the shelf" in built.output
+    stored = yaml.safe_load((corpus / "corpus" / "typed_test" / "api.yaml").read_text("utf-8"))
+    assert stored["allowed_hosts"] == ["api.typed.invalid"]  # the base URL's, by default
+    assert stored["auth"]["mode"] == "none"
+
+    again = runner.invoke(cli, [
+        "store", "build", TYPED, "--base-url", "https://api.typed.invalid", "--root", str(corpus),
+    ])
+    assert again.exit_code == 1 and "already built" in again.output
+
+
+def test_the_manual_screen_records_the_documentation_url(client: TestClient, corpus: Path):
+    created = client.post("/api/apis/manual", json={
+        "api_id": "by_hand", "name": "By Hand", "base_url": "https://by.hand.invalid",
+        "allowed_hosts": ["by.hand.invalid"], "approved_hosts": True,
+        "documentation_url": "https://by.hand.invalid/docs",
+    })
+    assert created.status_code == 200, created.text
+    stored = yaml.safe_load((corpus / "corpus" / "by_hand" / "api.yaml").read_text("utf-8"))
+    assert stored["documentation_url"] == "https://by.hand.invalid/docs"
