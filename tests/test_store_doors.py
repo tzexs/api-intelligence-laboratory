@@ -68,6 +68,7 @@ REPO_SPEC = "https://raw.githubusercontent.com/acme/repo/HEAD/openapi.json"
 SHIPPED_DOCS = "https://portal.shipped.invalid/"
 TYPED_SITE = "https://www.typed.invalid/"
 TYPED_DOCS = "https://www.typed.invalid/docs"
+HOSTLESS_SPEC_URL = "https://hostless.invalid/openapi.json"
 
 #: Names no bundled row has, so a test catalog cannot rewrite a real listing.
 DOORS_CATALOG = f"""
@@ -82,10 +83,11 @@ DOORS_CATALOG = f"""
 | Repo Test API | Europe | Developer tools | <{REPO}> | <{REPO}> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Catalog | 2 — Basic |
 | Shipped Test API | Europe | Government | <{SHIPPED_DOCS}> | <{SHIPPED_DOCS}> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Open data | 3 — Intermediate |
 | Typed Test API | Europe | Finance | <{TYPED_SITE}> | <{TYPED_DOCS}> | API key | Free | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Rates | 3 — Intermediate |
+| Hostless Test API | Europe | Open data | <{HOSTLESS_SPEC_URL}> | <{HOSTLESS_SPEC_URL}> | Varies | Varies | N/A | REST/other | JSON/XML/CSV or other | Varies | Varies | Varies | Open data | 2 — Basic |
 """
 
 VERCEL, MAPS, REPO_KEY = "vercel-test-api", "maps-test-api", "repo-test-api"
-SHIPPED, TYPED = "shipped-test-api", "typed-test-api"
+SHIPPED, TYPED, HOSTLESS = "shipped-test-api", "typed-test-api", "hostless-test-api"
 
 
 def _spec(title: str, server: str) -> dict:
@@ -190,6 +192,11 @@ def _mock_the_web(router: respx.MockRouter, *, index: int = 200) -> None:
     router.get(TYPED_DOCS).mock(return_value=httpx.Response(
         200, text="<html><body><p>Requests need an API key.</p></body></html>", headers=html,
     ))
+    # A document with operations and no `servers`: four of the first catalog's
+    # thirty-six are like this.
+    router.get(HOSTLESS_SPEC_URL).mock(return_value=httpx.Response(200, json={
+        k: v for k, v in _spec("Hostless Test API", "unused").items() if k != "servers"
+    }))
     router.route().mock(return_value=httpx.Response(404))
 
 
@@ -284,6 +291,71 @@ def test_preparing_asks_the_index_after_the_listings_own_page_and_says_so(
     assert "served at https://api.vercel.invalid/v2" in row["preparation_note"]
     assert row["discovery"]["tried"][:2] == [VERCEL_DOCS, VERCEL_ORIGIN]
     assert row["standing"] == "prepared"
+
+
+def test_a_document_found_is_read_into_rows_on_the_listing(
+    client: TestClient, doors: Path
+):
+    """Proposal 0012 §3: the bytes and every operation, as the importer reads them."""
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        row = client.post(f"/api/store/{VERCEL}/prepare").json()
+        hostless = client.post(f"/api/store/{HOSTLESS}/prepare").json()
+    assert row["state"] == "documented" and row["operation_count"] == 1
+    assert row["offered"] is True and row["in_review"] is False
+
+    detail = client.get(f"/api/store/{VERCEL}").json()
+    doc = detail["document"]
+    assert doc["uri"] == VERCEL_ORIGIN and doc["title"] == "Vercel Test API"
+    assert doc["openapi_version"] == "3.0.1" and doc["operation_count"] == 1
+    assert doc["servers"] == ["https://api.vercel.invalid/v2"]
+    assert doc["byte_length"] > 0 and len(doc["sha256"]) == 64
+    [operation] = detail["operations"]
+    assert (operation["method"], operation["path"]) == ("GET", "/things")
+    assert operation["key"] == "get__things" and operation["response_formats"] == ["application/json"]
+    # The definition is the importer's own: what `bench import` would have written.
+    engine = client.app.state.workbench._store_engine()
+    [definition] = store_mod.operation_definitions(engine, detail["listing_id"])
+    assert definition["id"] == "get__things"
+    assert definition["operation"]["server"] == "https://api.vercel.invalid/v2"
+    assert definition["source"]["kind"] == "openapi"
+    # The bytes are kept, so building later refetches nothing.
+    data, media = store_mod.document_bytes(engine, detail["listing_id"])
+    assert b"Vercel Test API" in data and media == "application/json"
+
+    # A document that declares no server says so, operation by operation.
+    assert hostless["state"] == "documented"
+    hostless_detail = client.get(f"/api/store/{HOSTLESS}").json()
+    assert hostless_detail["document"]["servers"] == []
+    [definition] = store_mod.operation_definitions(engine, hostless_detail["listing_id"])
+    assert definition["operation"]["server"] == "unknown"
+
+    # On the shelf as documented, out of the queue; the shelf can filter on it.
+    documented = client.get("/api/store", params={"state": "documented"}).json()
+    assert {VERCEL, HOSTLESS} <= set(_keys(documented["listings"]))
+    assert VERCEL not in _keys(client.get("/api/library/review").json()["rows"])
+
+    # A pass that answers and concludes there is no document forgets the reading.
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router, index=500)
+        router.get(VERCEL_ORIGIN).mock(return_value=httpx.Response(404))
+        gone = client.post(f"/api/store/{VERCEL}/prepare").json()
+    assert gone["preparation"] == "not_found" and gone["state"] == "described"
+    assert client.get(f"/api/store/{VERCEL}").json()["document"] is None
+    assert store_mod.operations(engine, detail["listing_id"]) == []
+
+
+def test_a_named_document_is_read_as_it_is_before_any_search(client: TestClient, doors: Path):
+    """A row that names its document -- from the catalog file, or an earlier pass --
+    costs one fetch, not a search."""
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        first = client.post(f"/api/store/{VERCEL}/prepare").json()
+        assert first["spec_url"] == VERCEL_ORIGIN
+        again = client.post(f"/api/store/{VERCEL}/prepare").json()
+    assert again["discovery"]["tried"] == [VERCEL_ORIGIN]
+    assert "named on the row, read as it is" in again["preparation_note"]
+    assert again["state"] == "documented"
 
 
 def test_a_providers_only_document_that_is_not_this_listing_is_not_taken(
@@ -383,6 +455,71 @@ def test_approving_a_shipped_document_builds_the_api_as_a_local_source(
     assert f"<bundled:{SHIPPED}.yaml>" in doors.read_text("utf-8")
     entry = next(e for e in load_catalog(doors).entries if e.key == SHIPPED)
     assert entry.spec_url == f"bundled:{SHIPPED}.yaml" and entry.basis == "documented"
+
+
+def test_a_document_without_servers_is_approved_with_a_base_url_the_owner_types(
+    client: TestClient, corpus: Path, doors: Path
+):
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        row = client.post(f"/api/store/{HOSTLESS}/prepare").json()
+        assert row["standing"] == "prepared" and "declares no servers" in row["preparation_note"]
+
+        refused = client.post(f"/api/store/{HOSTLESS}/approve")
+        assert refused.status_code == 400
+        assert "declares no servers" in refused.json()["error"]
+        assert "--base-url" in refused.json()["error"]
+        bad = client.post(f"/api/store/{HOSTLESS}/approve", json={"base_url": "api.hostless.invalid"})
+        assert bad.status_code == 400 and "not an http(s) URL" in bad.json()["error"]
+        assert not (corpus / "corpus" / "hostless_test").exists()
+
+        row = client.post(f"/api/store/{HOSTLESS}/approve", json={
+            "base_url": "https://api.hostless.invalid/v1", "note": "typed from the docs",
+        }).json()
+    assert row["kind"] == "corpus" and row["api_id"] == "hostless_test"
+    assert row["ready"] and row["offered"] and row["endpoint_count"] == 1
+    assert row["review_note"] == "typed from the docs"
+
+    stored = yaml.safe_load((corpus / "corpus" / "hostless_test" / "api.yaml").read_text("utf-8"))
+    assert stored["base_url"] == "https://api.hostless.invalid/v1"
+    assert stored["allowed_hosts"] == ["api.hostless.invalid"]
+    assert "typed by the owner" in stored["notes"] and "declares no server" in stored["notes"]
+    endpoint = yaml.safe_load(
+        (corpus / "corpus" / "hostless_test" / "endpoints" / "get__things.yaml").read_text("utf-8")
+    )
+    assert endpoint["operation"]["server"] == "https://api.hostless.invalid/v1"
+
+
+def test_bench_store_approve_takes_a_base_url_for_one_key_only(corpus: Path, doors: Path):
+    runner = CliRunner()
+    with respx.mock(assert_all_called=False) as router:
+        _mock_the_web(router)
+        runner.invoke(cli, ["store", "prepare", HOSTLESS, "--workers", "1", "--root", str(corpus)])
+        two = runner.invoke(cli, [
+            "store", "approve", HOSTLESS, TYPED, "--base-url", "https://api.hostless.invalid",
+            "--root", str(corpus),
+        ])
+        assert two.exit_code == 2 and "exactly one key" in two.output
+        every = runner.invoke(cli, [
+            "store", "approve", "--all-prepared", "--base-url", "https://api.hostless.invalid",
+            "--root", str(corpus),
+        ])
+        assert every.exit_code == 2
+        # `--except` leaves a key in the queue. Named keys rather than
+        # `--all-prepared`, which would reach for the bundled catalog's real
+        # documents, which this suite does not fetch.
+        none = runner.invoke(cli, [
+            "store", "approve", HOSTLESS, "--except", HOSTLESS, "--root", str(corpus),
+        ])
+        assert none.exit_code == 1 and "nothing to approve" in none.output
+        one = runner.invoke(cli, [
+            "store", "approve", HOSTLESS, "--base-url", "https://api.hostless.invalid",
+            "--note", "typed", "--root", str(corpus),
+        ])
+        assert one.exit_code == 0, one.output
+        assert "1 approved, 0 refused" in one.output and "hostless_test" in one.output
+    stored = yaml.safe_load((corpus / "corpus" / "hostless_test" / "api.yaml").read_text("utf-8"))
+    assert stored["allowed_hosts"] == ["api.hostless.invalid"]
 
 
 def test_a_bundled_name_addresses_one_file_in_one_directory_and_nothing_else(shipped: Path):
@@ -517,10 +654,11 @@ def test_building_by_hand_from_the_queue_vouches_for_it_and_offers_it(
     standing = yaml.safe_load((corpus / "library" / "typed_test.yaml").read_text("utf-8"))
     assert standing["state"] == "published"
 
-    assert _keys(client.get("/api/store").json()["listings"]) == [TYPED]
+    ready = client.get("/api/store", params={"state": "ready"}).json()
+    assert _keys(ready["listings"]) == [TYPED]
     assert TYPED not in _keys(client.get("/api/library/review").json()["rows"])
-    facets = {f["value"]: f["count"] for f in client.get("/api/store").json()["facets"]["basis"]}
-    assert facets == {"operator": 1}
+    facets = {f["value"]: f["count"] for f in ready["facets"]["basis"]}
+    assert facets["operator"] == 1
 
 
 def test_building_without_an_endpoint_waits_in_the_queue_as_needs_endpoints(
@@ -533,7 +671,7 @@ def test_building_without_an_endpoint_waits_in_the_queue_as_needs_endpoints(
     assert row["kind"] == "corpus" and row["api_id"] == "typed_test"
     assert row["ready"] is False and row["offered"] is False
     assert row["queue"] == "needs endpoints" and row["standing"] == "published"
-    assert client.get("/api/store").json()["total"] == 0
+    assert client.get("/api/store", params={"state": "ready"}).json()["matched"] == 0
     queue = client.get("/api/library/review").json()["rows"]
     waiting = next(r for r in queue if r["api_id"] == "typed_test")
     assert waiting["queue"] == "needs endpoints"

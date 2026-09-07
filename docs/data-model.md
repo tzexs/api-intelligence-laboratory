@@ -397,7 +397,7 @@ A source, a destination, and the decision a person confirmed.
 
 ---
 
-## 7b. The Store — 2 tables
+## 7b. The Store — 4 tables
 
 The first group whose rows are **the record and not a mirror**. A holding is
 about a person and a listing, and neither is a file; Proposal 0010 draws the
@@ -422,7 +422,7 @@ One API on offer. Two kinds share the table and `source` says which.
 | `source` | varchar(16) | `catalog` \| `corpus`, check-constrained |
 | `catalog` | varchar(120) | which catalog file a `catalog` row came from |
 | `api_key` | varchar(80) | **UK** when set: the corpus id of a `corpus` row. Two listings for one API would be two answers to "is this in the Store" |
-| `published` | boolean | approved by the application's owner. A catalog row starts with this off — a candidate, not a shelf — and a withdrawn row keeps its row with this off, so a holding keeps pointing at something |
+| `published` | boolean | on the shelf. A catalog row is on it from the seed — the Store shows the catalog (Proposal 0012) — and `declined_at` is what takes one off; a withdrawn corpus row keeps its row with this off, so a holding keeps pointing at something |
 | `spec_url` | text | where an OpenAPI document was found: named by the catalog, or by `bench store prepare`. `bundled:<file>` names a document this package ships under `lab/store/specs/`, written by hand from the provider's documentation — one file name, no directory, so nothing outside that directory can be named |
 | `preparation` | varchar(16) | `found` \| `not_found` \| `error`; NULL is "nobody looked", which is not "looked and found nothing" |
 | `preparation_note`, `prepared_at` | text, timestamptz | what the search concluded, and when |
@@ -457,6 +457,38 @@ One person holding one listing.
 `(holder_key, listing_id)` is **UK**. Two NULLs are distinct to a unique
 constraint, so the local operator's one-row rule is kept by the code that writes
 the row. This table is what answers "what are people bringing in".
+
+### `store_document`
+The OpenAPI document a listing's operations were read from, kept whole. One
+per listing (`listing_id` **UK**, CASCADE).
+
+| column | type | note |
+|---|---|---|
+| `uri` | text | where the bytes came from: a URL, or `bundled:<file>` |
+| `media_type`, `sha256`, `byte_length` | | content-addressed, so "did it change" is a comparison |
+| `content` | bytea | the document itself. Kept so building the API later refetches nothing and builds from what a person saw |
+| `title`, `openapi_version`, `api_version` | text | what the document says about itself |
+| `servers` | jsonb | the servers it **declares**. Unconfirmed; nothing can be called from this row |
+| `operation_count`, `read_at` | int, timestamptz | |
+
+### `store_operation`
+One operation the document declares, as the importer read it. `(document_id,
+operation_key)` **UK**; `listing_id` indexed.
+
+| column | type | note |
+|---|---|---|
+| `operation_key` | varchar(160) | the endpoint id `bench import` would have used |
+| `method`, `path`, `summary`, `tags`, `deprecated` | | `deprecated` nullable: unknown is a third answer |
+| `parameter_count` | int | |
+| `pagination_style`, `pagination_basis` | varchar | NULL means unknown, the rule `endpoint` follows |
+| `response_formats` | jsonb | |
+| `definition` | jsonb | the importer's own `EndpointDefinition`, exactly the file it would have written. A document that declares no server leaves `operation.server` as `unknown` |
+
+Written by preparation and by the seed (the shipped documents). Not
+workspace-scoped: a document read once is read for everybody. What makes one
+of these an API somebody can call — a workspace's `api` row with confirmed
+hosts, its `endpoint` rows written from `definition` — is Proposal 0012's
+stage (c), not built.
 
 ---
 

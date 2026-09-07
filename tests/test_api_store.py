@@ -7,11 +7,12 @@ twelve columns that say nobody checked. Those columns load as *unknown* and are
 rendered as unknown -- the same rule as everywhere else in Forge API -- and what
 the catalog does know loads whole.
 
-**The Store offers what is ready and vouched for.** A catalog entry is a
-candidate: it sits in the review queue until its OpenAPI document is found,
-the application's owner approves it, and the API is built from that document.
-A corpus API somebody submitted waits in the same queue, and one with no
-endpoints stays there however vouched-for it is.
+**The Store shows everything, and says what each thing is.** The catalog is
+the shelf (Proposal 0012): every entry is on it unless the owner declined it,
+as `described` until its document is read and `documented` after, and a
+vouched-for corpus API with endpoints is `ready`. The review queue holds what
+needs the owner: an entry with nothing read yet, a submission, a vouched-for
+API with no endpoints.
 
 **The queue is the application owner's.** Not a workspace admin's, not a tenant
 owner's: the Store crosses every organisation on the installation. The local
@@ -354,22 +355,38 @@ def test_facets_count_unknown_and_sorting_puts_unknown_last():
 
 
 # ---------------------------------------------------------------------------
-# The Store offers what is ready and vouched for; the rest waits in the queue
+# The Store shows everything; the queue holds what needs the owner
 # ---------------------------------------------------------------------------
 
 
-def test_the_catalog_seeds_the_queue_not_the_shelf(client: TestClient, corpus: Path):
+def test_the_catalog_seeds_the_shelf_and_the_queue_holds_what_needs_the_owner(
+    client: TestClient, corpus: Path
+):
     from lab.db.migrate import settled_engine
 
-    assert client.get("/api/store").json()["total"] == 0
-    queue = client.get("/api/library/review").json()
-    assert queue["total"] == 496
-    # What the file says is what the queue says: the entries whose document a
-    # preparation pass found are `prepared`, the rest are candidates.
     [path] = bundled_catalogs()
-    named = sum(1 for e in load_catalog(path).entries if e.spec_url)
+    entries = load_catalog(path).entries
+    named = sum(1 for e in entries if e.spec_url)
+    shipped = sum(1 for e in entries if (e.spec_url or "").startswith("bundled:"))
+    assert shipped == 5
+
+    store = client.get("/api/store").json()
+    assert store["total"] == 496
+    # The shipped documents are read at seed time, no network; the ones named
+    # by a URL are described until a pass reads them.
+    state = {f["value"]: f["count"] for f in store["facets"]["state"]}
+    assert state == {"described": 496 - shipped, "documented": shipped}
+    documented = client.get("/api/store", params={"state": "documented"}).json()
+    assert sorted(a["key"] for a in documented["listings"]) == [
+        "banco-central-ptax-api", "banco-central-sgs-api", "brasilapi",
+        "ibge-localidades-api", "viacep",
+    ]
+    assert all(a["operation_count"] >= 2 for a in documented["listings"])
+
+    queue = client.get("/api/library/review").json()
+    assert queue["total"] == 496 - shipped
     standing = {f["value"]: f["count"] for f in queue["facets"]["standing"]}
-    assert standing == {"candidate": 496 - named, "prepared": named}
+    assert standing == {"candidate": 496 - named, "prepared": named - shipped}
     assert queue["facets"]["region"][0]["value"] == "Europe"
 
     # A second pass over an unchanged file writes nothing.
@@ -389,8 +406,8 @@ def test_a_vouched_api_with_endpoints_is_offered_and_one_without_waits(
     _offer(client, "demo")
     store = client.get("/api/store").json()
     assert _corpus_ids(store["listings"]) == ["demo"]
-    row = store["listings"][0]
-    assert row["ready"] is True and row["offered"] is True
+    row = next(a for a in store["listings"] if a.get("api_id") == "demo")
+    assert row["ready"] is True and row["offered"] is True and row["state"] == "ready"
     assert row["auth_mode"] == "none" and row["protocol"] == "rest_get"
     assert row["basis"] == "documented"
 
@@ -420,20 +437,21 @@ def test_a_vouched_api_leaves_everyones_library_and_waits_on_the_shelf(client: T
 
     # Withdrawn: off the shelf, and whoever took it keeps it.
     client.post("/api/library/demo/withdraw")
-    assert client.get("/api/store").json()["listings"] == []
+    assert _corpus_ids(client.get("/api/store").json()["listings"]) == []
     assert _corpus_ids(client.get("/api/library/mine").json()["apis"]) == ["demo"]
     refused = client.post("/api/store/demo/take")
     assert refused.status_code == 400
     assert "withdrawn from the Store" in refused.json()["error"]
 
 
-def test_a_catalog_entry_cannot_be_taken_before_it_is_built(client: TestClient):
-    refused = client.post("/api/store/ibge-api/take")
-    assert refused.status_code == 400
-    assert "cannot be taken" in refused.json()["error"]
+def test_a_catalog_entry_is_held_as_documentation(client: TestClient):
+    taken = client.post("/api/store/ibge-api/take").json()
+    assert taken["already"] is False and "as documentation" in taken["detail"]
     detail = client.get("/api/store/ibge-api").json()
-    assert detail["offered"] is False and detail["standing"] == "candidate"
-    assert detail["in_review"] is True
+    assert detail["offered"] is True and detail["state"] == "described"
+    assert detail["standing"] == "candidate" and detail["in_review"] is True
+    assert detail["held"] is True and detail["ready"] is False
+    assert _keys(client.get("/api/library/mine").json()["apis"]) == ["demo", "ibge-api"]
 
 
 # ---------------------------------------------------------------------------
@@ -571,7 +589,7 @@ def test_the_catalog_file_carries_what_preparation_found(corpus: Path, small_cat
     store_mod.import_catalog(engine_for(url=url), small_catalog)
     row = store_mod.listing(engine_for(url=url), METEO)
     assert row["preparation"] == "found" and row["spec_url"] == SPEC_URL
-    assert row["published"] is False
+    assert row["published"] is True  # the shelf is the catalog
 
 
 # ---------------------------------------------------------------------------
@@ -606,10 +624,9 @@ def test_approving_a_prepared_entry_builds_the_api_and_offers_it(
     assert stored["auth"]["header_name"] == "apikey"
     assert METEO in stored["notes"]
 
-    store = client.get("/api/store").json()
-    assert _keys(store["listings"]) == [METEO]
-    # 496 bundled candidates plus the small catalog's four others.
-    assert client.get("/api/library/review").json()["total"] == 500
+    ready = client.get("/api/store", params={"state": "ready"}).json()
+    assert _keys(ready["listings"]) == [METEO]
+    assert METEO not in _keys(client.get("/api/library/review").json()["rows"])
 
     taken = client.post(f"/api/store/{METEO}/take").json()
     assert taken["already"] is False
@@ -733,7 +750,7 @@ def test_a_library_is_personal(client: TestClient):
     row = client.get("/api/store/demo").json()
     assert row["held"] is False and row["holders"] == 1
     assert [h["holder"] for h in row["holder_list"]] == ["db:1"]
-    assert client.get("/api/store", params={"held": "no"}).json()["matched"] == 1
+    assert client.get("/api/store", params={"held": "no", "kind": "corpus"}).json()["matched"] == 1
     client.post("/api/store/demo/take")
     assert client.get("/api/store/demo").json()["holders"] == 2
 
@@ -794,7 +811,8 @@ def test_an_unknown_filter_is_refused_readably_over_http(client: TestClient):
 
 def test_facets_count_the_whole_tab_and_the_search_counts_the_matches(client: TestClient):
     found = client.get("/api/library/review", params={"q": "weather", "region": "Brazil"}).json()
-    assert 0 < found["matched"] < found["total"] == 496
+    # 496 minus the five shipped documents, which are documented and out of the queue.
+    assert 0 < found["matched"] < found["total"] == 491
     assert all(r["region"] == "Brazil" for r in found["rows"])
     assert all("weather" in (r["category"] or "").lower() for r in found["rows"])
     # The facets still offer the other regions, so the select can switch.
@@ -950,6 +968,7 @@ def test_bench_store_seeds_lists_and_counts(corpus: Path):
     seeded = runner.invoke(cli, ["store", "seed", "--root", str(corpus)])
     assert seeded.exit_code == 0, seeded.output
     assert "created    496" in seeded.output
+    assert "shipped documents read  5" in seeded.output
 
     again = runner.invoke(cli, ["store", "seed", "--root", str(corpus)])
     assert "already seeded" in again.output
@@ -958,15 +977,16 @@ def test_bench_store_seeds_lists_and_counts(corpus: Path):
         "store", "list", "--root", str(corpus), "--q", "weather", "--region", "Brazil",
     ])
     assert listed.exit_code == 0, listed.output
-    assert "of 496 listing(s)" in listed.output
-    assert "inmet-api" in listed.output and "waiting" in listed.output
+    # 496 catalog rows and the demo corpus API: every listing, offered or not.
+    assert "of 497 listing(s)" in listed.output
+    assert "inmet-api" in listed.output and "described" in listed.output
 
     refused = runner.invoke(cli, ["store", "list", "--root", str(corpus), "--q", "regoin:x"])
     assert refused.exit_code == 2
 
     stats = runner.invoke(cli, ["store", "stats", "--root", str(corpus)])
     assert stats.exit_code == 0, stats.output
-    assert "catalog  waiting  496" in stats.output
+    assert "catalog  offered  496" in stats.output
 
 
 def test_bench_store_prepares_reviews_and_approves(corpus: Path, small_catalog: Path):
@@ -981,11 +1001,25 @@ def test_bench_store_prepares_reviews_and_approves(corpus: Path, small_catalog: 
         assert "1 found" in prepared.output and "1 not_found" in prepared.output
         assert "1 row(s) updated" in prepared.output
 
-        queue = runner.invoke(cli, [
-            "store", "review", "--q", "standing:prepared", "--root", str(corpus),
+        # `--named` reads what the rows already name -- Météo-France's, and the
+        # bundled catalog's -- one fetch each; here every real host is a mocked 404.
+        again = runner.invoke(cli, ["store", "prepare", "--named", "--workers", "2", "--root", str(corpus)])
+        assert again.exit_code == 0, again.output
+        assert f"+ {METEO}" in again.output
+        from lab.db.migrate import settled_engine
+
+        note = store_mod.listing(settled_engine(corpus), METEO)["preparation_note"]
+        assert "named on the row, read as it is" in note
+
+        # Read, the entry is on the shelf as documented and out of the queue.
+        shelf = runner.invoke(cli, [
+            "store", "list", "--q", "state:documented", "--root", str(corpus),
         ])
-        assert queue.exit_code == 0, queue.output
-        assert METEO in queue.output and "prepared" in queue.output
+        assert shelf.exit_code == 0, shelf.output
+        assert METEO in shelf.output and "documented" in shelf.output
+        assert ARCHIVES_EU not in shelf.output
+        queue = runner.invoke(cli, ["store", "review", "--root", str(corpus)])
+        assert METEO not in queue.output and ARCHIVES_EU in queue.output
 
         # By key. `--all-prepared` would also reach for the bundled catalog's
         # real documents, which this suite does not fetch.

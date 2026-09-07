@@ -400,10 +400,12 @@ bundled` over the 496, then the 115 hosts that had answered nothing again with
 | hosts that answered nothing at all | 115 | 113 |
 
 Of the 36, four declare no servers (INPE Queimadas, SmartDublin, TheTVDB,
-data.europa.eu) and would be refused on Approve until a base URL is typed —
-the by-hand door takes them; seven carry the title-mismatch flag, GitLab's
-among them (apis.guru lists a third-party document served at `localhost`),
-which is the loose end in section 5 doing its job. The `documented` count
+data.europa.eu) and are approved with a base URL the owner types (`bench
+store approve <key> --base-url`, or the review screen's prompt, added the
+same day); seven carry the title-mismatch flag, GitLab's among them
+(apis.guru lists a third-party document served at `localhost`, which the
+same typed base URL overrides), which is the loose end in section 5 doing
+its job. The `documented` count
 equals the found count now because the nine rows below were cleared. The
 longer timeout recovered nothing: 113 hosts do not answer a script, which is
 now recorded as such rather than retried.

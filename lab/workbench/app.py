@@ -423,9 +423,15 @@ class UserPayload(BaseModel):
 
 
 class ReviewPayload(BaseModel):
-    """An admin's judgement on a submitted API, and why."""
+    """An admin's judgement on a submitted API, and why.
+
+    ``base_url`` is for approving a catalog entry whose document declares no
+    server: where requests go, typed by the owner. Ignored for a corpus API,
+    which already has one.
+    """
 
     note: str | None = None
+    base_url: str | None = None
 
 
 class ProjectStatusPayload(BaseModel):
@@ -1637,6 +1643,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         approves by pressing this."""
         return workbench.approve_listing(
             listing_key, signed_in(request), note=payload.note if payload else None,
+            base_url=payload.base_url if payload else None,
         )
 
     @app.post("/api/store/{listing_key}/decline")

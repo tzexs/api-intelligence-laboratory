@@ -69,12 +69,15 @@ class SeedReport:
     updated: int = 0
     unchanged: int = 0
     skipped: bool = False
+    #: Shipped documents read into the Store at seed time.
+    documents_read: int = 0
     errors: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict[str, Any]:
         return {
             "catalog": self.catalog, "created": self.created, "updated": self.updated,
-            "unchanged": self.unchanged, "skipped": self.skipped, "errors": list(self.errors),
+            "unchanged": self.unchanged, "skipped": self.skipped,
+            "documents_read": self.documents_read, "errors": list(self.errors),
         }
 
 
@@ -119,9 +122,10 @@ def _upsert_entries(
 ) -> None:
     """Every entry into `store_listing`, matched on its key. Idempotent.
 
-    A new row is a *candidate*: ``published`` off until the application's owner
-    approves it. A row that was approved and became corpus-backed keeps its
-    ``api_key`` and its standing; the file only refreshes what a catalog knows.
+    A new row is on the shelf: the Store shows the catalog, and only the owner
+    declining a row takes it off (Proposal 0012). A row that was approved and
+    became corpus-backed keeps its ``api_key`` and its standing; the file only
+    refreshes what a catalog knows.
     """
     from sqlalchemy import select  # noqa: PLC0415
 
@@ -136,7 +140,7 @@ def _upsert_entries(
         row = existing.get(entry.key)
         if row is None:
             session.add(StoreListing(
-                **values, source=CATALOG, catalog=catalog.name, published=False,
+                **values, source=CATALOG, catalog=catalog.name, published=True,
                 preparation=FOUND if entry.spec_url else None,
                 preparation_note="named by the catalog" if entry.spec_url else None,
                 created_at=moment, updated_at=moment,
@@ -181,9 +185,23 @@ def seed_catalog(engine: Any, catalog: Catalog, *, force: bool = False) -> SeedR
     with session_scope(engine) as session:
         if not force and _setting(session, key) == catalog.sha256:
             report.skipped = True
-            return report
-        _upsert_entries(session, catalog, report)
-        _set_setting(session, key, catalog.sha256)
+        else:
+            _upsert_entries(session, catalog, report)
+            _set_setting(session, key, catalog.sha256)
+    # The documents this package ships are read at seed time: five local files,
+    # no network, and the listings they describe reach `documented` before
+    # anybody opens the Store. Read even when the file is unchanged -- a
+    # database migrated to this revision has the rows and no reading, and an
+    # unchanged document is a comparison, not a rewrite. Everything named by a
+    # URL waits for a pass.
+    from lab.store import prepare as prepare_mod  # noqa: PLC0415
+
+    try:
+        report.documents_read = prepare_mod.read_shipped_documents(
+            engine, [e.key for e in catalog.entries if e.spec_url]
+        )
+    except Exception as exc:  # noqa: BLE001 - a shipped document must not block a seed
+        report.errors.append(f"shipped documents: {type(exc).__name__}: {exc}")
     return report
 
 
@@ -333,6 +351,184 @@ def record_preparation(
         row.updated_at = moment
         session.flush()
         return listing_json(row)
+
+
+def document_json(row: Any) -> dict[str, Any]:
+    """A document row as the interface reads it. The bytes stay in the database."""
+    return {
+        "id": row.id,
+        "listing_id": row.listing_id,
+        "uri": row.uri,
+        "media_type": row.media_type,
+        "sha256": row.sha256,
+        "byte_length": row.byte_length,
+        "title": row.title,
+        "openapi_version": row.openapi_version,
+        "api_version": row.api_version,
+        "servers": list(row.servers) if row.servers else [],
+        "operation_count": int(row.operation_count or 0),
+        "read_at": row.read_at.isoformat() if row.read_at else None,
+    }
+
+
+def operation_json(row: Any) -> dict[str, Any]:
+    """One operation, without its definition: what a shelf shows."""
+    return {
+        "key": row.operation_key,
+        "method": row.method,
+        "path": row.path,
+        "summary": row.summary,
+        "tags": list(row.tags) if row.tags else [],
+        "deprecated": row.deprecated,
+        "parameter_count": int(row.parameter_count or 0),
+        "pagination_style": row.pagination_style,
+        "pagination_basis": row.pagination_basis,
+        "response_formats": list(row.response_formats) if row.response_formats else [],
+    }
+
+
+def record_document(
+    engine: Any, key: str, *, data: bytes, facts: dict[str, Any],
+    operations: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Keep one listing's document and its operations. Replaces what was there.
+
+    Replaced whole rather than merged: the operations are one reading of one
+    document, and a document that changed under its URL is a new reading. An
+    unchanged document (same sha256) is not rewritten -- the rows stay, and so
+    does ``read_at``, which then honestly says when it was last *read*.
+    """
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from lab.db.engine import session_scope  # noqa: PLC0415
+    from lab.db.models import StoreDocument, StoreListing, StoreOperation  # noqa: PLC0415
+
+    with session_scope(engine) as session:
+        listing = session.execute(
+            select(StoreListing).filter_by(listing_key=key)
+        ).scalar_one_or_none()
+        if listing is None:
+            raise StoreError(f"nothing in the Store is {key!r}")
+        row = session.execute(
+            select(StoreDocument).filter_by(listing_id=listing.id)
+        ).scalar_one_or_none()
+        if row is not None and row.sha256 == facts["sha256"] and row.uri == facts["uri"]:
+            return document_json(row)
+        if row is not None:
+            session.delete(row)
+            session.flush()
+        row = StoreDocument(
+            listing_id=listing.id, uri=str(facts["uri"]), media_type=str(facts["media_type"]),
+            sha256=str(facts["sha256"]), byte_length=int(facts["byte_length"]), content=data,
+            title=facts.get("title"), openapi_version=facts.get("openapi_version"),
+            api_version=facts.get("api_version"), servers=list(facts.get("servers") or []),
+            operation_count=len(operations), read_at=datetime.now(UTC),
+        )
+        session.add(row)
+        session.flush()
+        for operation in operations:
+            session.add(StoreOperation(
+                document_id=row.id, listing_id=listing.id, **operation,
+            ))
+        session.flush()
+        return document_json(row)
+
+
+def drop_document(engine: Any, key: str) -> bool:
+    """Forget a listing's document and operations: a pass concluded there is none."""
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from lab.db.engine import session_scope  # noqa: PLC0415
+    from lab.db.models import StoreDocument, StoreListing  # noqa: PLC0415
+
+    with session_scope(engine) as session:
+        listing = session.execute(
+            select(StoreListing).filter_by(listing_key=key)
+        ).scalar_one_or_none()
+        if listing is None:
+            return False
+        row = session.execute(
+            select(StoreDocument).filter_by(listing_id=listing.id)
+        ).scalar_one_or_none()
+        if row is None:
+            return False
+        session.delete(row)
+        return True
+
+
+def documents(engine: Any) -> dict[int, dict[str, Any]]:
+    """Every document, by listing id, without bytes or operations. For the shelf."""
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from lab.db.engine import session_scope  # noqa: PLC0415
+    from lab.db.models import StoreDocument  # noqa: PLC0415
+
+    with session_scope(engine) as session:
+        return {
+            row.listing_id: document_json(row)
+            for row in session.execute(select(StoreDocument)).scalars()
+        }
+
+
+def document(engine: Any, listing_id: int) -> dict[str, Any] | None:
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from lab.db.engine import session_scope  # noqa: PLC0415
+    from lab.db.models import StoreDocument  # noqa: PLC0415
+
+    with session_scope(engine) as session:
+        row = session.execute(
+            select(StoreDocument).filter_by(listing_id=listing_id)
+        ).scalar_one_or_none()
+        return document_json(row) if row is not None else None
+
+
+def document_bytes(engine: Any, listing_id: int) -> tuple[bytes, str] | None:
+    """The document itself, for building from it. ``(bytes, media_type)``."""
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from lab.db.engine import session_scope  # noqa: PLC0415
+    from lab.db.models import StoreDocument  # noqa: PLC0415
+
+    with session_scope(engine) as session:
+        row = session.execute(
+            select(StoreDocument).filter_by(listing_id=listing_id)
+        ).scalar_one_or_none()
+        return (bytes(row.content), row.media_type) if row is not None else None
+
+
+def operations(engine: Any, listing_id: int) -> list[dict[str, Any]]:
+    """A listing's operations, document order, without their definitions."""
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from lab.db.engine import session_scope  # noqa: PLC0415
+    from lab.db.models import StoreOperation  # noqa: PLC0415
+
+    with session_scope(engine) as session:
+        return [
+            operation_json(row)
+            for row in session.execute(
+                select(StoreOperation).filter_by(listing_id=listing_id)
+                .order_by(StoreOperation.id)
+            ).scalars()
+        ]
+
+
+def operation_definitions(engine: Any, listing_id: int) -> list[dict[str, Any]]:
+    """The definitions themselves: what materialising the API writes out."""
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from lab.db.engine import session_scope  # noqa: PLC0415
+    from lab.db.models import StoreOperation  # noqa: PLC0415
+
+    with session_scope(engine) as session:
+        return [
+            dict(row.definition)
+            for row in session.execute(
+                select(StoreOperation).filter_by(listing_id=listing_id)
+                .order_by(StoreOperation.id)
+            ).scalars()
+        ]
 
 
 def approve_listing(
@@ -773,6 +969,11 @@ __all__ = [
     "approve_listing",
     "corpus_listings",
     "decline_listing",
+    "document",
+    "document_bytes",
+    "document_json",
+    "documents",
+    "drop_document",
     "ensure_corpus_listing",
     "ensure_seeded",
     "holder_counts",
@@ -783,6 +984,10 @@ __all__ = [
     "listing_for_api",
     "listing_json",
     "listings",
+    "operation_definitions",
+    "operation_json",
+    "operations",
+    "record_document",
     "record_preparation",
     "release",
     "restore_listing",

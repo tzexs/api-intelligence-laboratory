@@ -137,6 +137,14 @@ from lab.store.registry import StoreError
 from lab.store.search import SearchError
 from lab.warehouse import catalog as warehouse_catalog
 
+#: What a listing is, as the shelf sorts it (Proposal 0012 §2). Computed on the
+#: row from the corpus, the document rows and the owner's decision; never
+#: stored, so it cannot disagree with what it is computed from.
+STATE_READY = "ready"
+STATE_DOCUMENTED = "documented"
+STATE_DESCRIBED = "described"
+STATE_DECLINED = "declined"
+
 #: Header names Forge API refuses to accept from the browser.
 #:
 #: Not a hardening measure against a hostile user -- they own the machine. It
@@ -3439,6 +3447,7 @@ class Workbench:
         held = store_mod.holdings(engine, holder)
         holder_counts = store_mod.holder_counts(engine)
         corpus_listings = store_mod.corpus_listings(engine)
+        documents = store_mod.documents(engine)
         in_use = self._in_use()
         entries = library_mod.load_library(self.root)
         by_id = entries.by_id()
@@ -3519,6 +3528,11 @@ class Workbench:
                 "ready": ready,
                 "vouched": vouched,
                 "offered": offered,
+                # What the shelf sorts by (Proposal 0012 §2): a corpus row is
+                # callable, or it is a name with nothing behind it yet.
+                "state": STATE_READY if ready else STATE_DESCRIBED,
+                "document": None,
+                "operation_count": None,
                 "standing": entry.state,
                 "queue": queue,
                 "in_review": queue is not None,
@@ -3536,12 +3550,25 @@ class Workbench:
                 continue
             holding = held.get(listing["id"])
             declined = listing["declined_at"] is not None
+            document = documents.get(listing["id"])
             if declined:
                 standing = "declined"
             elif listing["preparation"] == store_mod.FOUND and listing["spec_url"]:
                 standing = "prepared"
             else:
                 standing = "candidate"
+            # The shelf is the catalog (Proposal 0012): every entry is on it
+            # unless the owner declined it, and its state says what it is --
+            # documented when its document has been read into rows, described
+            # when only the catalog's word is known. What needs the owner is
+            # an entry with nothing read yet: prepare it, build it, decline it.
+            if declined:
+                state = STATE_DECLINED
+            elif document is not None:
+                state = STATE_DOCUMENTED
+            else:
+                state = STATE_DESCRIBED
+            needs_owner = not declined and document is None
             rows.append({
                 **listing,
                 # A string handle in `id`, like every other row on these screens.
@@ -3553,14 +3580,18 @@ class Workbench:
                 "auth_mode": listing["auth"],
                 "endpoint_count": None,
                 "run_count": None,
-                # A catalog entry is never on the shelf as itself: approving it
-                # builds a corpus API, and that is what gets offered.
+                # Never callable as itself: nothing here has a host anybody
+                # confirmed. Building it -- by approval today, by taking it
+                # once stage (c) of 0012 exists -- is what makes it `ready`.
                 "ready": False,
                 "vouched": False,
-                "offered": False,
+                "offered": bool(listing["published"]) and not declined,
+                "state": state,
+                "document": document,
+                "operation_count": document["operation_count"] if document else None,
                 "standing": standing,
-                "queue": None if declined else standing,
-                "in_review": not declined,
+                "queue": standing if needs_owner else None,
+                "in_review": needs_owner,
                 "held": holding is not None,
                 "held_at": holding["added_at"] if holding else None,
                 "held_origin": holding["origin"] if holding else None,
@@ -3618,6 +3649,19 @@ class Workbench:
             "errors": data["errors"],
         }
 
+    def listings(
+        self, user: Any = None, *, query: str | None = None,
+        filters: dict[str, Any] | None = None, sort: str | None = None,
+    ) -> dict[str, Any]:
+        """Every listing the Store knows, offered or not, searched. For the shell."""
+        data = self._library_rows(user)
+        result = self._searched(data["rows"], query=query, filters=filters, sort=sort)
+        return {
+            "rows": result["rows"], "matched": result["matched"],
+            "total": result["total"], "facets": result["facets"], "query": result["query"],
+            "errors": data["errors"],
+        }
+
     def my_library(
         self, user: Any = None, *, query: str | None = None,
         filters: dict[str, Any] | None = None, sort: str | None = None,
@@ -3641,10 +3685,12 @@ class Workbench:
         """What is waiting on the application's owner, searched.
 
         Three kinds of row: a corpus API somebody submitted, a vouched-for
-        corpus API with no endpoints to call, and a catalog entry not yet
-        approved -- prepared or not. Declined entries are out of the queue
-        unless asked for by name (``standing:declined``), because the queue is
-        the list of what still needs a decision.
+        corpus API with no endpoints to call, and a catalog entry with nothing
+        read yet -- no document found, or one named and not read. An entry
+        whose document was read is on the shelf as `documented` and needs
+        nobody. Declined entries are out of the queue unless asked for by name
+        (``standing:declined``), because the queue is the list of what still
+        needs a decision.
         """
         data = self._library_rows(user)
         asked = f"{query or ''} {(filters or {}).get('standing') or ''}".lower()
@@ -3669,7 +3715,7 @@ class Workbench:
         return {**self.listing_detail(key), "discovery": prepared.get("discovery")}
 
     def approve_listing(
-        self, key: str, user: Any, *, note: str | None = None,
+        self, key: str, user: Any, *, note: str | None = None, base_url: str | None = None,
     ) -> dict[str, Any]:
         """Build the API from the document that was found, vouch for it, offer it.
 
@@ -3679,6 +3725,11 @@ class Workbench:
         the New API screen asks for, given here by the reviewer who can see
         them on the queue. A corpus API named by key or by id goes through the
         review the library files already have.
+
+        ``base_url`` is the owner's word on where requests go, for a document
+        that declares no server -- four of the first catalog's thirty-six -- or
+        declares one that is not the API's, the way a third party's copy can
+        (``localhost``). Typed, never derived, and said so on the API.
         """
         engine = self._store_engine()
         listing = store_mod.listing(engine, key)
@@ -3714,15 +3765,28 @@ class Workbench:
         except DiscoveryError as exc:
             raise WorkbenchError(str(exc)) from exc
         proposal = propose_api_config(analysis, api_id=api_id, name=listing["name"])
-        base_url = str(proposal.base_url.value or "").strip()
-        hosts = tuple(
-            str(h).strip() for h in (proposal.allowed_hosts.value or []) if str(h).strip()
-        )
+        typed = str(base_url or "").strip()
+        if typed:
+            from urllib.parse import urlsplit  # noqa: PLC0415
+
+            parts = urlsplit(typed)
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                raise WorkbenchError(
+                    f"{typed!r} is not an http(s) URL with a host, so it cannot be where "
+                    f"{listing['name']} is served"
+                )
+            base_url, hosts = typed, (parts.hostname,)
+        else:
+            base_url = str(proposal.base_url.value or "").strip()
+            hosts = tuple(
+                str(h).strip() for h in (proposal.allowed_hosts.value or []) if str(h).strip()
+            )
         if not base_url or not hosts:
             raise WorkbenchError(
                 f"the document at {listing['spec_url']} declares no servers, so there is "
-                f"no base URL and no host to allow. Add {listing['name']} by hand with the "
-                f"URL its documentation gives."
+                f"no base URL and no host to allow. Approve {listing['name']} with the base "
+                f"URL its documentation gives (the prompt on the review screen, or "
+                f"`bench store approve {key} --base-url URL`), or build it by hand."
             )
 
         def proposed(block: dict[str, Any], name: str, default: Any = None) -> Any:
@@ -3759,6 +3823,13 @@ class Workbench:
                         f"the provider's documentation ({listing['spec_url']}), not the "
                         f"provider's own."
                         if shipped else ""
+                    )
+                    + (
+                        f" The base URL ({typed}) was typed by the owner: the document "
+                        + ("declares no server." if not analysis.servers
+                           else f"declares {', '.join(analysis.servers[:2])}, which is not "
+                                f"where this API is served.")
+                        if typed else ""
                     )
                 ),
             )
@@ -3798,15 +3869,22 @@ class Workbench:
         return self.listing_detail(key, user)
 
     def listing_detail(self, key: str, user: Any = None) -> dict[str, Any]:
-        """One listing, everything known about it, and who holds it."""
+        """One listing, everything known about it, who holds it, what its document says."""
         data = self._library_rows(user)
+        engine = self._store_engine()
         for row in data["rows"]:
             if row["key"] == key or row.get("api_id") == key:
                 listing_id = row.get("listing_id")
                 return {
                     **row,
-                    "holder_list": (
-                        store_mod.holders(self._store_engine(), listing_id) if listing_id else []
+                    "holder_list": store_mod.holders(engine, listing_id) if listing_id else [],
+                    # The operations the document declares, as the importer
+                    # read them: method, path, summary, what it says about
+                    # pagination. Not their definitions, which the shelf does
+                    # not need and which are what building the API writes out.
+                    "operations": (
+                        store_mod.operations(engine, listing_id)
+                        if listing_id and row.get("document") else []
                     ),
                 }
         raise WorkbenchError(f"nothing in the Store or in a library is {key!r}")
@@ -3830,13 +3908,16 @@ class Workbench:
         except StoreError as exc:
             raise WorkbenchError(str(exc)) from exc
         name = listing["name"]
-        return {
-            **result,
-            "detail": (
-                f"{name} was already in your library."
-                if result["already"] else f"{name} is in your library now."
-            ),
-        }
+        if result["already"]:
+            detail = f"{name} was already in your library."
+        elif listing["kind"] == store_mod.CATALOG:
+            detail = (
+                f"{name} is in your library now, as documentation: nothing can be called "
+                f"until it is built."
+            )
+        else:
+            detail = f"{name} is in your library now."
+        return {**result, "detail": detail}
 
     def release_listing(self, key: str, user: Any) -> dict[str, Any]:
         """Take a listing out of the caller's library. Nothing else moves.
