@@ -358,6 +358,40 @@ def test_a_named_document_is_read_as_it_is_before_any_search(client: TestClient,
     assert again["state"] == "documented"
 
 
+def test_a_host_that_answers_by_the_byte_is_cut_off_and_the_pass_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The client's timeout is per read; a trickle never trips it. The probe has a
+    deadline for the whole answer, so one such host cannot hold a pass forever."""
+    import contextlib
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(prepare_mod.time, "monotonic", lambda: clock["now"])
+
+    class Trickle:
+        status_code = 200
+        headers = {"content-type": "application/json"}
+        request = httpx.Request("GET", "https://slow.invalid/openapi.json")
+
+        def iter_bytes(self):
+            while True:  # a byte every nine seconds, forever
+                clock["now"] += 9.0
+                yield b"{"
+
+    class Client:
+        @contextlib.contextmanager
+        def stream(self, method, url):
+            yield Trickle()
+
+        def close(self):
+            pass
+
+    probe = prepare_mod.Probe(client=Client(), timeout=10.0)
+    data, media, error = probe.fetch("https://slow.invalid/openapi.json")
+    assert data is None and error == "ReadTimeout"
+    assert clock["now"] <= 60.0 + 9.0  # cut off at the deadline, not much after
+
+
 def test_a_providers_only_document_that_is_not_this_listing_is_not_taken(
     client: TestClient, doors: Path
 ):

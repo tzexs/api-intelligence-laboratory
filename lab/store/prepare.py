@@ -49,6 +49,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -608,6 +609,11 @@ class Probe:
         self._client = client or httpx.Client(
             timeout=timeout, headers={"User-Agent": USER_AGENT}, follow_redirects=True,
         )
+        #: The most one URL may take in all. The client's timeout is per read,
+        #: and a host that sends a byte every few seconds never trips it; a
+        #: pass over the catalog then waits on that one host forever. Six
+        #: reads' worth, and no less than a minute for a large document.
+        self._deadline = max(60.0, timeout * 6)
         self._cache: dict[str, tuple[bytes | None, str, str | None]] = {}
         self._lock = threading.Lock()
         self._index_url = index_url
@@ -624,15 +630,16 @@ class Probe:
             if url in self._cache:
                 return self._cache[url]
         try:
-            response = self._client.get(url)
-            if response.status_code >= 400:
-                result: tuple[bytes | None, str, str | None] = (
-                    None, "", f"HTTP {response.status_code}"
-                )
-            else:
-                media = response.headers.get("content-type", "").split(";")[0].strip().lower()
-                data = response.content[:MAX_SPEC_BYTES]
-                result = (data, media, None)
+            with self._client.stream("GET", url) as response:
+                if response.status_code >= 400:
+                    result: tuple[bytes | None, str, str | None] = (
+                        None, "", f"HTTP {response.status_code}"
+                    )
+                else:
+                    media = (
+                        response.headers.get("content-type", "").split(";")[0].strip().lower()
+                    )
+                    result = (self._read(response, url), media, None)
         except httpx.HTTPError as exc:
             result = (None, "", type(exc).__name__)
         with self._lock:
@@ -664,6 +671,23 @@ class Probe:
             self._index = index
             self._index_note = note
         return index
+
+    def _read(self, response: Any, url: str) -> bytes:
+        """The body, up to the size cap, within the deadline. Raises on a stall."""
+        started = time.monotonic()
+        chunks: list[bytes] = []
+        size = 0
+        for chunk in response.iter_bytes():
+            chunks.append(chunk)
+            size += len(chunk)
+            if size >= MAX_SPEC_BYTES:
+                break
+            if time.monotonic() - started > self._deadline:
+                raise httpx.ReadTimeout(
+                    f"{url} gave no complete answer within {self._deadline:.0f} s",
+                    request=response.request,
+                )
+        return b"".join(chunks)[:MAX_SPEC_BYTES]
 
     def read_named(self, url: str) -> Discovery | None:
         """The document a row already names, read as it is. ``None`` if it is not one.
