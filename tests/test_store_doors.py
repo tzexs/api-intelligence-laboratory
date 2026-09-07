@@ -358,6 +358,40 @@ def test_a_named_document_is_read_as_it_is_before_any_search(client: TestClient,
     assert again["state"] == "documented"
 
 
+def test_a_host_that_answers_by_the_byte_is_cut_off_and_the_pass_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The client's timeout is per read; a trickle never trips it. The probe has a
+    deadline for the whole answer, so one such host cannot hold a pass forever."""
+    import contextlib
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(prepare_mod.time, "monotonic", lambda: clock["now"])
+
+    class Trickle:
+        status_code = 200
+        headers = {"content-type": "application/json"}
+        request = httpx.Request("GET", "https://slow.invalid/openapi.json")
+
+        def iter_bytes(self):
+            while True:  # a byte every nine seconds, forever
+                clock["now"] += 9.0
+                yield b"{"
+
+    class Client:
+        @contextlib.contextmanager
+        def stream(self, method, url):
+            yield Trickle()
+
+        def close(self):
+            pass
+
+    probe = prepare_mod.Probe(client=Client(), timeout=10.0)
+    data, media, error = probe.fetch("https://slow.invalid/openapi.json")
+    assert data is None and error == "ReadTimeout"
+    assert clock["now"] <= 60.0 + 9.0  # cut off at the deadline, not much after
+
+
 def test_a_providers_only_document_that_is_not_this_listing_is_not_taken(
     client: TestClient, doors: Path
 ):
@@ -520,6 +554,30 @@ def test_bench_store_approve_takes_a_base_url_for_one_key_only(corpus: Path, doo
         assert "1 approved, 0 refused" in one.output and "hostless_test" in one.output
     stored = yaml.safe_load((corpus / "corpus" / "hostless_test" / "api.yaml").read_text("utf-8"))
     assert stored["allowed_hosts"] == ["api.hostless.invalid"]
+
+
+def test_approving_absorbs_the_row_the_mirror_wrote_first(corpus: Path, doors: Path):
+    """The mirror runs off its thread and may write the corpus row before the
+    approval stamps the key on the catalog row. One API, one listing.
+
+    Through the engine and not the app: the app's own mirror would race this
+    test the way it raced the approval, by unpublishing a corpus row whose API
+    is not on disk."""
+    from lab.db.migrate import settled_engine
+
+    engine = settled_engine(corpus)
+    # Held as documentation, on the catalog row.
+    store_mod.take(engine, listing_key=TYPED, holder_key=None, origin="store")
+    twin = store_mod.ensure_corpus_listing(engine, "typed_test", name="Typed Test API")
+    store_mod.take(engine, listing_key=twin["key"], holder_key="db:9", origin="store")
+    store_mod.take(engine, listing_key=twin["key"], holder_key=None, origin="store")
+
+    row = store_mod.approve_listing(engine, TYPED, api_key="typed_test", note="absorbed")
+    assert row["api_id"] == "typed_test" and row["key"] == TYPED
+    assert store_mod.listing(engine, twin["key"]) is None
+    assert store_mod.listing_for_api(engine, "typed_test")["key"] == TYPED
+    holders = sorted(str(h["holder"]) for h in store_mod.holders(engine, row["id"]))
+    assert holders == ["None", "db:9"]  # the operator's one holding, not two
 
 
 def test_a_bundled_name_addresses_one_file_in_one_directory_and_nothing_else(shipped: Path):

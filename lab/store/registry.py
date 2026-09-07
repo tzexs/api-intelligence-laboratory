@@ -539,11 +539,17 @@ def approve_listing(
     The catalog's columns stay -- region, category, what the document said --
     and the row now names the API that was imported, which is what puts it in
     the Store and makes it takeable.
+
+    The mirror runs off its own thread and may have written a `corpus` row for
+    the new API from its library file before this ran; the key is unique, and
+    that row is the same API. It is absorbed: whoever holds it holds the
+    catalog row from now on, and it goes, so the API has one listing -- the
+    one with the catalog's columns and the document read for it.
     """
     from sqlalchemy import select  # noqa: PLC0415
 
     from lab.db.engine import session_scope  # noqa: PLC0415
-    from lab.db.models import StoreListing  # noqa: PLC0415
+    from lab.db.models import LibraryEntry, StoreListing  # noqa: PLC0415
 
     with session_scope(engine) as session:
         row = session.execute(
@@ -551,6 +557,27 @@ def approve_listing(
         ).scalar_one_or_none()
         if row is None:
             raise StoreError(f"nothing in the Store is {key!r}")
+        twin = session.execute(
+            select(StoreListing).where(
+                StoreListing.api_key == api_key, StoreListing.id != row.id
+            )
+        ).scalar_one_or_none()
+        if twin is not None:
+            held_here = {
+                h.holder_key for h in session.execute(
+                    select(LibraryEntry).filter_by(listing_id=row.id)
+                ).scalars()
+            }
+            for holding in session.execute(
+                select(LibraryEntry).filter_by(listing_id=twin.id)
+            ).scalars():
+                if holding.holder_key in held_here:
+                    session.delete(holding)
+                else:
+                    holding.listing_id = row.id
+            session.flush()
+            session.delete(twin)
+            session.flush()
         row.api_key = api_key
         row.source = CORPUS
         row.published = True
