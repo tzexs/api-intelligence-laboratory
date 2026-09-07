@@ -954,10 +954,11 @@ class StoreListing(Row):
     #: The corpus id, for a `corpus` row. Unique when set: two listings for one
     #: API would be two answers to "is this in the Store".
     api_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    #: Approved into the Store by the application's owner. A catalog row starts
-    #: with this off -- a catalog is a list of candidates, not a shelf -- and a
-    #: withdrawn listing keeps its row with this off, so a holding that points
-    #: at one keeps pointing at something.
+    #: On the shelf. A catalog row is on it from the seed -- the Store shows the
+    #: catalog, and `declined_at` is what takes a row off (Proposal 0012) -- and
+    #: a corpus row is on it once the owner vouched for the API. A withdrawn
+    #: listing keeps its row with this off, so a holding that points at one
+    #: keeps pointing at something.
     published: Mapped[bool] = mapped_column(Boolean, default=True)
     #: Where an OpenAPI document for this API was found, when one was: named by
     #: the catalog, or found by `bench store prepare`. Shown on the review screen
@@ -987,6 +988,9 @@ class StoreListing(Row):
 
     holdings: Mapped[list[LibraryEntry]] = relationship(
         back_populates="listing", cascade="all, delete-orphan"
+    )
+    document: Mapped[StoreDocument | None] = relationship(
+        back_populates="listing", cascade="all, delete-orphan", uselist=False
     )
 
     __table_args__ = (
@@ -1047,6 +1051,93 @@ class LibraryEntry(Row):
         ),
         UniqueConstraint("holder_key", "listing_id", name="uq_library_entry_holder"),
         Index("ix_library_entry_holder", "holder_key"),
+    )
+
+
+class StoreDocument(Row):
+    """The OpenAPI document a listing's operations were read from, kept whole.
+
+    One per listing. The bytes are here so that building the API later -- in a
+    workspace, from a confirmed base URL -- refetches nothing and builds from
+    the document a person saw (Proposal 0012 §3). ``uri`` is where it came
+    from: a URL, or ``bundled:<file>`` for one this package ships. What the
+    document declares about itself -- title, version, servers, how many
+    operations -- is beside the bytes so the shelf can say it without parsing
+    them. The servers are what the document *declares*; nothing here confirms
+    them, and nothing can be called from this row.
+
+    Not workspace-scoped, like the rest of the Store: a document read once is
+    read for every organisation on the installation.
+    """
+
+    __tablename__ = "store_document"
+
+    listing_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("store_listing.id", ondelete="CASCADE")
+    )
+    uri: Mapped[str] = mapped_column(Text)
+    media_type: Mapped[str] = mapped_column(String(80))
+    sha256: Mapped[str] = mapped_column(String(64))
+    byte_length: Mapped[int] = mapped_column(Integer)
+    content: Mapped[bytes] = mapped_column(LargeBinary)
+    title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    openapi_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    api_version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The servers the document declares, as it declares them. Unconfirmed.
+    servers: Mapped[list | None] = mapped_column(Json, nullable=True)
+    operation_count: Mapped[int] = mapped_column(Integer, default=0)
+    read_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    listing: Mapped[StoreListing] = relationship(back_populates="document")
+    operations: Mapped[list[StoreOperation]] = relationship(
+        back_populates="document", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        UniqueConstraint("listing_id", name="uq_store_document_listing"),
+    )
+
+
+class StoreOperation(Row):
+    """One operation a listing's document declares, as the importer read it.
+
+    ``definition`` is the importer's own ``EndpointDefinition`` as JSON --
+    exactly what ``bench import`` would have written to
+    ``corpus/<id>/endpoints/<key>.yaml`` -- so there is one reader of documents
+    in this repository and a row is the file it would have been. The columns
+    beside it are what a shelf and a search need without opening it: method,
+    path, summary, how many parameters, pagination and its basis, the response
+    formats. ``pagination_style`` is nullable and NULL means unknown, the same
+    rule ``endpoint`` follows. A document that declares no server leaves
+    ``operation.server`` as ``unknown`` inside the definition, which is what
+    the corpus already says when it does not know.
+    """
+
+    __tablename__ = "store_operation"
+
+    document_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("store_document.id", ondelete="CASCADE")
+    )
+    listing_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("store_listing.id", ondelete="CASCADE")
+    )
+    operation_key: Mapped[str] = mapped_column(String(160))
+    method: Mapped[str] = mapped_column(String(10))
+    path: Mapped[str] = mapped_column(Text)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tags: Mapped[list | None] = mapped_column(Json, nullable=True)
+    deprecated: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    parameter_count: Mapped[int] = mapped_column(Integer, default=0)
+    pagination_style: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    pagination_basis: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    response_formats: Mapped[list | None] = mapped_column(Json, nullable=True)
+    definition: Mapped[dict] = mapped_column(Json)
+
+    document: Mapped[StoreDocument] = relationship(back_populates="operations")
+
+    __table_args__ = (
+        UniqueConstraint("document_id", "operation_key", name="uq_store_operation_key"),
+        Index("ix_store_operation_listing", "listing_id"),
     )
 
 

@@ -34,9 +34,10 @@ Two bases, kept apart on the row (``basis``):
     read at all: whatever it says is about the portal and not about any one of
     the fifty.
 
-Nothing here writes a corpus entry. Finding a document is a proposal; the
-application's owner approves it from the review screen, and that approval is
-what imports the endpoints.
+Nothing here writes a corpus entry. Finding a document records it -- its
+bytes, and its operations as the importer reads them -- on the listing, which
+is then on the shelf as *documented* (Proposal 0012); building it into
+something callable is a later act, a person's, with the hosts confirmed.
 
 Fetching a description of an API is not calling it, so the client here is a
 plain one, outside the runtime's host allowlist and budget -- the same rule
@@ -117,6 +118,13 @@ _STOP_WORDS: frozenset[str] = frozenset({
     "tree", "latest", "github", "githubusercontent", "pages", "version", "versions",
     "developer", "developers", "cloud", "public", "official",
 })
+
+#: One writer at a time. A pass fetches on eight threads and the fetching is
+#: what takes the time; the writing is a few rows per listing -- except that a
+#: document's operations are thousands of rows, and eight threads writing
+#: thousands of rows each is how SQLite says "database is locked" to the
+#: seventh of them. So the network runs in parallel and the database does not.
+_WRITE_LOCK = threading.Lock()
 
 #: How many URLs one listing is allowed to cost. Enough for the seeds, the
 #: links a documentation page carries, what the index names, and the well-known
@@ -208,13 +216,20 @@ class Facts:
 
 @dataclass(frozen=True)
 class Discovery:
-    """One listing's preparation: what was found, where, and what was tried."""
+    """One listing's preparation: what was found, where, and what was tried.
+
+    ``data`` and ``media_type`` are the document's bytes when one was found,
+    carried so the reading can be recorded without a second fetch. Not part of
+    the JSON: the bytes go to the database, the summary goes to the screen.
+    """
 
     status: str
     spec_url: str | None
     note: str
     facts: Facts | None
     tried: tuple[str, ...] = ()
+    data: bytes | None = None
+    media_type: str = ""
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -650,6 +665,25 @@ class Probe:
             self._index_note = note
         return index
 
+    def read_named(self, url: str) -> Discovery | None:
+        """The document a row already names, read as it is. ``None`` if it is not one.
+
+        A fresh database seeds thirty-six rows that name their document from
+        the catalog file; reading that URL is one fetch, searching for it again
+        is up to fourteen. When the named URL no longer answers with a
+        document, the search runs as if nothing had been named.
+        """
+        data, media, _error = self.fetch(url)
+        if data is None or not _looks_like_document(data, media):
+            return None
+        try:
+            doc = parse_spec(data)
+        except DiscoveryError:
+            return None
+        facts = facts_from_spec(doc, url)
+        note = found_note(doc, facts) + "; named on the row, read as it is"
+        return Discovery(FOUND, url, note, facts, (url,), data=data, media_type=media)
+
     def discover(
         self, url: str | None, documentation_url: str | None, *, name: str | None = None,
         read_page: bool = True, shared: bool = False,
@@ -740,7 +774,9 @@ class Probe:
                     note = found_note(doc, facts)
                     if candidate in via:
                         note += f"; {via[candidate]}"
-                    return Discovery(FOUND, candidate, note, facts, tuple(tried))
+                    return Discovery(
+                        FOUND, candidate, note, facts, tuple(tried), data=data, media_type=media,
+                    )
                 continue
             if b"<" in data[:512]:
                 if candidate in seeds and page is None:
@@ -791,11 +827,16 @@ def prepare_listing(
         owned = probe is None
         probe = probe or Probe()
         try:
-            portal = row.get("documentation_url") in (shared or set())
-            found = probe.discover(
-                row.get("url"), row.get("documentation_url"), name=row.get("name"),
-                read_page=not portal, shared=portal,
-            )
+            named = row.get("spec_url")
+            found = None
+            if named and not bundled.is_bundled(named):
+                found = probe.read_named(named)
+            if found is None:
+                portal = row.get("documentation_url") in (shared or set())
+                found = probe.discover(
+                    row.get("url"), row.get("documentation_url"), name=row.get("name"),
+                    read_page=not portal, shared=portal,
+                )
         finally:
             if owned:
                 probe.close()
@@ -808,23 +849,71 @@ def prepare_listing(
         title = fold(found.facts.title)
         if words and not any(w in title for w in words):
             note += " — the title does not mention this listing's name"
-    store_mod.record_preparation(
-        engine, key, status=found.status, spec_url=found.spec_url, note=note,
-        facts=found.facts,
-    )
-    return {**store_mod.listing(engine, key), "discovery": found.to_json()}
+    with _WRITE_LOCK:
+        store_mod.record_preparation(
+            engine, key, status=found.status, spec_url=found.spec_url, note=note,
+            facts=found.facts,
+        )
+        record_reading(engine, key, found)
+        return {**store_mod.listing(engine, key), "discovery": found.to_json()}
+
+
+def record_reading(engine: Any, key: str, found: Discovery) -> dict[str, Any] | None:
+    """What a discovery leaves in `store_document` and `store_operation`.
+
+    A document found is read into rows -- replacing an earlier reading when the
+    bytes changed. A pass that answered and concluded there is none removes
+    the reading; a pass that could reach nothing keeps it, the same rule
+    :func:`lab.store.registry.record_preparation` follows for the cells.
+    """
+    from lab.store import documents as documents_mod  # noqa: PLC0415
+    from lab.store import registry as store_mod  # noqa: PLC0415
+
+    if found.status == FOUND and found.data is not None and found.spec_url:
+        doc = parse_spec(found.data)
+        facts, operations = documents_mod.read_document(
+            doc, key=key, uri=found.spec_url, data=found.data, media_type=found.media_type,
+        )
+        return store_mod.record_document(
+            engine, key, data=found.data, facts=facts, operations=operations,
+        )
+    if found.status == NOT_FOUND:
+        store_mod.drop_document(engine, key)
+    return None
+
+
+def read_shipped_documents(engine: Any, keys: Iterable[str]) -> int:
+    """Read the documents this package ships for the keys given. No network.
+
+    What a seed does after writing the rows, so a fresh database has the
+    shipped listings as `documented` before anybody opens the Store. Returns
+    how many were read; a key with no shipped document is skipped.
+    """
+    from lab.store import registry as store_mod  # noqa: PLC0415
+
+    read = 0
+    for key in keys:
+        shipped = bundled.bundled_for(key)
+        if shipped is None:
+            continue
+        found = bundled_discovery(shipped)
+        if store_mod.listing(engine, key) is None:
+            continue
+        record_reading(engine, key, found)
+        read += 1
+    return read
 
 
 def bundled_discovery(uri: str) -> Discovery:
     """What preparing a listing concludes when this package ships its document."""
-    data, _media = bundled.read_spec(uri)
+    data, media = bundled.read_spec(uri)
     doc = parse_spec(data)
     facts = facts_from_spec(doc, None)
     note = found_note(doc, facts) + (
         f"; written by hand by the platform's maintainers from the documentation and "
         f"shipped with the catalog ({uri}) — not the provider's own document"
     )
-    return Discovery(FOUND, uri, note, facts, (uri,))
+    return Discovery(FOUND, uri, note, facts, (uri,), data=data, media_type=media)
 
 
 def prepare_all(
@@ -848,11 +937,12 @@ def prepare_all(
         try:
             result = prepare_listing(engine, row["key"], probe=probe, shared=shared)
         except Exception as exc:  # noqa: BLE001 - one listing's failure is its own row
-            store_mod.record_preparation(
-                engine, row["key"], status=ERROR, spec_url=None,
-                note=f"{type(exc).__name__}: {exc}", facts=None,
-            )
-            result = {**store_mod.listing(engine, row["key"]), "discovery": None}
+            with _WRITE_LOCK:
+                store_mod.record_preparation(
+                    engine, row["key"], status=ERROR, spec_url=None,
+                    note=f"{type(exc).__name__}: {exc}", facts=None,
+                )
+                result = {**store_mod.listing(engine, row["key"]), "discovery": None}
         if progress is not None:
             progress(result)
         return result
@@ -933,6 +1023,8 @@ __all__ = [
     "parse_index",
     "prepare_all",
     "prepare_listing",
+    "read_shipped_documents",
+    "record_reading",
     "registered_domain",
     "shared_documentation",
     "write_catalog",

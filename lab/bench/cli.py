@@ -1527,6 +1527,7 @@ def store_seed(
         typer.echo(f"  created    {report.created}")
         typer.echo(f"  updated    {report.updated}")
         typer.echo(f"  unchanged  {report.unchanged}")
+        typer.echo(f"  shipped documents read  {report.documents_read}")
         for error in report.errors:
             typer.secho(f"  ! {error}", fg=typer.colors.YELLOW)
 
@@ -1567,27 +1568,32 @@ def store_list(
     root: str = RootOpt,
     url: str = typer.Option(None, "--url"),
 ) -> None:
-    """Every listing the Store knows, offered or waiting, with the interface's search."""
-    from lab.store import registry as store_mod
-    from lab.store import search as store_search
-    from lab.store.search import SearchError
+    """Every listing the Store knows, with its state, and the interface's search.
+
+    `--q "state:documented"` is the documents a pass read; `state:described`
+    what only the catalog knows; `state:ready` what can be called.
+    """
+    from lab.workbench.service import Workbench, WorkbenchError
 
     base = _root(root)
-    engine = _store_engine(base, url)
-    rows = [{**row, "auth_mode": row["auth"], "held": False, "in_use": []}
-            for row in store_mod.listings(engine, published_only=False)]
+    if url:
+        _store_engine(base, url)
     try:
-        result = store_search.apply(
-            rows, query=query, filters={"region": region, "category": category, "kind": kind},
+        result = Workbench(base).listings(
+            None, query=query, filters={"region": region, "category": category, "kind": kind},
         )
-    except SearchError as exc:
+    except WorkbenchError as exc:
         typer.secho(str(exc), fg=typer.colors.RED)
         raise typer.Exit(2) from exc
     typer.secho(f"{result['matched']} of {result['total']} listing(s)", bold=True)
     for row in result["rows"][:limit]:
-        where = " · ".join(p for p in (row["region"], row["category"]) if p)
-        state = "offered" if row["published"] else "waiting"
-        typer.echo(f"  {row['key']:<44} {row['kind']:<8} {state:<8} {where}")
+        where = " · ".join(p for p in (row.get("region"), row.get("category")) if p)
+        state = row.get("state") or ("offered" if row.get("published") else "withdrawn")
+        count = row.get("operation_count") or row.get("endpoint_count")
+        typer.echo(
+            f"  {row['key']:<44} {row['kind']:<8} {state:<11} "
+            f"{(str(count) + ' op') if count else '':<8} {where}"
+        )
     if result["matched"] > limit:
         typer.echo(f"  … {result['matched'] - limit} more; --limit to see them")
 
@@ -1619,6 +1625,12 @@ def store_stats(
 @store_app.command("prepare")
 def store_prepare(
     keys: list[str] = typer.Argument(None, help="Listing keys. None means every catalog entry."),
+    named: bool = typer.Option(
+        False, "--named",
+        help="Only the entries that already name a document (from the catalog file, or an "
+             "earlier pass): one fetch each, read into the Store. What a fresh or migrated "
+             "database needs to reach `documented` for them.",
+    ),
     workers: int = typer.Option(8, "--workers", help="Listings prepared at once."),
     timeout: float = typer.Option(
         10.0, "--timeout", help="Seconds to wait on each URL. A second pass over the "
@@ -1645,6 +1657,16 @@ def store_prepare(
 
     base = _root(root)
     engine = _store_engine(base, url)
+    if named and not keys:
+        from lab.store import registry as store_mod
+
+        keys = [
+            row["key"] for row in store_mod.listings(engine, published_only=False)
+            if row["kind"] == "catalog" and row["spec_url"]
+        ]
+        if not keys:
+            typer.secho("no entry names a document yet", fg=typer.colors.YELLOW)
+            raise typer.Exit(0)
 
     counts: dict[str, int] = {}
 
@@ -1725,8 +1747,10 @@ def store_approve(
     workbench = Workbench(base)
     wanted = list(keys or [])
     if all_prepared:
-        queue = workbench.review(None, filters={"standing": "prepared"})
-        wanted.extend(row["key"] for row in queue["rows"] if row["kind"] == "catalog")
+        # Off the shelf, not the queue: a documented listing needs nobody and
+        # sits in the Store; approving it is still what builds it into files.
+        shelf = workbench.store(None, filters={"state": "documented"})
+        wanted.extend(row["key"] for row in shelf["listings"] if row["kind"] == "catalog")
     wanted = [key for key in wanted if key not in set(skip or [])]
     if not wanted:
         typer.secho("nothing to approve: name a key, or --all-prepared", fg=typer.colors.YELLOW)

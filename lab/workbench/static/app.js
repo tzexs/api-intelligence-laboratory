@@ -1775,19 +1775,20 @@ const LIBRARY_BLURB = {
     + 'Store. Pick one to see everything known about it; opening its endpoints '
     + 'and saving a request need a project. "In use" says which projects '
     + 'reference it — filter on it to find what you took and never used.',
-  store: 'Every API on offer: ready to call, with its endpoints imported, and '
-    + 'vouched for by the application\'s owner. Add one to your library and it '
-    + 'appears under My library — nothing is copied, nothing is sent, and '
-    + 'taking it back out is one click.',
-  review: 'What is waiting on you, as the application\'s owner: catalog entries '
-    + 'not yet built, APIs somebody submitted, and vouched-for APIs with no '
-    + 'endpoints to call. Prepare finds an entry\'s OpenAPI document and reads '
-    + 'off what the catalog left as "Varies"; Approve builds the API from that '
-    + 'document — the hosts it declares are what you approve — and puts it in '
-    + 'the Store. `bench store prepare` does the finding for the whole catalog. '
-    + 'Build it by hand takes an entry no document describes: the base URL and '
-    + 'the first endpoints are yours to type, the rest is filled from what the '
-    + 'queue knows.',
+  store: 'Every API the Store knows, and what each one is: ready to call (a '
+    + 'vouched-for API with its endpoints), documented (its OpenAPI document was '
+    + 'read — the operations are here, nothing has been confirmed), or described '
+    + '(the catalog\'s word only). Add one to your library and it appears under '
+    + 'My library — nothing is copied, nothing is sent, and taking it back out '
+    + 'is one click.',
+  review: 'What is waiting on you, as the application\'s owner: entries whose '
+    + 'document has not been read, APIs somebody submitted, and vouched-for APIs '
+    + 'with no endpoints to call. Prepare finds an entry\'s OpenAPI document, '
+    + 'reads its operations into the Store and fills what the catalog left as '
+    + '"Varies"; Build it by hand takes an entry no document describes — the base '
+    + 'URL and the first endpoints are yours to type. Approve, on a documented '
+    + 'entry\'s page, builds it into the corpus; the hosts the document declares '
+    + 'are what you approve. `bench store prepare` reads the whole catalog.',
 };
 
 /** The application's owner, or the local operator with nobody else here. */
@@ -1811,19 +1812,27 @@ const LIBRARY_SEARCH = {
 //: Which facets each tab offers, in the order they are drawn. `held` only
 //: makes sense in the Store and `in_use` only in a library you hold.
 const LIBRARY_FACETS = {
-  store: ['kind', 'region', 'category', 'auth', 'difficulty', 'held'],
-  mine: ['kind', 'region', 'category', 'auth', 'in_use', 'standing'],
+  store: ['state', 'region', 'category', 'auth', 'difficulty', 'held'],
+  mine: ['state', 'region', 'category', 'auth', 'in_use', 'standing'],
   review: ['standing', 'preparation', 'basis', 'region', 'category', 'auth'],
 };
 
 const FACET_LABELS = {
-  kind: 'Kind', region: 'Region', category: 'Category', auth: 'Authentication',
-  protocol: 'Protocol', difficulty: 'Difficulty', held: 'In my library',
-  in_use: 'In a project', standing: 'Standing', preparation: 'Document',
-  basis: 'Basis',
+  state: 'State', kind: 'Kind', region: 'Region', category: 'Category',
+  auth: 'Authentication', protocol: 'Protocol', difficulty: 'Difficulty',
+  held: 'In my library', in_use: 'In a project', standing: 'Standing',
+  preparation: 'Document', basis: 'Basis',
 };
 
 const KIND_LABELS = { catalog: 'catalog entry', corpus: 'ready to call' };
+
+//: What a listing is on the shelf (Proposal 0012 §2), and the tone it is drawn in.
+const STATE_LABELS = {
+  ready: { label: 'ready to call', tone: 'ok' },
+  documented: { label: 'documented', tone: 'info' },
+  described: { label: 'described', tone: 'dim' },
+  declined: { label: 'declined', tone: 'bad' },
+};
 
 const PREPARATION_LABELS = {
   found: 'document found', not_found: 'no document found', error: 'could not reach',
@@ -1838,8 +1847,9 @@ const BASIS_LABELS = {
 };
 
 const LIBRARY_SORTS = {
-  store: [['name', 'Name'], ['region', 'Region'], ['category', 'Category'],
-    ['difficulty', 'Difficulty'], ['-endpoints', 'Most endpoints'], ['kind', 'Kind']],
+  store: [['name', 'Name'], ['state', 'State'], ['region', 'Region'], ['category', 'Category'],
+    ['difficulty', 'Difficulty'], ['-operations', 'Most operations'],
+    ['-endpoints', 'Most endpoints']],
   mine: [['name', 'Name'], ['-added', 'Recently added'], ['region', 'Region'],
     ['category', 'Category'], ['-endpoints', 'Most endpoints'], ['kind', 'Kind']],
   review: [['name', 'Name'], ['region', 'Region'], ['category', 'Category'],
@@ -1849,6 +1859,7 @@ const LIBRARY_SORTS = {
 /** A facet value, in words. `yes`/`no` and `unknown` come back as themselves. */
 function facetLabel(name, value) {
   if (name === 'kind') return KIND_LABELS[value] || value;
+  if (name === 'state' && STATE_LABELS[value]) return STATE_LABELS[value].label;
   if (name === 'standing' && LIBRARY_STATE[value]) return LIBRARY_STATE[value].label;
   if (name === 'preparation') return PREPARATION_LABELS[value] || value;
   if (name === 'basis') return BASIS_LABELS[value] || value;
@@ -1904,10 +1915,11 @@ const LIBRARY_PATHS = {
 const EMPTY_LIBRARY = {
   mine: 'Nothing in your library yet. Take an API from the Store, add one from '
     + 'a document, or describe one by hand.',
-  store: 'Nothing on the shelf yet. An API appears here when the application\'s '
-    + 'owner approves it from the review queue with its endpoints imported.',
-  review: 'Nothing is waiting. An entry appears here when a catalog is seeded, '
-    + 'when somebody submits an API, or when a vouched-for API has no endpoints.',
+  store: 'Nothing on the shelf. The Store shows every catalog entry and every '
+    + 'vouched-for API; seed a catalog with `bench store seed`.',
+  review: 'Nothing is waiting. An entry appears here when its document has not '
+    + 'been read yet, when somebody submits an API, or when a vouched-for API '
+    + 'has no endpoints.',
 };
 
 /** Search box, facet selects, order and count. One row, no card. */
@@ -2080,18 +2092,33 @@ function queueCell(a) {
     a.preparation_note ? el('div', { class: 'field-note' }, a.preparation_note) : null);
 }
 
-/** Catalog entry, or ready to call — and how much of it, when it is. */
+/** What a listing is on the shelf, and how much of it there is.
+ *
+ *  Ready: a vouched-for API with endpoints, and how many. Documented: its
+ *  document was read, and how many operations it declares — nothing confirmed,
+ *  nothing callable. Described: the catalog's word only. */
 function kindCell(a) {
-  if (a.kind === 'corpus') {
-    return el('span', {},
-      el('span', { class: 'pill ok' }, KIND_LABELS.corpus),
+  const shape = STATE_LABELS[a.state] || STATE_LABELS.described;
+  const pill = el('span', { class: `pill ${shape.tone}` }, shape.label);
+  if (a.state === 'ready') {
+    return el('span', {}, pill,
       el('div', { class: 'field-note' }, a.endpoint_count
         ? `${a.endpoint_count} endpoint${a.endpoint_count === 1 ? '' : 's'}`
         : 'no endpoints imported yet'));
   }
-  return el('span', {},
-    el('span', { class: 'pill dim' }, KIND_LABELS.catalog),
-    el('div', { class: 'field-note' }, 'documentation only'));
+  if (a.state === 'documented') {
+    const n = a.operation_count || 0;
+    return el('span', {}, pill,
+      el('div', { class: 'field-note' },
+        `${n} operation${n === 1 ? '' : 's'} read from its document · not confirmed`));
+  }
+  if (a.state === 'declined') {
+    return el('span', {}, pill,
+      a.review_note ? el('div', { class: 'field-note' }, a.review_note) : null);
+  }
+  return el('span', {}, pill,
+    el('div', { class: 'field-note' }, a.spec_url
+      ? 'a document is named; not read here yet' : 'documentation only'));
 }
 
 /** Which projects use it, as chips, or the honest `not in a project`. */
@@ -2218,7 +2245,9 @@ function reviewActions(a) {
       onclick: () => curate(a, 'prepare'),
     });
   }
-  const canApprove = corpus ? (a.queue === 'submitted' && a.ready) : a.standing === 'prepared';
+  const canApprove = corpus
+    ? (a.queue === 'submitted' && a.ready)
+    : (a.state === 'documented' || a.standing === 'prepared');
   items.push({
     label: 'Approve into the Store',
     disabled: !canApprove,
@@ -2375,8 +2404,49 @@ async function showListingInfo(key) {
       + 'there. Authentication, pricing and limits change by plan and version; '
       + 'read the documentation before building on any of them.') : null);
 
-  // The owner's view of where this sits in the queue, and the three acts.
-  const reviewCard = canCurate() && (a.in_review || a.standing === 'declined')
+  // What the document declares, as the importer read it: the servers it names
+  // (unconfirmed, and said so), and every operation. Not a call surface — that
+  // is what building it makes — but the whole of what the provider wrote down.
+  const doc = a.document;
+  const ops = a.operations || [];
+  const documentCard = !corpus && doc ? el('div', { class: 'card' },
+    el('h4', {}, 'What its document declares'),
+    kv(
+      ['document', link(doc.uri && !doc.uri.startsWith('bundled:') ? doc.uri : null)
+        || el('span', { class: 'mono' }, doc.uri)],
+      ['title', doc.title || unknownCell()],
+      ['version', [doc.openapi_version ? `OpenAPI ${doc.openapi_version}` : null,
+        doc.api_version ? `API ${doc.api_version}` : null].filter(Boolean).join(' · ')
+        || unknownCell()],
+      ['servers', doc.servers && doc.servers.length
+        ? el('span', {}, doc.servers.join(', '),
+          el('div', { class: 'field-note' },
+            'declared by the document; nobody has confirmed them here. Building the API '
+            + 'is where a person confirms where requests may go.'))
+        : el('span', { class: 'unknown-val' }, 'none declared — a base URL is typed when it is built')],
+      ['operations', String(doc.operation_count)],
+      ['read', doc.read_at ? doc.read_at.slice(0, 16).replace('T', ' ') : unknownCell()]),
+    ops.length ? el('table', { class: 'rows compact' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'method'), el('th', {}, 'path'), el('th', {}, 'summary'),
+        el('th', {}, 'pagination'))),
+      el('tbody', {}, ops.slice(0, 200).map((o) => el('tr', {},
+        el('td', { class: 'mono' }, o.method),
+        el('td', { class: 'mono' }, o.path,
+          o.deprecated ? el('div', { class: 'field-note' }, 'deprecated') : null),
+        el('td', {}, o.summary || el('span', { class: 'dim' }, '-')),
+        el('td', { class: 'mono' }, o.pagination_style
+          ? el('span', {}, o.pagination_style,
+            el('div', { class: 'field-note' }, o.pagination_basis || ''))
+          : unknownCell()))))) : null,
+    ops.length > 200
+      ? el('p', { class: 'field-note dim' }, `and ${ops.length - 200} more`) : null)
+    : null;
+
+  // The owner's view of where this sits in the queue, and the acts. Every
+  // catalog entry has one: Approve builds a documented entry into the corpus
+  // from here even though it no longer waits in the queue.
+  const reviewCard = canCurate() && (!corpus || a.in_review || a.standing === 'declined')
     ? el('div', { class: 'card' },
       el('h4', {}, 'Review'),
       kv(
@@ -2455,6 +2525,7 @@ async function showListingInfo(key) {
       el('b', {}, 'This API does not load'), a.error) : null,
     corpus ? el('div', { class: 'split' }, listingCard, holdingCard) : listingCard,
     corpusCards,
+    documentCard,
     corpus ? null : holdingCard,
     reviewCard,
     a.notes ? el('p', { class: 'muted' }, a.notes) : null,
@@ -2466,7 +2537,9 @@ async function showListingInfo(key) {
           ? el('button', { class: 'btn primary', ...gate('edit'), onclick: () => takeListing(a) },
             'Add to my library')
           : el('span', { class: 'muted', style: 'margin:0' },
-            'Not in the Store yet — it is waiting on the application\'s owner.')),
+            a.state === 'declined'
+              ? 'Declined by the application\'s owner; not on the shelf.'
+              : 'Withdrawn from the Store.')),
       corpus && !a.error
         ? el('button', { class: 'btn' + (a.held ? ' primary' : ''),
           onclick: () => selectApi(a.api_id) }, 'Open its endpoints →')

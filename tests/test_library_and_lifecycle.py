@@ -299,9 +299,10 @@ def _corpus_ids(rows: list[dict]) -> list[str]:
 def test_an_api_starts_personal_and_that_is_not_a_gap(client: TestClient):
     library = client.get("/api/library").json()
     assert [a["id"] for a in library["mine"]] == ["demo"]
-    # The Store offers what the owner approved, so it starts empty. The catalog
-    # it ships with is the review queue: candidates, not a shelf.
-    assert library["store"] == []
+    # The Store's shelf is the catalog it ships with (Proposal 0012); no corpus
+    # API is on it until the owner vouches for one.
+    assert _corpus_ids(library["store"]) == []
+    assert len([a for a in library["store"] if a["kind"] == "catalog"]) == 496
     assert _corpus_ids(library["review"]) == []
     assert len([a for a in library["review"] if a["kind"] == "catalog"]) > 400
     assert library["mine"][0]["library"]["state"] == "personal"

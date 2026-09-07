@@ -487,17 +487,26 @@ records what would move, from where, to where.
 Two libraries, one screen, and the difference between them is who has vouched
 for what.
 
-**The Store** offers what is **ready to call and vouched for**: a corpus entry
-with its endpoints imported, approved by the application's owner. Nothing else
-is on the shelf. The catalog the Store ships with — 496 APIs across Brazil,
-Europe and the United States, a markdown table in `lab/store/catalogs/` — is a
-list of *candidates*: it seeds the review queue the first time anybody opens
-the Store, and a candidate reaches the shelf only when the owner has built it.
+**The Store** shows every API it knows, and says of each what it is. The
+catalog it ships with — 496 APIs across Brazil, Europe and the United States,
+a markdown table in `lab/store/catalogs/` — is the shelf: it is seeded the
+first time anybody opens the Store, and every row is on it unless the owner
+declined it (Proposal 0012). Each listing carries a **state**:
+
+```text
+ready        a corpus API with its endpoints imported and vouched for: callable
+documented   its OpenAPI document was found and read; its operations are rows
+             in the database, its servers are known, nothing is confirmed and
+             nothing can be called yet
+described    the catalog's word only: name, region, category, documentation
+declined     the owner said no; kept with the reason, off the shelf
+```
+
 A change to the catalog is a change to that file, in a commit somebody
 reviews; `bench store seed` applies it and does nothing when the file has not
 changed. Nine research-corpus APIs are vouched for by a `library/<id>.yaml`
-each; the ones with endpoints are on the shelf, the ones without wait in the
-queue and say so.
+each; the ones with endpoints are on the shelf as `ready`, the ones without
+wait in the queue and say so.
 
 Twelve of the catalog's fifteen columns say `Varies` or `N/A` on every row.
 Those load as **unknown** and are rendered as unknown, the way everything nobody
@@ -507,8 +516,10 @@ has established is rendered here. "Varies" is not a fact about an API.
 `bench db platform-admin <email>`, and not a workspace admin's, because the
 Store is offered to every organisation on the installation. (With no account
 anywhere, the local operator is that owner.) Three kinds of row wait in it:
-a catalog entry, an API somebody submitted, a vouched-for API with nothing to
-call. Three acts, per row or from the command line:
+a catalog entry whose document has not been read, an API somebody submitted,
+a vouched-for API with nothing to call. A documented entry needs nobody and
+is not in the queue; its page still offers the owner Approve. Four acts, per
+row or from the command line:
 
 ```text
 Prepare    find the entry's OpenAPI document — one shipped with the catalog,
@@ -558,8 +569,15 @@ its pages   the documentation URL, the specification-shaped links on it, the
 well-known  /openapi.json, /swagger.json, /v3/api-docs … on its hosts
 ```
 
-Each of those is a document, prepares as `documented`, and is approved through
-the same button. A shipped one is recorded on the API as a *local* source,
+Each of those is a document, prepares as `documented`, and is **read into the
+database**: the bytes, and every operation as the importer reads it — method,
+path, parameters, what it says about pagination, and the definition
+`bench import` would have written — in `store_document` and
+`store_operation`. The listing's page shows the servers the document declares
+(unconfirmed, and said so) and the operations. A document the catalog file
+names is read as it is, one fetch, before any search; the five shipped ones
+are read at seed time with no network. Every one is approved through the same
+button. A shipped one is recorded on the API as a *local* source,
 because there is no URL to go back to, and the note on the API says whose
 word it is. A document that declares no server — or declares one that is
 plainly not the API's, the way a third party's copy can say `localhost` —

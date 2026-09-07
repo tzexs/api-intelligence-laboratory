@@ -140,16 +140,17 @@ It produces the evidence those decisions should eventually be made from. It
 shares `lab.runtime` and `lab.core.redaction` wholesale, so both inherit one
 implementation of the safety policy.
 
-The workbench also carries a **Store**: APIs that are ready to call and vouched
-for by the application's owner, searchable and filterable, with one button that
-puts one in your own library. A catalog of 496 candidates across Brazil, Europe
-and the United States (`lab/store/catalogs/`) feeds the owner's review queue;
-`bench store prepare` finds each one's OpenAPI document — one shipped with the
-catalog, one apis.guru lists, one on its own pages — and reads off what the
-catalog left blank; `bench store approve` builds it, and `bench store build`
-builds an entry no document describes from what the queue knows plus a base
-URL and the first endpoints typed by the owner. Who holds what is the first
-thing this repository records in the database rather than in a file —
+The workbench also carries a **Store**: every API it knows, each with its
+state — ready to call, documented, or described — searchable and filterable,
+with one button that puts one in your own library. A catalog of 496 APIs
+across Brazil, Europe and the United States (`lab/store/catalogs/`) is the
+shelf; `bench store prepare` finds each one's OpenAPI document — one shipped
+with the catalog, one apis.guru lists, one on its own pages — and reads it
+into the database, operations and all; `bench store approve` builds one into
+the corpus, and `bench store build` builds an entry no document describes
+from what the Store knows plus a base URL and the first endpoints typed by the
+owner. Who holds what, and what a document says, are recorded in the database
+rather than in files —
 [workbench.md §14](docs/workbench.md#14-the-store-and-my-library) says why.
 
 ```bash

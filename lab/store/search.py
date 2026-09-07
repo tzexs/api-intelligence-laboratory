@@ -40,6 +40,8 @@ TEXT_FIELDS: tuple[str, ...] = (
 #: matching nothing, because ``regoin:Europe`` returning an empty Store would
 #: read as "the Store has no European APIs".
 FILTER_FIELDS: dict[str, str] = {
+    # What a listing is on the shelf: ready | documented | described | declined.
+    "state": "state",
     "region": "region",
     "category": "category",
     "kind": "kind",
@@ -63,13 +65,14 @@ FILTER_FIELDS: dict[str, str] = {
 
 #: What the facet panel counts, in the order it is drawn.
 FACET_FIELDS: tuple[str, ...] = (
-    "kind", "region", "category", "auth", "protocol", "difficulty", "in_use", "held",
+    "state", "kind", "region", "category", "auth", "protocol", "difficulty", "in_use", "held",
     "standing", "preparation", "basis",
 )
 
 #: How rows may be ordered. Each names the row key and whether ``None`` sorts last.
 SORT_KEYS: dict[str, str] = {
     "name": "name",
+    "operations": "operation_count",
     "region": "region",
     "category": "category",
     "difficulty": "difficulty_level",
