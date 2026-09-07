@@ -157,17 +157,19 @@ def send_confirmation(
         )
 
     message = EmailMessage()
-    message["Subject"] = "Confirm your Forge API account"
+    message["Subject"] = "Activate your Forge API account"
     message["From"] = config.sender
     message["To"] = email
     message.set_content(
         f"Hello {name},\n\n"
-        f"Confirm this address to finish creating your account:\n\n"
+        f"An account was created for this address on Forge API. Follow the link "
+        f"below to confirm it is yours and activate the account:\n\n"
         f"{link}\n\n"
         f"The link works once and expires in 24 hours. Until you follow it the "
-        f"account cannot sign in.\n\n"
+        f"account exists and cannot sign in. If it has expired, ask for a new "
+        f"one from the sign-in page.\n\n"
         f"If you did not create an account, ignore this — nothing happens "
-        f"without the link.\n"
+        f"without the link, and the account cannot be used.\n"
     )
 
     if sender is not None:  # pragma: no cover - exercised via injection in tests

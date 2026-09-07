@@ -1202,6 +1202,13 @@ function renderSignInPortal(message = null, tone = 'warn') {
         user: email.value.trim(), password: password.value,
       });
     } catch (e) {
+      // The one refusal a retype cannot cure. Offer the way out where the
+      // person is standing, rather than in a toast that fades.
+      if (/not been confirmed/.test(e.message)) {
+        S.portalPendingEmail = email.value.trim();
+        renderPortal(e.message);
+        return;
+      }
       toast(e.message, { sticky: true });
       return;
     } finally {
@@ -1230,15 +1237,16 @@ function renderSignInPortal(message = null, tone = 'warn') {
         origin: location.origin,
       });
       S.portalTab = 'signin';
+      S.portalPendingEmail = result.email;
       // No email on this machine? The link is shown, and shown as a link —
       // "check your email" when nothing was sent is the worst possible answer,
       // and a URL buried in a paragraph is barely better. On a local install
-      // this *is* the confirmation step.
+      // this *is* the activation step.
       S.portalConfirmUrl = result.confirm_url || null;
       renderPortal(
         result.sent
           ? result.detail
-          : 'The account exists, but this machine cannot send email. Confirm it '
+          : 'The account exists, but this machine cannot send email. Activate it '
             + 'with the link below, then sign in.',
         result.sent ? 'info' : 'warn');
     } catch (e) {
@@ -1246,6 +1254,27 @@ function renderSignInPortal(message = null, tone = 'warn') {
     } finally {
       password.value = '';
       confirmation.value = '';
+    }
+  };
+
+  // A fresh activation link, for the address that signed up and never got
+  // through: the first email expired, or never arrived, and signing up again is
+  // refused because the address already has an account.
+  const resend = async () => {
+    const address = S.portalPendingEmail || email.value.trim();
+    if (!address) { toast('Type the email address first.'); return; }
+    try {
+      const result = await post('/api/auth/resend', { email: address, origin: location.origin });
+      S.portalPendingEmail = address;
+      S.portalConfirmUrl = result.confirm_url || null;
+      renderPortal(
+        result.sent
+          ? result.detail
+          : 'This machine cannot send email. Activate the account with the link '
+            + 'below, then sign in.',
+        result.sent ? 'info' : 'warn');
+    } catch (e) {
+      toast(e.message, { sticky: true });
     }
   };
 
@@ -1325,7 +1354,13 @@ function renderSignInPortal(message = null, tone = 'warn') {
       message ? el('div', { class: `banner ${tone}` }, message) : null,
       S.portalConfirmUrl && mode === 'signin'
         ? el('p', { class: 'field-note' },
-          el('a', { href: S.portalConfirmUrl }, 'Confirm this address now'))
+          el('a', { href: S.portalConfirmUrl }, 'Activate this account now'))
+        : null,
+      S.portalPendingEmail && mode === 'signin'
+        ? el('p', { class: 'field-note' },
+          `${S.portalPendingEmail} is waiting for its activation link. `,
+          el('button', { class: 'link-button', onclick: resend },
+            'Send the activation email again'))
         : null,
 
       // Providers first, and that is the whole point of the layout: for most
@@ -1364,7 +1399,8 @@ function renderSignInPortal(message = null, tone = 'warn') {
 
       mode === 'signup'
         ? el('p', { class: 'field-note dim' },
-          'We send a link to that address. Follow it and you can sign in.')
+          'We email an activation link to that address. Follow it to confirm the '
+          + 'address is yours; until then the account exists and cannot sign in.')
         : null,
 
       // Kept while the product is being built, and deliberately the quietest
@@ -1736,119 +1772,578 @@ const LIBRARY_TABS = [
 ];
 
 const LIBRARY_BLURB = {
-  mine: 'The APIs you hold: the ones you added, and the ones you took out of the '
-    + 'Store. Nobody has checked them and they do not have to be right — most '
-    + 'integration work starts with an API somebody is still figuring out. Pick '
-    + 'one to browse its endpoints; saving a request needs a project.',
-  store: 'The product library. An API is here because an admin looked at it and '
-    + 'credentialed it, and that is all publication means — the team standing '
-    + 'behind this configuration. Import one and you start from something '
-    + 'somebody vouched for instead of from a blank form.',
+  mine: 'The APIs you hold: the ones you built, and the ones you took from the '
+    + 'Store. Pick one to see everything known about it; opening its endpoints '
+    + 'and saving a request need a project. "In use" says which projects '
+    + 'reference it — filter on it to find what you took and never used.',
+  store: 'Every API on offer. A catalog entry knows what an API is and where its '
+    + 'documentation lives; an API that is ready to call is one somebody vouched '
+    + 'for, with its endpoints imported. Add one to your library and it appears '
+    + 'under My library — nothing is copied, nothing is sent, and taking it '
+    + 'back out is one click.',
   review: 'Submitted, and waiting for a decision. Approving puts an API where '
     + 'anybody can take it, so this is the one action a user account cannot '
     + 'perform. Declining is recorded with the reason, because the person who '
     + 'submitted it needs the answer more than this queue needs to be short.',
 };
 
+/* ── searching the two libraries ────────────────────────────────
+ *
+ * What was typed, which filters are on and how the rows are ordered, kept per
+ * tab so switching to the Store and back does not lose a search. The server
+ * does the matching — `lab.store.search` is the one grammar both tabs and the
+ * command line share — and this file only builds the query string and draws
+ * what comes back. A second implementation of "does this row match" here would
+ * drift from the first on the day either grew a field.
+ */
+const LIBRARY_SEARCH = {
+  mine: { q: '', filters: {}, sort: 'name' },
+  store: { q: '', filters: {}, sort: 'name' },
+};
+
+//: Which facets each tab offers, in the order they are drawn. `held` only
+//: makes sense in the Store and `in_use` only in a library you hold.
+const LIBRARY_FACETS = {
+  store: ['kind', 'region', 'category', 'auth', 'difficulty', 'held'],
+  mine: ['kind', 'region', 'category', 'auth', 'in_use', 'standing'],
+};
+
+const FACET_LABELS = {
+  kind: 'Kind', region: 'Region', category: 'Category', auth: 'Authentication',
+  protocol: 'Protocol', difficulty: 'Difficulty', held: 'In my library',
+  in_use: 'In a project', standing: 'Standing',
+};
+
+const KIND_LABELS = { catalog: 'catalog entry', corpus: 'ready to call' };
+
+const LIBRARY_SORTS = {
+  store: [['name', 'Name'], ['region', 'Region'], ['category', 'Category'],
+    ['difficulty', 'Difficulty'], ['-endpoints', 'Most endpoints'], ['kind', 'Kind']],
+  mine: [['name', 'Name'], ['-added', 'Recently added'], ['region', 'Region'],
+    ['category', 'Category'], ['-endpoints', 'Most endpoints'], ['kind', 'Kind']],
+};
+
+/** A facet value, in words. `yes`/`no` and `unknown` come back as themselves. */
+function facetLabel(name, value) {
+  if (name === 'kind') return KIND_LABELS[value] || value;
+  if (name === 'standing' && LIBRARY_STATE[value]) return LIBRARY_STATE[value].label;
+  return value;
+}
+
 /** The two libraries and the queue between them.
  *
  *  One area rather than two, because they are two readings of one set of APIs
  *  and a person moves between them constantly: this is mine, that one is the
- *  team's, this one of mine is waiting to become the team's. Two nav entries
+ *  Store's, this one of mine is waiting to become the Store's. Two nav entries
  *  would make them look like two catalogues that could disagree.
+ *
+ *  The header, the tabs and the toolbar are drawn once per visit; the table
+ *  under them is redrawn on every search, so the box somebody is typing into is
+ *  never the thing being replaced.
  */
 async function showApis(tab = null) {
   const first = S.view !== 'library';
-  leaveForArea('library', '#/apis');
   if (tab) S.libraryTab = tab;
   if (first && !tab) S.libraryTab = S.libraryTab || 'mine';
+  const current = S.libraryTab;
+  leaveForArea('library', current === 'store' ? '#/store' : '#/apis');
 
-  const data = await api('/api/library');
-  S.library = data;
-  S.apis = data.mine;
-
-  const rows = data[S.libraryTab] || [];
   const ws = $('#workspace');
   ws.hidden = false;
+  const results = el('div', { id: 'library-results' },
+    el('p', { class: 'muted' }, 'Loading…'));
+  const count = el('span', { class: 'toolbar-count', id: 'library-count' });
   ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('API Library', 'what you hold · what the team has vouched for',
+    wsHead('API Library', 'what you hold · what the Store offers',
       createAction('+ Add API', () => showNewApi())),
-    el('div', { class: 'tabs' }, ...LIBRARY_TABS.map(([id, label]) => el('button', {
-      class: 'tab' + (S.libraryTab === id ? ' on' : ''),
-      onclick: () => showApis(id),
-    }, label,
-      data[id].length
-        ? el('span', { class: 'badge' }, String(data[id].length)) : null))),
-    el('p', { class: 'muted' }, LIBRARY_BLURB[S.libraryTab]),
-    S.libraryTab === 'review' && !S.me.is_admin
-      ? el('div', { class: 'banner info' },
+    el('div', { class: 'tabs', id: 'library-tabs' }, ...LIBRARY_TABS.map(([id, label]) =>
+      el('button', {
+        class: 'tab' + (current === id ? ' on' : ''),
+        onclick: () => showApis(id),
+      }, label, el('span', { class: 'badge', 'data-tab': id })))),
+    el('p', { class: 'muted' }, LIBRARY_BLURB[current]),
+    current === 'review'
+      ? (S.me.is_admin ? null : el('div', { class: 'banner info' },
         el('b', {}, 'You can read this queue and not act on it'),
         'Credentialing an API into the Store is an admin action. A word anybody '
-        + 'could give would not be worth anything.')
-      : null,
-    rows.length
-      ? apiTable(rows, { menu: libraryMenu, showLibrary: true })
-      : indexEmpty(EMPTY_LIBRARY[S.libraryTab]),
-    ...(data.errors || []).map((e) => el('div', { class: 'banner warn' },
-      el('b', {}, 'A library file could not be read'), e))));
+        + 'could give would not be worth anything.'))
+      : libraryToolbar(current, count),
+    results));
+
+  if (current === 'review') await loadReviewQueue(results);
+  else await loadLibraryTab(current, results);
 }
 
 const EMPTY_LIBRARY = {
-  mine: 'No APIs yet. Add one from a document, describe one by hand, or take one '
-    + 'out of the Store.',
-  store: 'The Store is empty. An API appears here when an admin credentials a '
-    + 'submission.',
+  mine: 'Nothing in your library yet. Take an API from the Store, add one from '
+    + 'a document, or describe one by hand.',
+  store: 'The Store is empty. A catalog seeds it on first start, and an API '
+    + 'appears here when an admin credentials a submission.',
   review: 'Nothing is waiting. An API appears here when somebody submits it.',
 };
 
-/** What you can do to one API, which depends on which library you are looking at. */
-function libraryMenu(a) {
-  const entry = a.library || { state: 'personal' };
-  const tab = S.libraryTab;
+/** Search box, facet selects, order and count. One row, no card. */
+function libraryToolbar(tab, countNode) {
+  const state = LIBRARY_SEARCH[tab];
+  const search = el('input', {
+    type: 'search', class: 'search-input', id: 'library-search', autocomplete: 'off',
+    value: state.q,
+    placeholder: tab === 'store'
+      ? 'Search the Store — words, or region:Brazil category:"Weather / Meteorology"'
+      : 'Search your library — words, or in_use:no kind:corpus',
+    title: 'Words match name, provider, region, category and documentation. '
+      + 'field:value narrows one field: region, category, kind, auth, protocol, '
+      + 'difficulty, in_use, held, project. -word excludes.',
+  });
+  let timer;
+  search.addEventListener('input', () => {
+    state.q = search.value;
+    clearTimeout(timer);
+    timer = setTimeout(() => loadLibraryTab(tab), 220);
+  });
+  search.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { clearTimeout(timer); loadLibraryTab(tab); }
+  });
 
-  const info = { label: 'Info', onclick: () => showApiInfo(a.id) };
+  const sort = el('select', {
+    class: 'filter', title: 'Order',
+    onchange: () => { state.sort = sort.value; loadLibraryTab(tab); },
+  }, ...LIBRARY_SORTS[tab].map(([value, label]) => el('option', {
+    value, selected: state.sort === value ? '' : null,
+  }, label)));
 
-  if (tab === 'store') {
-    return [
-      info,
-      { label: 'Import to my library', onclick: () => libraryAction(a, 'import') },
-      S.me.is_admin
-        ? { label: 'Withdraw from Store', onclick: () => libraryAction(a, 'withdraw') }
+  return el('div', { class: 'toolbar library-toolbar' },
+    search,
+    el('div', { class: 'facets', id: 'library-facets' }),
+    el('span', { class: 'spacer' }),
+    sort,
+    countNode,
+    el('button', {
+      class: 'btn ghost', title: 'Forget the search and every filter',
+      onclick: () => {
+        LIBRARY_SEARCH[tab] = { q: '', filters: {}, sort: 'name' };
+        showApis(tab);
+      },
+    }, 'Clear'));
+}
+
+/** One select per facet, with the count beside each value.
+ *
+ *  Counted over the whole tab rather than the matched rows, so a select keeps
+ *  offering what a person could switch to. `unknown` is a value like any other:
+ *  the number of listings whose authentication nobody has established is a
+ *  fact this screen should show, not hide. */
+function renderFacets(tab, data) {
+  const box = $('#library-facets');
+  if (!box) return;
+  const state = LIBRARY_SEARCH[tab];
+  box.replaceChildren(...LIBRARY_FACETS[tab].map((name) => {
+    const options = (data.facets || {})[name] || [];
+    if (!options.length) return null;
+    const select = el('select', {
+      class: 'filter' + (state.filters[name] ? ' on' : ''), title: FACET_LABELS[name],
+      onchange: () => {
+        if (select.value) state.filters[name] = select.value;
+        else delete state.filters[name];
+        loadLibraryTab(tab);
+      },
+    },
+      el('option', { value: '' }, `${FACET_LABELS[name]}: all`),
+      ...options.map((o) => el('option', {
+        value: o.value, selected: state.filters[name] === o.value ? '' : null,
+      }, `${facetLabel(name, o.value)} (${o.count})`)));
+    return select;
+  }).filter(Boolean));
+}
+
+/** Fetch one tab with its search, and redraw the table under the toolbar. */
+async function loadLibraryTab(tab, results = null) {
+  const box = results || $('#library-results');
+  if (!box) return;
+  const state = LIBRARY_SEARCH[tab];
+  const params = new URLSearchParams();
+  if (state.q) params.set('q', state.q);
+  if (state.sort && state.sort !== 'name') params.set('sort', state.sort);
+  for (const [name, value] of Object.entries(state.filters)) {
+    if (value) params.set(name, value);
+  }
+  const query = params.toString();
+  const path = (tab === 'store' ? '/api/store' : '/api/library/mine') + (query ? `?${query}` : '');
+
+  let data;
+  try {
+    data = await api(path);
+  } catch (e) {
+    if (e.unauthorized) return;
+    box.replaceChildren(el('div', { class: 'banner warn' },
+      el('b', {}, 'That search could not be run'), e.message));
+    return;
+  }
+  // The person may have moved on while the request was out.
+  if (S.view !== 'library' || S.libraryTab !== tab) return;
+
+  const rows = tab === 'store' ? data.listings : data.apis;
+  S.library = { ...(S.library || {}), [tab]: rows };
+  const count = $('#library-count');
+  if (count) {
+    count.textContent = data.matched === data.total
+      ? `${data.total} API${data.total === 1 ? '' : 's'}`
+      : `${data.matched} of ${data.total}`;
+  }
+  const badge = document.querySelector(`#library-tabs .badge[data-tab="${tab}"]`);
+  if (badge) badge.textContent = String(data.total);
+  renderFacets(tab, data);
+
+  box.replaceChildren(
+    rows.length
+      ? listingTable(rows, tab)
+      : indexEmpty(data.total
+        ? 'Nothing matches that search. Clear a filter, or try a broader word.'
+        : EMPTY_LIBRARY[tab]),
+    ...(data.errors || []).map((e) => el('div', { class: 'banner warn' },
+      el('b', {}, 'A library file could not be read'), e)));
+}
+
+/** The queue: submitted, not yet decided. The old payload, because it is small. */
+async function loadReviewQueue(results) {
+  const data = await api('/api/library');
+  S.library = data;
+  for (const [id, n] of Object.entries(data.counts || {})) {
+    const badge = document.querySelector(`#library-tabs .badge[data-tab="${id}"]`);
+    if (badge) badge.textContent = String(n);
+  }
+  results.replaceChildren(
+    data.review.length
+      ? apiTable(data.review, { menu: reviewMenu, showLibrary: true })
+      : indexEmpty(EMPTY_LIBRARY.review),
+    ...(data.errors || []).map((e) => el('div', { class: 'banner warn' },
+      el('b', {}, 'A library file could not be read'), e)));
+}
+
+/** A cell that says nothing is known, in the one way this UI says it everywhere. */
+const unknownCell = () => el('span', { class: 'unknown-val' }, 'unknown');
+
+/** Catalog entry, or ready to call — and how much of it, when it is. */
+function kindCell(a) {
+  if (a.kind === 'corpus') {
+    return el('span', {},
+      el('span', { class: 'pill ok' }, KIND_LABELS.corpus),
+      el('div', { class: 'field-note' }, a.endpoint_count
+        ? `${a.endpoint_count} endpoint${a.endpoint_count === 1 ? '' : 's'}`
+        : 'no endpoints imported yet'));
+  }
+  return el('span', {},
+    el('span', { class: 'pill dim' }, KIND_LABELS.catalog),
+    el('div', { class: 'field-note' }, 'documentation only'));
+}
+
+/** Which projects use it, as chips, or the honest `not in a project`. */
+function inUseCell(a) {
+  const used = a.in_use || [];
+  if (!used.length) return el('span', { class: 'dim' }, 'not in a project');
+  return chipList(used.map((id) => ({ label: id, title: `project ${id}` })), { limit: 2 });
+}
+
+/** In your library, or the button that puts it there. */
+function heldCell(a, tab) {
+  if (a.held) {
+    return el('span', {},
+      el('span', { class: 'held-mark' }, '✓ in your library'),
+      (a.in_use || []).length
+        ? el('div', { class: 'field-note' },
+          `in ${a.in_use.length} project${a.in_use.length === 1 ? '' : 's'}`)
+        : null);
+  }
+  return el('button', {
+    class: 'btn take', ...gate('edit'),
+    onclick: (ev) => { ev.stopPropagation(); takeListing(a, tab); },
+  }, 'Add to my library');
+}
+
+/** Every listing in a tab, one row each, whichever kind it is.
+ *
+ *  Not `apiTable`: that table is built around a corpus API's calling surface —
+ *  credential state, pagination, response — and half of what the Store offers
+ *  has none of those yet. The columns here are the ones that answer "is this the
+ *  API I mean, and can I use it": what it is, where it is from, whether it can
+ *  be called today, and whether it is already yours. */
+function listingTable(rows, tab) {
+  const mine = tab === 'mine';
+  return el('table', { class: 'rows listings' },
+    el('thead', {}, el('tr', {},
+      el('th', { class: 'w-name' }, 'api'),
+      el('th', {}, 'category'),
+      el('th', {}, 'kind'),
+      el('th', {}, 'authentication'),
+      el('th', {}, 'protocol'),
+      el('th', {}, 'difficulty'),
+      el('th', {}, mine ? 'in use' : 'in my library'),
+      mine ? el('th', {}, 'standing') : null,
+      el('th', { class: 'w-menu' }, ''))),
+    el('tbody', {}, rows.map((a) => el('tr', {
+      class: 'clickable', onclick: () => showListingInfo(a.key),
+    },
+      el('td', { class: 'w-name' },
+        el('div', { class: 'index-name' }, a.name),
+        el('div', { class: 'index-desc plain mono' },
+          [a.kind === 'corpus' ? a.api_id : a.key, a.provider, a.region]
+            .filter(Boolean).join(' · ')),
+        a.error ? el('div', { class: 'field-note cred-missing' }, `invalid: ${a.error}`) : null),
+      el('td', {}, a.category || unknownCell()),
+      el('td', {}, kindCell(a)),
+      el('td', { class: 'mono' }, a.auth_mode || unknownCell()),
+      el('td', { class: 'mono' }, a.protocol || unknownCell()),
+      el('td', {}, a.difficulty || unknownCell()),
+      el('td', {}, mine ? inUseCell(a) : heldCell(a, tab)),
+      mine
+        ? el('td', {}, a.kind === 'corpus'
+          ? libraryCell(a) : el('span', { class: 'dim' }, 'catalog entry'))
         : null,
-    ];
+      el('td', { class: 'w-menu' }, rowMenu(listingMenu(a, tab), { vertical: true }))))));
+}
+
+/** What you can do to one listing, which depends on its kind and on where you are. */
+function listingMenu(a, tab) {
+  const corpus = a.kind === 'corpus';
+  const entry = a.library || { state: 'personal' };
+  const items = [{ label: 'Details', onclick: () => showListingInfo(a.key) }];
+
+  if (corpus) {
+    items.push({ label: 'Open its endpoints →', onclick: () => selectApi(a.api_id) });
+  } else {
+    items.push({ label: 'Build it from its documentation →', onclick: () => showNewApiFor(a) });
   }
 
-  if (tab === 'review') {
-    return [
-      info,
-      {
-        label: 'Approve into the Store',
-        disabled: !S.me.is_admin,
-        note: S.me.is_admin ? null : 'admin only',
-        onclick: () => libraryAction(a, 'approve', 'Why this is fit to publish (optional)'),
-      },
-      {
-        label: 'Decline',
-        danger: true,
-        disabled: !S.me.is_admin,
-        note: S.me.is_admin ? null : 'admin only',
-        onclick: () => libraryAction(a, 'reject', 'Why — the submitter reads this'),
-      },
-    ];
-  }
+  items.push(a.held
+    ? {
+      label: 'Remove from my library', danger: true,
+      disabled: !can('edit'), note: can('edit') ? null : 'needs the member role',
+      onclick: () => releaseListing(a, tab),
+    }
+    : {
+      label: 'Add to my library',
+      disabled: !can('edit'), note: can('edit') ? null : 'needs the member role',
+      onclick: () => takeListing(a, tab),
+    });
 
+  if (corpus && tab === 'mine') {
+    items.push({ label: 'Edit', onclick: () => showApiSettings(a.api_id) });
+    items.push(entry.state === 'submitted' || entry.state === 'published'
+      ? { label: 'Withdraw from the Store', onclick: () => libraryAction(a, 'withdraw') }
+      : { label: 'Submit to the Store', onclick: () => libraryAction(a, 'submit') });
+    items.push({ label: 'Delete', danger: true, onclick: () => deleteApi(a) });
+  }
+  if (corpus && tab === 'store' && S.me.is_admin) {
+    items.push({
+      label: 'Withdraw from the Store', danger: true,
+      onclick: () => libraryAction(a, 'withdraw'),
+    });
+  }
+  return items;
+}
+
+/** Approve or decline. The one menu on the review tab. */
+function reviewMenu(a) {
   return [
-    { label: 'Edit', onclick: () => showApiSettings(a.id) },
-    info,
-    entry.state === 'submitted' || entry.state === 'published'
-      ? { label: 'Withdraw', onclick: () => libraryAction(a, 'withdraw') }
-      : { label: 'Submit to the Store', onclick: () => libraryAction(a, 'submit') },
+    { label: 'Details', onclick: () => showListingInfo(a.key || a.id) },
     {
-      label: 'Delete',
+      label: 'Approve into the Store',
+      disabled: !S.me.is_admin,
+      note: S.me.is_admin ? null : 'admin only',
+      onclick: () => libraryAction(a, 'approve', 'Why this is fit to publish (optional)'),
+    },
+    {
+      label: 'Decline',
       danger: true,
-      onclick: () => deleteApi(a),
+      disabled: !S.me.is_admin,
+      note: S.me.is_admin ? null : 'admin only',
+      onclick: () => libraryAction(a, 'reject', 'Why — the submitter reads this'),
     },
   ];
+}
+
+/** The button. Puts a listing in your library; copies nothing, sends nothing. */
+async function takeListing(a, tab = null) {
+  try {
+    const result = await post(`/api/store/${encodeURIComponent(a.key)}/take`, {});
+    toast(result.detail);
+    if (tab) await loadLibraryTab(tab);
+    else await showListingInfo(a.key);
+  } catch (e) {
+    toast(e.message, { sticky: true });
+  }
+}
+
+/** Out of your library. The Store and everybody else are untouched. */
+async function releaseListing(a, tab = null) {
+  const used = (a.in_use || []).length;
+  if (used && !confirm(`${a.name} is used by ${used} project${used === 1 ? '' : 's'}.\n\n`
+    + 'Removing it from your library does not remove it from them — a project holds '
+    + 'a reference of its own. Remove it anyway?')) return;
+  try {
+    const result = await post(`/api/store/${encodeURIComponent(a.key)}/release`, {});
+    toast(result.detail);
+    if (tab) await loadLibraryTab(tab);
+    else await showListingInfo(a.key);
+  } catch (e) {
+    toast(e.message, { sticky: true });
+  }
+}
+
+/** Everything known about one listing, without leaving the library.
+ *
+ *  Both kinds land here. A catalog entry shows what the catalog knew and where
+ *  to go next; an API that is ready to call adds its configuration and its
+ *  surface, the same cards the old Info screen drew. Underneath either: who
+ *  holds it, which projects use it, and the buttons that change that. */
+async function showListingInfo(key) {
+  let a;
+  try {
+    a = await api(`/api/store/${encodeURIComponent(key)}`);
+  } catch (e) {
+    if (!e.unauthorized) toast(e.message, { sticky: true });
+    return;
+  }
+  S.view = 'library';
+  $('#welcome').hidden = true;
+  $('#endpoint-pane').hidden = true;
+  location.hash = `#/store/${encodeURIComponent(a.key)}`;
+  navHead();
+  clearNav();
+
+  const corpus = a.kind === 'corpus';
+  const link = (url) => (url
+    ? el('a', { href: url, target: '_blank', rel: 'noopener' }, url)
+    : unknownCell());
+  const flag = (v) => (v === null || v === undefined
+    ? unknownCell() : (v ? 'yes' : 'no'));
+  const kv = (...pairs) => el('dl', { class: 'kv' },
+    ...pairs.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
+
+  const listingCard = el('div', { class: 'card' },
+    el('h4', {}, corpus ? 'Listing' : 'What the catalog knows'),
+    kv(
+      ['kind', kindCell(a)],
+      ['region', a.region || unknownCell()],
+      ['category', a.category || unknownCell()],
+      ['website', link(a.url)],
+      ['documentation', link(a.documentation_url)],
+      ['authentication', a.auth_mode || unknownCell()],
+      ['pricing', a.pricing || unknownCell()],
+      ['rate limit', a.rate_limit || unknownCell()],
+      ['protocol', a.protocol || unknownCell()],
+      ['formats', (a.formats || []).length ? a.formats.join(', ') : unknownCell()],
+      ['pagination', a.pagination || unknownCell()],
+      ['webhooks', flag(a.webhooks)],
+      ['streaming', flag(a.streaming)],
+      ['suggested project', a.suggested_project || unknownCell()],
+      ['difficulty', a.difficulty || unknownCell()],
+      ['source', corpus ? 'the corpus — vouched for by the team'
+        : `catalog ${a.catalog || ''}`.trim()]),
+    !corpus ? el('p', { class: 'field-note dim' },
+      '"unknown" is the catalog saying nobody checked, not that there is nothing '
+      + 'there. Authentication, pricing and limits change by plan and version; '
+      + 'read the documentation before building on any of them.') : null);
+
+  const corpusCards = corpus && !a.error ? el('div', { class: 'split' },
+    el('div', { class: 'card' },
+      el('h4', {}, 'Configuration'),
+      kv(
+        ['base URL', a.base_url],
+        ['allowed hosts', (a.allowed_hosts || []).join(', ')],
+        ['methods', (a.allowed_methods || []).join(' ')],
+        ['budget', `${a.budget.max_requests} requests · ${a.budget.min_interval_seconds}s apart`],
+        ['credential', credentialPill({
+          status: a.auth.authentication.configured
+            ? (a.auth.credential || {}).status : 'not_required',
+          ref: a.auth.authentication.configured ? credRef(a.auth) : null,
+        })],
+        ['environment', a.environment],
+        ['curation', a.role])),
+    el('div', { class: 'card' },
+      el('h4', {}, 'Surface'),
+      kv(
+        ['endpoints', String(a.endpoint_count)],
+        ['runnable', String(a.runnable_count)],
+        ['runs', String(a.run_count)],
+        ['protocol', shapeCell(a.shape.protocols)],
+        ['pagination', shapeCell(a.shape.pagination)],
+        ['response', shapeCell(a.shape.response_formats)],
+        ['specifications', String((a.specifications || []).length)])))
+    : null;
+
+  const entry = a.library || {};
+  const holdingCard = el('div', { class: 'card' },
+    el('h4', {}, 'Holding'),
+    kv(
+      ['in your library', a.held
+        ? el('span', { class: 'held-mark' },
+          `yes${a.held_at ? ` · since ${a.held_at.slice(0, 10)}` : ''}`
+          + `${a.held_origin ? ` · via ${a.held_origin}` : ''}`)
+        : el('span', { class: 'dim' }, 'no')],
+      ['held by', a.holders
+        ? `${a.holders} ${a.holders === 1 ? 'person' : 'people'}`
+        : el('span', { class: 'dim' }, 'nobody yet')],
+      ['in use', inUseCell(a)],
+      ...(corpus ? [
+        ['standing', libraryCell(a)],
+        ['owner', entry.owner || el('span', { class: 'unknown-val' },
+          'the workspace — it predates accounts')],
+        ['reviewed by', entry.reviewed_by || el('span', { class: 'dim' }, '-')],
+        ['note', entry.review_note || el('span', { class: 'dim' }, '-')],
+      ] : [])));
+
+  const back = () => showApis(a.held ? 'mine' : 'store');
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, a.name),
+      el('div', { class: 'ws-sub' },
+        [corpus ? a.api_id : a.key, a.provider, a.region, a.category]
+          .filter(Boolean).join(' · '))),
+    a.error ? el('div', { class: 'banner blocked' },
+      el('b', {}, 'This API does not load'), a.error) : null,
+    corpus ? el('div', { class: 'split' }, listingCard, holdingCard) : listingCard,
+    corpusCards,
+    corpus ? null : holdingCard,
+    a.notes ? el('p', { class: 'muted' }, a.notes) : null,
+    el('div', { class: 'actions' },
+      a.held
+        ? el('button', { class: 'btn', ...gate('edit'), onclick: () => releaseListing(a) },
+          'Remove from my library')
+        : el('button', { class: 'btn primary', ...gate('edit'), onclick: () => takeListing(a) },
+          'Add to my library'),
+      corpus && !a.error
+        ? el('button', { class: 'btn' + (a.held ? ' primary' : ''),
+          onclick: () => selectApi(a.api_id) }, 'Open its endpoints →')
+        : null,
+      corpus ? null
+        : el('button', { class: 'btn', onclick: () => showNewApiFor(a) },
+          'Build it from its documentation →'),
+      el('button', { class: 'btn ghost', onclick: back },
+        a.held ? '← My library' : '← Store'))));
+}
+
+/** New API, with the catalog entry's name filled in and its documentation to hand.
+ *
+ *  A catalog knows where the documentation is, not where an OpenAPI document
+ *  is — those are usually different pages — so the URL field is left for the
+ *  person and the documentation link is put beside it. */
+function showNewApiFor(a) {
+  showNewApi();
+  const name = $('#new-api-name');
+  if (name) name.value = a.name;
+  const note = $('#spec-source-note');
+  if (note && a.documentation_url) {
+    note.replaceChildren(el('div', { class: 'banner info' },
+      el('b', {}, `From the Store: ${a.name}`),
+      'The catalog points at its documentation, which is where an OpenAPI '
+      + 'document is usually linked from: ',
+      el('a', { href: a.documentation_url, target: '_blank', rel: 'noopener' },
+        a.documentation_url),
+      '. Paste the specification URL above, or upload the file.'));
+  }
 }
 
 async function libraryAction(a, action, prompt_for = null) {
@@ -1857,10 +2352,11 @@ async function libraryAction(a, action, prompt_for = null) {
     note = prompt(prompt_for);
     if (note === null) return;
   }
+  const id = a.api_id || a.id;
   try {
-    await post(`/api/library/${a.id}/${action}`, note ? { note } : {});
+    await post(`/api/library/${id}/${action}`, note ? { note } : {});
     await showApis();
-    toast(`${a.id}: ${action} recorded.`);
+    toast(`${id}: ${action} recorded.`);
   } catch (e) {
     toast(e.message, { sticky: true });
   }
@@ -5530,7 +6026,11 @@ async function showAddApi() {
   ws.replaceChildren(el('div', { class: 'workspace' },
     el('p', { class: 'muted' }, 'Loading the library…')));
 
-  const apis = (await api('/api/apis')).apis;
+  // Your library, and only the half of it that can be called: a catalog entry
+  // has no endpoints, so a project could do nothing with it yet. An API that is
+  // in the Store and not in your library is one click away, and the note says so.
+  const mine = await api('/api/library/mine?kind=corpus&sort=name');
+  const apis = mine.apis.map((a) => ({ ...a, id: a.api_id }));
   const members = new Set((S.project?.members || []).map((m) => m.api_id));
 
   ws.replaceChildren(el('div', { class: 'workspace' },
@@ -5540,9 +6040,15 @@ async function showAddApi() {
         `to ${S.project ? S.project.name : S.projectId}`)),
     addApiTabs('library'),
     el('p', { class: 'muted' },
-      'Every API already held here. Adding one stores a reference to it '
-      + 'in the project — its base URL, host allowlist, budget, credential reference, '
-      + 'endpoints and targets stay where they are defined and are not copied.'),
+      'The APIs in your library that are ready to call. Adding one stores a reference '
+      + 'to it in the project — its base URL, host allowlist, budget, credential '
+      + 'reference, endpoints and targets stay where they are defined and are not copied.'),
+    el('p', { class: 'muted' },
+      'Not here? ',
+      el('button', { class: 'link-button', onclick: () => showApis('store') },
+        'Take it from the Store first'),
+      ' — a catalog entry with no endpoints has to be built from its documentation '
+      + 'before a project can use it.'),
     el('table', { class: 'rows' },
       el('thead', {}, el('tr', {},
         el('th', {}, 'API'), el('th', {}, 'provider'), el('th', {}, 'endpoints'),
@@ -7654,6 +8160,9 @@ async function loadHistory() {
  *   #/                                home
  *   #/home                            home
  *   #/projects                        projects
+ *   #/apis                            the library: what you hold
+ *   #/store                           the Store: what is on offer
+ *   #/store/<key>                     one listing
  *   #/connections                     every connection
  *   #/connections/<id>                one connection
  *   #/destinations                    connections, filtered to the writing half
@@ -7727,6 +8236,13 @@ async function loadHistory() {
 
     if (area === 'apis') {
       await showApis();
+      return;
+    }
+
+    // `#/store` is the Store tab; `#/store/<key>` is one listing, linkable.
+    if (area === 'store') {
+      if (parts[1]) await showListingInfo(decodeURIComponent(parts[1]));
+      else await showApis('store');
       return;
     }
 

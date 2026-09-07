@@ -1,0 +1,20 @@
+# One API's standing: who owns it, and whether the team has vouched for it.
+#
+# Nothing about the API itself is here — the base URL, the auth block and the
+# endpoints live in corpus/<api_id>/. Publication is a fact about people, and
+# putting it in api.yaml would make editing a URL look like changing the team's
+# endorsement.
+
+api_id: ocpi
+state: published
+owner: null
+members: []
+submitted_by: null
+submitted_at: null
+reviewed_by: null
+reviewed_at: '2026-09-07T00:00:00+00:00'
+review_note: 'Offered in the Store from the day it opened (2026-09-07): part of the
+  research corpus, and referenced by no project at the time. Withdraw it from the
+  Store screen if that stops being right.'
+created_at: '2026-09-07T00:00:00+00:00'
+updated_at: '2026-09-07T00:00:00+00:00'

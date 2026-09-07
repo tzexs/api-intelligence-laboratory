@@ -195,7 +195,10 @@ reason a session is: the value that arrives in somebody's inbox is a credential,
 and a table full of live confirmation links is a table worth stealing. Single-use
 (confirming deletes the row) and expiring.
 
-`user_id` FK, `token_hash` bytea(32) **UK**, `sent_to`, `created_at`, `expires_at`.
+`user_id` FK, `token_hash` bytea(32) **UK**, `sent_to`, `created_at`, `expires_at`,
+and `sent_at` — nullable, set only after a mail server accepted the message. On a
+machine with no SMTP the link is shown on the page instead, and "we emailed you"
+and "we showed you a link" have to stay distinguishable.
 
 ### `workspace`
 One place work happens. **The unit isolation is enforced on.**
@@ -394,6 +397,57 @@ A source, a destination, and the decision a person confirmed.
 
 ---
 
+## 7b. The Store — 2 tables
+
+The first group whose rows are **the record and not a mirror**. A holding is
+about a person and a listing, and neither is a file; Proposal 0010 draws the
+line at "whose is it", and a catalog is the platform's while a holding is a
+person's. Neither table carries `workspace_id`, on purpose: Proposal 0005 made
+the Store the one place that crosses organisations, and a person's library
+follows the person. So neither has a row-security policy, and `WORKSPACE_SCOPED`
+did not change.
+
+### `store_listing`
+One API on offer. Two kinds share the table and `source` says which.
+
+| column | type | note |
+|---|---|---|
+| `listing_key` | varchar(120) **UK** | kebab-case slug; the region is appended when two regions share a name |
+| `name`, `provider`, `region`, `category` | text | `region` and `category` are the catalog's words, free text |
+| `url`, `documentation_url` | text | nullable |
+| `auth`, `pricing`, `rate_limit`, `protocol`, `pagination` | varchar / text | **nullable means unknown**, never "none". The first catalog says `Varies` on every row |
+| `formats` | jsonb | nullable list |
+| `webhooks`, `streaming` | boolean | nullable — a third value, unknown |
+| `suggested_project`, `difficulty`, `difficulty_level`, `notes` | text / int | |
+| `source` | varchar(16) | `catalog` \| `corpus`, check-constrained |
+| `catalog` | varchar(120) | which catalog file a `catalog` row came from |
+| `api_key` | varchar(80) | **UK** when set: the corpus id of a `corpus` row. Two listings for one API would be two answers to "is this in the Store" |
+| `published` | boolean | withdrawn rows stay, with this off, so a holding keeps pointing at something |
+
+A `corpus` row is written when an admin approves an API and kept in step by the
+sync from `library/<id>.yaml`; the file is still the record of the vouching. A
+`catalog` row is written by `bench store seed` from a markdown table under
+`lab/store/catalogs/`, and the file's digest is recorded in `app_setting` so an
+unchanged catalog costs one query at start. `api.store_listing_id` is filled
+from this table by the sync — the column Proposal 0005 reserved for exactly this.
+
+### `library_entry`
+One person holding one listing.
+
+| column | type | note |
+|---|---|---|
+| `listing_id` | bigint FK → `store_listing` (CASCADE) | |
+| `user_id` | bigint FK → `app_user` (CASCADE) | nullable: resolved when the holder is an account the mirror knows |
+| `holder_key` | varchar(80) | the session subject — `db:<id>` or a declared id — kept beside the FK like every other reference. **NULL is the local operator**: an install with no accounts has one person |
+| `origin` | varchar(16) | `store` (the button) \| `project` (added to a project) \| `owner` \| `file` (a `members:` line from before this table) |
+| `added_at` | timestamptz | |
+
+`(holder_key, listing_id)` is **UK**. Two NULLs are distinct to a unique
+constraint, so the local operator's one-row rule is kept by the code that writes
+the row. This table is what answers "what are people bringing in".
+
+---
+
 ## 8. Evidence — 4 tables
 
 Append-only, and never rewritten by an edit elsewhere. Deleting a project leaves
@@ -553,7 +607,7 @@ anybody reviewing the model will otherwise read the diagram and believe it.
 |---|---|---|
 | a `destination` table, with `auth_profile_id` | merged into `connection`, with `direction` and its own `secret_ref` | **code is right**; the proposal diagram is stale |
 | `api_target` declares hosts | the table is `api_host` | naming drift only |
-| `library_entry` in the group diagram | not a table (the Store is its own service) | prose already says so; diagram does not |
+| `library_entry` in the group diagram | a table since 2026-09-07, beside `store_listing` (§7b) — but a person's holding of a listing, not the review standing the proposal drew, which stays in `library/<id>.yaml` | the diagram was right about the name and wrong about the contents |
 | `api.api_id`, `endpoint.endpoint_id`, `project.slug`, `input_event.object_id` | `api_key`, `endpoint_key`, `project_key`, `object_key` | naming drift; the `_key` suffix is the better one |
 | `run.saved_request_id` FK | `run.saved_request_key`, a string | intentional — a run must outlive the request that caused it |
 | `plan.mode` | not present | `load.mode` exists; a plan does not carry one yet |

@@ -341,6 +341,15 @@ class SignUpPayload(BaseModel):
     origin: str | None = None
 
 
+class ResendPayload(BaseModel):
+    """Which address wants a fresh activation link, and where it should point."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    email: str
+    origin: str | None = None
+
+
 class RolePayload(BaseModel):
     """Which role the signed-in account works as."""
 
@@ -1090,29 +1099,54 @@ def create_app(root: Path | None = None) -> FastAPI:
             )
         except accounts.SignUpRefused as exc:
             raise HTTPException(400, str(exc)) from exc
+        return _deliver_activation(account, token, payload.origin)
 
-        origin = (payload.origin or "http://127.0.0.1:8765").rstrip("/")
-        link = f"{origin}/api/auth/confirm?token={token}"
+    def _deliver_activation(account, token: str, origin: str | None) -> dict[str, Any]:
+        """Email the activation link, or hand it back when this machine cannot.
+
+        The account is real either way. Saying "check your email" when no email
+        was sent is the worst possible answer, so on a machine with no SMTP the
+        link comes back in the response — on a local install, this *is* the
+        activation step — and the database records which of the two happened.
+        """
+        base = (origin or "http://127.0.0.1:8765").rstrip("/")
+        link = f"{base}/api/auth/confirm?token={token}"
         try:
             mail.send_confirmation(account.email, account.name, link)
-            sent = True
-            detail = (
-                f"a confirmation link is on its way to {account.email}. Follow it, "
-                f"then sign in."
-            )
         except mail.MailUnavailable as exc:
-            # The account is real either way. Saying "check your email" when no
-            # email was sent is the worst possible answer, so the link comes back
-            # in the response — on a local install, this *is* the confirmation.
-            sent = False
-            detail = (
-                f"the account exists, but no email could be sent ({exc}). Confirm "
-                f"it with this link: {link}"
-            )
+            return {
+                "email": account.email, "sent": False,
+                "detail": (
+                    f"the account exists, but no email could be sent ({exc}). Activate "
+                    f"it with this link: {link}"
+                ),
+                "confirm_url": link,
+            }
+        accounts.mark_confirmation_sent(workbench.root, token)
         return {
-            "email": account.email, "sent": sent, "detail": detail,
-            "confirm_url": None if sent else link,
+            "email": account.email, "sent": True,
+            "detail": (
+                f"an activation link is on its way to {account.email}. Follow it to "
+                f"confirm the address, then sign in."
+            ),
+            "confirm_url": None,
         }
+
+    @app.post("/api/auth/resend")
+    def resend_activation(payload: ResendPayload) -> dict[str, Any]:
+        """A fresh activation link for an address that has not confirmed yet.
+
+        The first link expired or never arrived, and signing up again is
+        refused because the address already has an account. Every earlier link
+        stops working when this one is issued.
+        """
+        if not accounts.available(workbench.root):
+            raise HTTPException(400, "accounts live in the database, and this install has none")
+        try:
+            account, token = accounts.resend_confirmation(workbench.root, payload.email)
+        except accounts.SignUpRefused as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return _deliver_activation(account, token, payload.origin)
 
     @app.get("/api/auth/confirm")
     def confirm_email(token: str | None = None):
@@ -1337,8 +1371,53 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.get("/api/library")
     def library(request: Request) -> dict[str, Any]:
-        """My library, the Store, and what is waiting to be reviewed."""
+        """My library, the Store, and what is waiting to be reviewed. Unfiltered."""
         return workbench.library(signed_in(request))
+
+    def _search_arguments(request: Request) -> dict[str, Any]:
+        """``q``, ``sort`` and the filter fields, from the query string.
+
+        Read off the request rather than declared one parameter at a time, so
+        the fields a listing can be filtered by are named in one place —
+        ``lab.store.search.FILTER_FIELDS`` — and an unknown one is refused
+        there, readably, rather than ignored here.
+        """
+        params = dict(request.query_params)
+        return {
+            "query": params.pop("q", None),
+            "sort": params.pop("sort", None),
+            "filters": params,
+        }
+
+    @app.get("/api/library/mine")
+    def my_library(request: Request) -> dict[str, Any]:
+        """What you hold, searched. `in_use` on each row is which projects use it.
+
+        ``?q=weather region:Europe&in_use=no&sort=name``. The grammar is the
+        Store's; My Library adds the one question the Store cannot answer —
+        whether an API you hold is actually used by a project yet.
+        """
+        return workbench.my_library(signed_in(request), **_search_arguments(request))
+
+    @app.get("/api/store")
+    def store(request: Request) -> dict[str, Any]:
+        """What the Store offers, searched. Each row says whether you hold it."""
+        return workbench.store(signed_in(request), **_search_arguments(request))
+
+    @app.get("/api/store/{listing_key}")
+    def store_listing(listing_key: str, request: Request) -> dict[str, Any]:
+        """One listing: everything the Store knows about it, and who holds it."""
+        return workbench.listing_detail(listing_key, signed_in(request))
+
+    @app.post("/api/store/{listing_key}/take")
+    def take_listing(listing_key: str, request: Request) -> dict[str, Any]:
+        """The button. Puts the listing in your library; copies nothing, sends nothing."""
+        return workbench.take_listing(listing_key, signed_in(request))
+
+    @app.post("/api/store/{listing_key}/release")
+    def release_listing(listing_key: str, request: Request) -> dict[str, Any]:
+        """Take it back out of your library. The Store and everybody else are untouched."""
+        return workbench.release_listing(listing_key, signed_in(request))
 
     # -- invitations --------------------------------------------------------
     #
@@ -1903,9 +1982,13 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.delete_project(project_id)
 
     @app.post("/api/projects/{project_id}/apis")
-    def add_api(project_id: str, payload: MemberPayload) -> dict[str, Any]:
-        """Add an API by reference. No part of its definition is copied."""
-        return workbench.add_member(project_id, payload.api_id)
+    def add_api(project_id: str, payload: MemberPayload, request: Request) -> dict[str, Any]:
+        """Add an API by reference. No part of its definition is copied.
+
+        The caller is passed along because using an API in a project is
+        holding it: one the Store offers lands in their library as well.
+        """
+        return workbench.add_member(project_id, payload.api_id, signed_in(request))
 
     @app.delete("/api/projects/{project_id}/apis/{api_id}")
     def remove_api(project_id: str, api_id: str) -> dict[str, Any]:
