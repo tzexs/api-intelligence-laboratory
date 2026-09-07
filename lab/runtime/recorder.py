@@ -18,6 +18,7 @@ would destroy exactly the evidence we are trying to collect.
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,6 +33,8 @@ from lab.core.redaction import (
     RESPONSE_HEADER_ALLOWLIST,
     Redactor,
 )
+
+log = logging.getLogger("lab.runtime")
 
 #: Bodies larger than this are truncated in the record. The sha256 is always of
 #: the full body, so truncation never breaks reproducibility checks.
@@ -207,6 +210,7 @@ class Recorder:
         redactor: Redactor,
         run_id: str | None = None,
         base_dir: Path | None = None,
+        store: Any = None,
     ) -> None:
         """``base_dir`` overrides the default ``runs/`` tree.
 
@@ -214,6 +218,12 @@ class Recorder:
         ``lab report`` treats every directory under ``runs/<api>/`` as a
         milestone-1 experiment run and reads its ``experiments.jsonl``. Sharing
         the tree would silently mix two subsystems' records into one report.
+
+        ``store`` is where the finished run goes as well as to disk (Proposal
+        0014). The files are still written locally while the run is open --
+        they are appended to as it goes, and a bucket has no append -- and are
+        uploaded whole by :meth:`finalise`. Without one, nothing changes: the
+        directory is the record, which is what a laptop wants.
         """
         from lab import __version__
 
@@ -225,6 +235,7 @@ class Recorder:
         self.run_id = run_id or _unique_run_id(base / api_id)
         self.dir = base / api_id / self.run_id
         self.dir.mkdir(parents=True, exist_ok=True)
+        self.store = store
         self._sequence = 0
         self.interactions: list[Interaction] = []
 
@@ -388,3 +399,30 @@ class Recorder:
             manifest.model_dump_json(indent=2) + "\n", encoding="utf-8"
         )
         self.manifest = manifest
+        self._upload()
+
+    def _upload(self) -> None:
+        """Hand the finished run to the store, if there is one.
+
+        Whole, and at the end, because a bucket has no append and a run is
+        already written as a unit (Proposal 0014 §4). Failure is logged and
+        swallowed: the run is on this disk either way, and an unreachable
+        bucket must not turn a completed investigation into an exception at
+        the moment it finished.
+        """
+        if self.store is None:
+            return
+        from lab.bench.evidence_store import RUN_FILES  # noqa: PLC0415
+
+        files: dict[str, str] = {}
+        for filename in RUN_FILES:
+            path = self.dir / filename
+            if path.exists():
+                files[filename] = path.read_text("utf-8")
+        try:
+            self.store.put_run(self.api_id, self.run_id, files)
+        except Exception:  # pragma: no cover - a bucket that cannot be reached
+            log.warning(
+                "run %s/%s was recorded on disk but could not be uploaded",
+                self.api_id, self.run_id, exc_info=True,
+            )

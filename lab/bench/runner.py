@@ -79,6 +79,7 @@ def run_endpoints(
     auth: AuthConfig | None = None,
     auth_required: bool | None = None,
     auth_label: str | None = None,
+    evidence_store: Any = None,
 ) -> RunOutcome:
     """Run the selected experiments over the selected endpoints.
 
@@ -121,6 +122,10 @@ def run_endpoints(
         redactor=redactor,
         run_id=run_id,
         base_dir=api.root / EVIDENCE_DIRNAME,
+        # Where the finished run goes as well as to disk (Proposal 0014).
+        # `store_for` is the filesystem unless a bucket is configured, so a
+        # laptop passes something that does nothing.
+        store=evidence_store,
     )
     budget = spec.to_budget()
     outcome = RunOutcome(

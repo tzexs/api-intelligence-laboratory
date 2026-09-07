@@ -1276,6 +1276,7 @@ class Workbench:
                 auth=profile_auth,
                 auth_required=auth_required,
                 auth_label=profile.id if profile else None,
+                evidence_store=self._evidence(),
             )
         except EvaluationCorpusGuard as exc:
             raise WorkbenchError(str(exc)) from exc
@@ -3508,6 +3509,33 @@ class Workbench:
             self._db["engine"] = settled_engine(self.root)
         store_mod.ensure_seeded(self._db["engine"])
         return self._db["engine"]
+
+    def _evidence(self) -> Any:
+        """Where a run's files go, and where they are read from.
+
+        The filesystem unless ``LAB_S3_BUCKET`` is set (Proposal 0014), in
+        which case a run is uploaded whole when it closes and read back from
+        the bucket -- with the disk underneath, so a workspace that has runs
+        from before the bucket existed does not lose them.
+
+        Keyed by the workspace slug rather than the directory, for the reason
+        every other key in this system is: two tenants must not share a prefix.
+        """
+        from lab.bench import evidence_store as evidence_store_mod  # noqa: PLC0415
+
+        records = self._records()
+        if "evidence" not in self._db or self._db.get("evidence_for") != records.workspace_id:
+            from sqlalchemy import select  # noqa: PLC0415
+
+            from lab.db.models import Workspace  # noqa: PLC0415
+
+            with records.session() as session:
+                slug = session.execute(
+                    select(Workspace.slug).filter_by(id=records.workspace_id)
+                ).scalar_one_or_none()
+            self._db["evidence"] = evidence_store_mod.store_for(self.root, workspace=slug)
+            self._db["evidence_for"] = records.workspace_id
+        return self._db["evidence"]
 
     def _records(self) -> Records:
         """The rows this request is about: **whose** workspace, not which directory.
