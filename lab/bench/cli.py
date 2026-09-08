@@ -686,6 +686,62 @@ def experiments() -> None:
 db = typer.Typer(help="The database mirror. Files stay the record.")
 app.add_typer(db, name="db")
 
+
+@app.command("export")
+def export_cmd(
+    into: str = typer.Argument(..., help="Where to write it. Not the workspace itself."),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url", help="Overrides LAB_DATABASE_URL."),
+    force: bool = typer.Option(
+        False, "--force", help="Write into a directory that already has files in it."
+    ),
+) -> None:
+    """Write this workspace's rows out as YAML somebody can read and diff.
+
+    Proposal 0010 §4: the record is the database now, and a row is not
+    diffable by opening it. This is the answer, and it is **export-only** --
+    nothing reads these files back, and there is deliberately no import
+    (0010, question 3: an export that can be re-imported is a backup, and a
+    backup invites somebody to edit one and load it).
+
+    No credential is written, and that is structural rather than careful: no
+    model here has a field a credential value could occupy. Every reference is,
+    and a reference is safe to read, commit and log.
+    """
+    from lab.db.records import Records, ensure_local_workspace
+    from lab.export import ExportRefused, export_workspace
+
+    base = _root(root)
+    engine = _database(base, url)
+    target = Path(into).resolve()
+    if target.exists() and any(target.iterdir()) and not force:
+        typer.secho(
+            f"{target} already has files in it. Pass --force to write anyway, or "
+            f"choose an empty directory — an export that quietly merged into "
+            f"somebody else's directory would be very hard to read.",
+            fg=typer.colors.RED,
+        )
+        raise typer.Exit(2)
+
+    records = Records(engine, ensure_local_workspace(engine, base))
+    try:
+        report = export_workspace(records, target, root=base)
+    except ExportRefused as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(2) from exc
+
+    typer.secho(f"exported to {report.target}", bold=True)
+    for what, count in sorted(report.counts.items()):
+        typer.echo(f"  {what:<22} {count}")
+    if not report.total:
+        typer.echo("  (this workspace has nothing in it yet)")
+    for error in report.errors:
+        typer.secho(f"  ! {error}", fg=typer.colors.YELLOW)
+    typer.echo(
+        "\nNothing reads these files back. The record is the database; this is "
+        "what it said just now."
+    )
+
 queue_app = typer.Typer(help="The run queue. The rows are the record; Redis is a hint.")
 app.add_typer(queue_app, name="queue")
 

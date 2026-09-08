@@ -52,6 +52,16 @@ HEADER = """\
 # record is edited.
 """
 
+EXPORT_HEADER = """\
+# EXPORT ONLY. The database is the record (Proposal 0013); this file is what
+# it said when `bench export` ran, and nothing reads it back.
+#
+# Editing it changes nothing. Importing it is not offered, deliberately: an
+# export that could be re-imported is a backup, and a backup invites somebody
+# to edit one and load it, which is the editable record again by another name
+# (Proposal 0010, question 3).
+"""
+
 
 def cache_root() -> Path:
     """Where materialised APIs go. Overridable, and temporary by default."""
@@ -97,8 +107,8 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _dump(document: dict) -> str:
-    return HEADER + yaml.safe_dump(
+def _dump(document: dict, header: str = HEADER) -> str:
+    return header + yaml.safe_dump(
         document, sort_keys=False, allow_unicode=True, default_flow_style=False,
         width=100,
     )
@@ -131,7 +141,8 @@ def _link_sources(key: str, workspace_root: Path, api_dir: Path) -> None:
 
 
 def write_record(
-    record: ApiRecord, into: Path, *, sources_from: Path | None = None
+    record: ApiRecord, into: Path, *, sources_from: Path | None = None,
+    header: str = HEADER, stamped: bool = True,
 ) -> Path:
     """Write one API's documents under ``into`` as ``corpus/<key>/``.
 
@@ -139,11 +150,16 @@ def write_record(
     directory, because :func:`lab.bench.registry.load_bench_api` takes a
     workspace root and finds ``corpus/`` itself. Handing back the thing the
     caller passes to the loader is what keeps the seam one line at each site.
+
+    ``header`` and ``stamped`` are for ``bench export``, which writes the same
+    documents for a person to read rather than for a loader to run: it wants
+    the export wording and no digest file, because a stamp in an export
+    directory is a cache detail leaking into something somebody will open.
     """
     api_dir = into / "corpus" / record.key
     stamp = api_dir / ".materialised"
     digest = _digest(record)
-    if stamp.exists() and stamp.read_text("utf-8").strip() == digest:
+    if stamped and stamp.exists() and stamp.read_text("utf-8").strip() == digest:
         return into
 
     # Endpoints that left the API must not survive as files. Removing the
@@ -154,14 +170,15 @@ def write_record(
         for path in endpoints_dir.glob("*.yaml"):
             path.unlink()
 
-    _write(api_dir / "api.yaml", _dump(record.spec))
+    _write(api_dir / "api.yaml", _dump(record.spec, header))
     if sources_from is not None:
         _link_sources(record.key, sources_from, api_dir)
     for key, definition in sorted(record.endpoints.items()):
-        _write(endpoints_dir / f"{key}.yaml", _dump(definition))
+        _write(endpoints_dir / f"{key}.yaml", _dump(definition, header))
     if record.bench:
-        _write(api_dir / "bench.yaml", _dump(record.bench))
-    _write(stamp, digest)
+        _write(api_dir / "bench.yaml", _dump(record.bench, header))
+    if stamped:
+        _write(stamp, digest)
     return into
 
 
@@ -209,6 +226,7 @@ def forget(records: Records, api_key: str) -> None:
 
 
 __all__ = [
+    "EXPORT_HEADER",
     "HEADER",
     "cache_root",
     "forget",
