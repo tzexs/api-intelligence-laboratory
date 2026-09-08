@@ -38,6 +38,7 @@ from lab.apis import materialise as materialise_mod
 from lab.apis import registry as apis_mod
 from lab.bench import evidence as evidence_mod
 from lab.bench import registry as bench_mod
+from lab.bench import sanity as sanity_mod
 from lab.bench.constraints import applicable_constraints
 from lab.bench.constraints import check as check_constraints
 from lab.bench.diagnosis import explain
@@ -1284,6 +1285,82 @@ class Workbench:
             raise WorkbenchError(str(exc)) from exc
 
         return self.run_detail(api_id, outcome.run_dir.name, outcome=outcome)
+
+    # -- the sanity check (Proposal 0016 §4.2) ------------------------------
+
+    def sanity_check(
+        self,
+        api_id: str,
+        *,
+        size: int = sanity_mod.SAMPLE_SIZE,
+        target: str | None = None,
+        project: str | None = None,
+        auth_profile: str | None = None,
+    ) -> dict[str, Any]:
+        """Send a small batch and say what the pattern across it means.
+
+        Everything that sends goes through ``run_endpoints`` -- the planner,
+        the allowlist, the budget, the redactor and the recorder, exactly as a
+        run from the endpoint screen. The only things this adds are the choice
+        of sample and the reading of the result, and neither of those sends.
+        """
+        self._refuse_if_paused(project)
+        api = self.api(api_id)
+        request = RunRequest(
+            parameters={}, headers={}, experiments=["basic"], target=target,
+            project=project, auth_profile=auth_profile,
+        )
+        target_spec = self._target(api, request.target)
+        profile, profile_auth, auth_required = self._resolve_profile(request, target_spec)
+        auth = profile_auth or api.spec.auth.to_config()
+
+        sample = sanity_mod.choose_sample(api, size=size, auth=auth)
+        if not sample:
+            # Nothing constructible: the verdict is the block reasons, in the
+            # same words as everywhere else, and no request is spent.
+            surface = api_surface(self.root, api)
+            verdict = sanity_mod.Verdict(
+                kind="nothing_sent", tone="bad",
+                sentence=(
+                    "Nothing was sent: no endpoint of this API can be built into a "
+                    "request as it is configured."
+                ),
+                fix="The block reasons below say what is missing and whom to ask.",
+                audience=sanity_mod.Audience.OPERATOR,
+                blocked_diagnosis=tuple(surface["blocked_diagnosis"]),
+            )
+            return {
+                "api_id": api_id, "run_id": None, "sample_size": 0,
+                "requests_spent": 0, "verdict": verdict.to_json(), "evidence": [],
+            }
+
+        try:
+            outcome = run_endpoints(
+                api=api,
+                endpoints=sample,
+                experiment_ids=["basic"],
+                target=target_spec,
+                origin=RunOrigin(kind="sanity_check", project=project),
+                auth=profile_auth,
+                auth_required=auth_required,
+                auth_label=profile.id if profile else None,
+                evidence_store=self._evidence(),
+            )
+        except EvaluationCorpusGuard as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+        evidence = sanity_mod.evidence_from(
+            outcome.observations, evidence_mod.read_interactions(outcome.run_dir), api
+        )
+        verdict = sanity_mod.read_pattern(api, evidence)
+        return {
+            "api_id": api_id,
+            "run_id": outcome.run_dir.name,
+            "sample_size": len(sample),
+            "requests_spent": outcome.requests_spent,
+            "verdict": verdict.to_json(),
+            "evidence": [e.to_json() for e in evidence],
+        }
 
     # -- evidence ----------------------------------------------------------
 

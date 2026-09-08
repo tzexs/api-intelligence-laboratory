@@ -199,6 +199,7 @@ def test_no_account_anywhere_means_one_local_operator():
         # The pair the whole member/operator split exists for.
         ("POST", "/api/apis/x/endpoints/y/preview", Capability.PLAN),
         ("POST", "/api/apis/x/endpoints/y/execute", Capability.EXECUTE),
+        ("POST", "/api/apis/x/test", Capability.EXECUTE),
         # Looks like a read; runs SQL on the customer's warehouse.
         ("POST", "/api/datasets/d1/preview", Capability.EXECUTE),
         ("POST", "/api/projects/p/plans/x/run", Capability.EXECUTE),

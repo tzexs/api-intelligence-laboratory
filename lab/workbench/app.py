@@ -182,6 +182,15 @@ class CreateApiPayload(BaseModel):
     selected_endpoints: list[str] | None = None
 
 
+class SanityCheckPayload(BaseModel):
+    """How big a batch, and on whose behalf. Nothing about what to send."""
+
+    size: int = Field(default=6, ge=1, le=12)
+    target: str | None = None
+    project: str | None = None
+    auth_profile: str | None = None
+
+
 class CheckDraftPayload(BaseModel):
     """The configuration under review, as it stands. Nothing is written."""
 
@@ -1985,6 +1994,21 @@ def create_app(root: Path | None = None) -> FastAPI:
         }
 
     # -- actions -----------------------------------------------------------
+
+    @app.post("/api/apis/{api_id}/test")
+    def sanity_check(api_id: str, payload: SanityCheckPayload | None = None) -> dict[str, Any]:
+        """Send a small batch and read the pattern across it (Proposal 0016 §4.2).
+
+        A POST that spends budget: at most a handful of requests, each one
+        through the planner, the allowlist, the budget and the recorder like
+        any other. What comes back is a conclusion with its evidence under it
+        -- never a green tick.
+        """
+        payload = payload or SanityCheckPayload()
+        return workbench.sanity_check(
+            api_id, size=payload.size, target=payload.target,
+            project=payload.project, auth_profile=payload.auth_profile,
+        )
 
     @app.post("/api/apis/{api_id}/endpoints/{endpoint_id}/preview")
     def preview(api_id: str, endpoint_id: str, payload: RunPayload) -> dict[str, Any]:

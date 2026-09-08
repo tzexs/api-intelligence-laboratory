@@ -201,7 +201,7 @@ API does not email the provider.
 |---|---|---|---|
 | 1 | **The sentences** — the §4.1 table, one module, wired into the existing `blocked_by_reason` render | Pure gain over data that already exists. Nothing new is computed | **done** — `lab/bench/diagnosis.py` |
 | 2 | **The specifics** — carry the parameter name and endpoint id through the aggregate, not just the count | The sentences are generic until this lands | **done** — `RequestPlan.subjects` → `EndpointState.block_subjects` → `api_surface["blocked_diagnosis"]` |
-| 3 | **The test** — the batch, the pattern rules of §4.2, the conclusion with its evidence | The expensive half, and worth nothing without 1 and 2 | not built |
+| 3 | **The test** — the batch, the pattern rules of §4.2, the conclusion with its evidence | The expensive half, and worth nothing without 1 and 2 | **done 2026-09-09** — `lab/bench/sanity.py`, `POST /api/apis/{id}/test`, "Test this API" on the API screen; runs carry origin `sanity_check` |
 | 4 | **The help window** — the agent proposing what a document omits, as proposals | Last, because it is the only part that can be confidently wrong | not built |
 
 ### 6.1 How the specifics travel, as built
