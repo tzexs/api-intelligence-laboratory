@@ -1198,10 +1198,16 @@ class LibraryEntry(Row):
 class StoreDocument(Row):
     """The OpenAPI document a listing's operations were read from, kept whole.
 
-    One per listing. The bytes are here so that building the API later -- in a
-    workspace, from a confirmed base URL -- refetches nothing and builds from
-    the document a person saw (Proposal 0012 §3). ``uri`` is where it came
-    from: a URL, or ``bundled:<file>`` for one this package ships. What the
+    One per listing. ``uri`` is where it came from: a URL, or
+    ``bundled:<file>`` for one this package ships. For a URL, the bytes are
+    here, so that building the API later -- in a workspace, from a confirmed
+    base URL -- refetches nothing and builds from the document a person saw
+    (Proposal 0012 §3); the URL may answer differently tomorrow. For a shipped
+    document ``content`` is empty and the package is read instead: it cannot
+    drift, the ``sha256`` beside it pins which bytes were read, and a copy in
+    every database would cost the document's whole size for nothing.
+    ``lab.store.registry.document_bytes`` is the one reader and hides the
+    difference. What the
     document declares about itself -- title, version, servers, how many
     operations -- is beside the bytes so the shelf can say it without parsing
     them. The servers are what the document *declares*; nothing here confirms

@@ -309,9 +309,30 @@ def ensure_schema(engine: Any, url: str) -> SchemaState:
 _SETTLED: dict[str, SchemaState] = {}
 
 
+def _schema_is_there(engine: Any) -> bool:
+    """Whether this database actually has the schema. One catalogue lookup."""
+    from sqlalchemy import inspect  # noqa: PLC0415
+
+    try:
+        return inspect(engine).has_table("app_setting")
+    except Exception:  # pragma: no cover - an unreachable database is unsettled
+        return False
+
+
 def settle(engine: Any, url: str) -> SchemaState:
-    """`ensure_schema`, once per database per process."""
+    """`ensure_schema`, once per database per process.
+
+    The memo is keyed by the URL, and for SQLite a URL is a *path* -- which
+    names a place, not a database. Delete the file and make another one there
+    and the memo still says settled, so the new file never gets its schema and
+    the next query fails on a missing table, a long way from the cause. So the
+    memo is confirmed against the database before it is trusted: one lookup in
+    the catalogue, against a connection that is about to be used anyway.
+    """
     state = _SETTLED.get(url)
+    if state is not None and not _schema_is_there(engine):
+        state = None
+        _SETTLED.pop(url, None)
     if state is None:
         state = ensure_schema(engine, url)
         _SETTLED[url] = state

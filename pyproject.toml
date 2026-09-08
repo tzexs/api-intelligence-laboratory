@@ -123,6 +123,12 @@ packages = ["lab"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+# A passing test's temporary directory has nothing left to tell anybody, and
+# keeping every one of them is what fills a disk. Each test that opens the
+# Store builds a database holding the whole seeded catalog, so the suite's peak
+# usage is the number of tests multiplied by that -- gigabytes, and it took a
+# CI runner down. "failed" keeps exactly the directories somebody might read.
+tmp_path_retention_policy = "failed"
 filterwarnings = [
     "error::DeprecationWarning",
     # Starlette's TestClient warns about its own httpx usage; not ours to fix.
