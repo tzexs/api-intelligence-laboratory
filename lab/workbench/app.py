@@ -182,6 +182,13 @@ class CreateApiPayload(BaseModel):
     selected_endpoints: list[str] | None = None
 
 
+class CheckDraftPayload(BaseModel):
+    """The configuration under review, as it stands. Nothing is written."""
+
+    config: dict[str, Any] = Field(default_factory=dict)
+    selected_endpoints: list[str] | None = None
+
+
 class ManualApiPayload(BaseModel):
     """An API described by a person. No document, and no field for a secret."""
 
@@ -1844,6 +1851,20 @@ def create_app(root: Path | None = None) -> FastAPI:
                 413, f"a specification may not exceed {MAX_SPEC_BYTES:,} bytes"
             )
         return workbench.analyse_upload(await request.body(), name=name)
+
+    @app.post("/api/apis/analyze/{draft_id}/check")
+    def check_draft(draft_id: str, payload: CheckDraftPayload) -> dict[str, Any]:
+        """What this configuration would leave unsendable. Creates nothing, sends nothing.
+
+        Proposal 0016 §8. The same import Create would run, into a scratch
+        directory that is discarded, read by the same funnel the API screen
+        uses -- so the review screen can say, before the button, what the API
+        screen would say a second after it.
+        """
+        return workbench.check_draft(
+            draft_id, config=payload.config,
+            selected_endpoints=payload.selected_endpoints,
+        )
 
     @app.post("/api/apis/analyze/{draft_id}/discard")
     def discard_draft(draft_id: str) -> dict[str, Any]:

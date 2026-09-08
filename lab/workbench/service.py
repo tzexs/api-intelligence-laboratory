@@ -3293,30 +3293,7 @@ class Workbench:
                 "hosts this API may contact at runtime are confirmed."
             )
 
-        hosts = tuple(
-            h.strip() for h in (config.get("allowed_hosts") or []) if str(h).strip()
-        )
-        try:
-            api_config = ApiConfig(
-                api_id=api_slug(str(config.get("api_id") or draft.proposal.api_id.value)),
-                name=str(config.get("name") or draft.proposal.name.value),
-                provider=str(config.get("provider") or draft.proposal.provider.value),
-                base_url=str(config.get("base_url") or "").strip(),
-                allowed_hosts=hosts,
-                tier=str(config.get("tier") or draft.proposal.tier.value),
-                auth_mode=str(config.get("auth_mode") or "none"),
-                auth_secret_ref=(config.get("auth_secret_ref") or None),
-                auth_header_name=(config.get("auth_header_name") or None),
-                auth_query_param=(config.get("auth_query_param") or None),
-                auth_required=bool(config.get("auth_required", False)),
-                max_requests=int(config.get("max_requests") or 20),
-                min_interval_seconds=float(config.get("min_interval_seconds") or 1.0),
-                api_version=draft.analysis.api_version,
-                notes=(config.get("notes") or None),
-            )
-        except (TypeError, ValueError) as exc:
-            raise WorkbenchError(f"the configuration is not usable: {exc}") from exc
-
+        api_config = self._api_config_from_draft(draft, config)
         server = config.get("server") or api_config.base_url
         try:
             result = self._stage_api(lambda stage: create_api(
@@ -3354,7 +3331,254 @@ class Workbench:
             "project": added_to,
             "disabled_count": len(disabled),
             "api": self._catalog_entry(self.api(result.api_id)),
+            # What the API screen would say a second from now, said here. The
+            # person has just pressed Create; the next thing they want to know
+            # is what will not send, and why, and they should not have to go
+            # and look for it (Proposal 0016 §8.2).
+            "diagnosis": self._surface_diagnosis(self.surface(result.api_id)),
         }
+
+    @staticmethod
+    def _api_config_from_draft(draft: SpecDraft, config: dict[str, Any]) -> ApiConfig:
+        """A reviewed proposal as the configuration it means. One reading, two callers."""
+        hosts = tuple(
+            h.strip() for h in (config.get("allowed_hosts") or []) if str(h).strip()
+        )
+        try:
+            return ApiConfig(
+                api_id=api_slug(str(config.get("api_id") or draft.proposal.api_id.value)),
+                name=str(config.get("name") or draft.proposal.name.value),
+                provider=str(config.get("provider") or draft.proposal.provider.value),
+                base_url=str(config.get("base_url") or "").strip(),
+                allowed_hosts=hosts,
+                tier=str(config.get("tier") or draft.proposal.tier.value),
+                auth_mode=str(config.get("auth_mode") or "none"),
+                auth_secret_ref=(config.get("auth_secret_ref") or None),
+                auth_header_name=(config.get("auth_header_name") or None),
+                auth_query_param=(config.get("auth_query_param") or None),
+                auth_required=bool(config.get("auth_required", False)),
+                max_requests=int(config.get("max_requests") or 20),
+                min_interval_seconds=float(config.get("min_interval_seconds") or 1.0),
+                api_version=draft.analysis.api_version,
+                notes=(config.get("notes") or None),
+            )
+        except (TypeError, ValueError) as exc:
+            raise WorkbenchError(f"the configuration is not usable: {exc}") from exc
+
+    # -- saying what is wrong before the API exists (Proposal 0016 §8) ------
+
+    def check_draft(
+        self,
+        draft_id: str,
+        *,
+        config: dict[str, Any],
+        selected_endpoints: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """What this configuration would leave unsendable, before Create is pressed.
+
+        Two halves, and neither sends a request.
+
+        The **surface** is §8.2: the same import Create would run, into a
+        scratch directory that is thrown away, and the same funnel the API
+        screen computes over it -- so the sentences on the review screen and
+        the sentences on the API screen a second later are one computation.
+
+        The **findings** are §8.3: inconsistencies between the fields on the
+        review screen, decidable from the screen alone, each of which would
+        otherwise become a block reason after creation instead of a sentence
+        before it.
+
+        The hosts need not be approved to check. Checking is reading; approving
+        is the person's act, and it stays theirs.
+        """
+        import tempfile  # noqa: PLC0415
+
+        self._prune_drafts()
+        draft = self.drafts.get(draft_id)
+        if draft is None:
+            raise WorkbenchError(
+                "this draft has expired or was already used. Analyse the specification "
+                "again — nothing was created."
+            )
+        api_config = self._api_config_from_draft(draft, config)
+        server = config.get("server") or api_config.base_url
+        findings = self._consistency_findings(api_config, draft)
+
+        surface: dict[str, Any] | None = None
+        blocked_by_config = any(f["tone"] == "blocked" for f in findings)
+        if not blocked_by_config:
+            with tempfile.TemporaryDirectory(prefix="forge-api-check-") as scratch:
+                stage = Path(scratch)
+                try:
+                    create_api(
+                        root=stage, config=api_config, spec_bytes=draft.data,
+                        spec_uri=draft.uri, media_type=draft.media_type, server=server,
+                    )
+                    staged = load_bench_api(stage, api_config.api_id)
+                except (DiscoveryError, BenchError) as exc:
+                    raise WorkbenchError(str(exc)) from exc
+                surface = self._surface_diagnosis(api_surface(
+                    stage, staged,
+                    only=set(selected_endpoints) if selected_endpoints is not None else None,
+                ))
+
+        return {
+            "draft_id": draft_id,
+            "findings": findings,
+            "surface": surface,
+            "sentence": (
+                "This configuration cannot be created as it is; see below."
+                if blocked_by_config
+                else (surface or {}).get("sentence", "")
+            ),
+        }
+
+    @staticmethod
+    def _surface_diagnosis(surface: dict[str, Any]) -> dict[str, Any]:
+        """The part of a funnel a person about to press Create needs, with a sentence."""
+        total = surface["imported"]
+        blocked = surface["blocked"]
+        if not total:
+            sentence = "No endpoints would be created, so nothing can be said about sending."
+        elif not blocked:
+            sentence = (
+                f"With this configuration, every one of the {total} endpoints can be "
+                f"sent. Whether the provider answers is the test's question, not this one."
+            )
+        else:
+            sentence = (
+                f"With this configuration, {blocked} of {total} endpoints will not be "
+                f"sendable."
+            )
+        return {
+            "sentence": sentence,
+            "imported": total,
+            "constructible": surface["constructible"],
+            "blocked": blocked,
+            "blocked_diagnosis": surface["blocked_diagnosis"],
+        }
+
+    @staticmethod
+    def _consistency_findings(
+        api_config: ApiConfig, draft: SpecDraft | None
+    ) -> list[dict[str, Any]]:
+        """§8.3: the fields on the review screen, read against each other.
+
+        Every finding is the shape ``lab.bench.diagnosis`` renders -- a
+        sentence, a fix, who can fix it -- and every one is a flag. None of
+        them repairs anything: the person edits the field, Forge API does not.
+        """
+        from urllib.parse import urlsplit  # noqa: PLC0415
+
+        from lab.bench.diagnosis import AUDIENCE_LABEL, Audience  # noqa: PLC0415
+        from lab.discover.analysis import SUPPORT_SUPPORTED  # noqa: PLC0415
+
+        def finding(reason: str, tone: str, sentence: str, fix: str,
+                    audience: Audience = Audience.OPERATOR) -> dict[str, Any]:
+            return {
+                "reason": reason, "tone": tone, "sentence": sentence, "fix": fix,
+                "audience": str(audience), "audience_label": AUDIENCE_LABEL[audience],
+                "subjects": [],
+            }
+
+        out: list[dict[str, Any]] = []
+        parts = urlsplit(api_config.base_url) if api_config.base_url else None
+        base_host = (parts.netloc or "").lower() if parts else ""
+
+        # -- the base URL itself --------------------------------------------
+        if not api_config.base_url:
+            out.append(finding(
+                "base_url_missing", "blocked",
+                "There is no base URL, so every endpoint would block with no address "
+                "to send to.",
+                "Supply the root of the API. The document did not say where it lives, "
+                "so this is a question for whoever publishes it.",
+                Audience.PROVIDER,
+            ))
+        elif parts is not None and (parts.scheme not in ("http", "https") or not base_host):
+            out.append(finding(
+                "base_url_malformed", "blocked",
+                f"The base URL {api_config.base_url!r} has no scheme or no host, so the "
+                f"planner would refuse every endpoint with no_server.",
+                "Write it in full: https://host/path.",
+            ))
+
+        # -- the base URL against the allowed hosts ------------------------
+        hosts = {h.lower() for h in api_config.allowed_hosts}
+        if base_host and hosts and base_host not in hosts:
+            out.append(finding(
+                "base_url_not_allowed", "blocked",
+                f"The base URL points at {base_host}, which is not among the hosts you "
+                f"are approving ({', '.join(sorted(hosts))}). Every endpoint would block "
+                f"with host_not_allowed.",
+                "Either is fine; both cannot be. Add the host to the allowed list, or "
+                "point the base URL at one of them.",
+            ))
+        if base_host and not hosts:
+            out.append(finding(
+                "no_allowed_hosts", "blocked",
+                "No host is allowed, so no request could be sent anywhere.",
+                f"Approve {base_host} if that is where the API answers.",
+            ))
+
+        # -- the document's own host as the base URL -----------------------
+        if draft is not None and draft.uri and base_host and not draft.analysis.servers:
+            spec_host = (urlsplit(draft.uri).netloc or "").lower()
+            if spec_host and spec_host == base_host:
+                out.append(finding(
+                    "base_url_from_document_host", "warn",
+                    f"The document declares no servers, and the base URL is {base_host} — "
+                    f"the host the document itself was fetched from. If that host serves "
+                    f"documentation rather than the API, every request will 404.",
+                    "Check the provider's documentation for the API's root. This is "
+                    "flagged, not refused: some providers do serve both from one host.",
+                    Audience.PROVIDER,
+                ))
+
+        # -- authentication -------------------------------------------------
+        if api_config.auth_mode != str(AuthMode.NONE):
+            auth = AuthConfig(
+                mode=AuthMode(api_config.auth_mode),
+                secret_ref=api_config.auth_secret_ref,
+                header_name=api_config.auth_header_name or "Authorization",
+                query_param=api_config.auth_query_param or "api_key",
+            )
+            state = auth.credential()
+            if state.status is SecretStatus.ABSENT:
+                out.append(finding(
+                    "credential_absent", "warn",
+                    f"This API will require a credential, and nothing is stored at "
+                    f"{auth.ref or 'the reference it names'}. Until one is, every "
+                    f"endpoint will block with missing_credentials.",
+                    "You can create the API now and add the key afterwards; nothing "
+                    "sends until then. If you do not hold the key, this is a request to "
+                    "whoever owns the account with the provider.",
+                ))
+            elif state.status is SecretStatus.UNRESOLVED:
+                out.append(finding(
+                    "credential_unresolved", "warn",
+                    f"Whether a credential exists at {auth.ref or 'the reference'} could "
+                    f"not be determined — the credential store did not answer. That is "
+                    f"unknown, not absent.",
+                    "Ask whoever runs the secret store why it cannot be reached. Do not "
+                    "add a key on the strength of this message: one may already be there.",
+                    Audience.PLATFORM,
+                ))
+        elif draft is not None and draft.analysis.schemes and not any(
+            s.support == SUPPORT_SUPPORTED for s in draft.analysis.schemes
+        ):
+            names = ", ".join(f"{s.name} ({s.type})" for s in draft.analysis.schemes)
+            out.append(finding(
+                "scheme_unsupported", "warn",
+                f"The document declares authentication this build cannot present "
+                f"({names}), so requests will be sent without a credential.",
+                "A 401 or 403 on every endpoint in the test is then the expected "
+                "result, not a bug. Whoever holds the account may be able to issue a "
+                "token this build can carry as a header.",
+                Audience.ACCOUNT,
+            ))
+
+        return out
 
     # -- home ---------------------------------------------------------------
 

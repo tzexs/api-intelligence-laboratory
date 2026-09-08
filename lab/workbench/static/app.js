@@ -7072,7 +7072,9 @@ function reviewCard(draft) {
     el('input', { type: 'checkbox', id: 'cfg-approve' }),
     ' I have read the hosts above and approve them for runtime execution'));
 
+  card.append(el('div', { id: 'check-box' }));
   card.append(el('div', { class: 'actions' },
+    el('button', { class: 'btn', onclick: doCheckDraft }, 'Check before creating'),
     el('button', { class: 'btn primary', onclick: doCreateApi }, 'Create API'),
     el('button', {
       class: 'btn ghost',
@@ -7085,13 +7087,12 @@ function reviewCard(draft) {
   return card;
 }
 
-async function doCreateApi() {
-  const draft = S.draft;
-  if (!draft) { toast('Analyze a specification first.'); return; }
+/** The review form as a configuration. One reading, so the check and Create
+ *  cannot disagree about what the person is confirming. */
+function reviewConfig(draft) {
   const value = (id) => ($(`#${id}`) ? $(`#${id}`).value.trim() : '');
-
   const server = $('#cfg-server') ? $('#cfg-server').value : value('cfg-base-url');
-  const config = {
+  return {
     api_id: value('cfg-api-id'),
     name: value('cfg-name'),
     provider: draft.proposal.provider.value,
@@ -7106,8 +7107,59 @@ async function doCreateApi() {
     auth_required: draft.proposal.auth.required.value,
     max_requests: Number(value('cfg-max-requests')),
     min_interval_seconds: Number(value('cfg-interval')),
-    approved_hosts: $('#cfg-approve').checked,
+    approved_hosts: $('#cfg-approve') ? $('#cfg-approve').checked : false,
   };
+}
+
+/** What this configuration would leave unsendable — said before the button.
+ *
+ *  Proposal 0016 §8. The server runs the same import Create would, into a
+ *  scratch directory it throws away, and reads it with the same funnel the API
+ *  screen uses. Nothing is created and nothing is sent; the person presses
+ *  Create knowing, instead of finding out on the next screen. */
+async function doCheckDraft() {
+  const draft = S.draft;
+  if (!draft) { toast('Analyze a specification first.'); return; }
+  const box = $('#check-box');
+  box.replaceChildren(el('p', { class: 'muted' },
+    el('span', { class: 'spinner' }), ' Importing into a scratch directory and reading it…'));
+  try {
+    const result = await post(`/api/apis/analyze/${draft.draft_id}/check`, {
+      config: reviewConfig(draft),
+      selected_endpoints: S.draftSelection ? [...S.draftSelection] : null,
+    });
+    box.replaceChildren(checkCard(result));
+  } catch (e) {
+    box.replaceChildren(el('div', { class: 'banner blocked' }, String(e.message)));
+  }
+}
+
+function checkCard(result) {
+  const card = el('div', { class: 'card' },
+    el('h4', {}, 'Before you create it'),
+    el('p', {}, result.sentence));
+  // The fields read against each other. Each is a flag on something the
+  // person can still edit above; none of them is repaired for them.
+  if (result.findings.length) {
+    card.append(diagnosisList(result.findings, ''));
+  }
+  // The funnel over the staged import: what the API screen would show.
+  if (result.surface && result.surface.blocked) {
+    card.append(
+      el('h4', { style: 'margin-top:var(--s5)' }, 'What is missing, and who can supply it'),
+      diagnosisList(result.surface.blocked_diagnosis, 'nothing blocked'));
+  }
+  card.append(el('p', { class: 'muted' },
+    'Nothing was created and nothing was sent. Edit the fields above and check again, '
+    + 'or create it as it is — a blocked endpoint stays in the corpus and its '
+    + 'documentation stays investigable.'));
+  return card;
+}
+
+async function doCreateApi() {
+  const draft = S.draft;
+  if (!draft) { toast('Analyze a specification first.'); return; }
+  const config = reviewConfig(draft);
 
   const box = $('#analyze-box');
   const busy = el('p', { class: 'muted' },
@@ -7141,6 +7193,15 @@ async function doCreateApi() {
           created.spec_uri
             || 'uploaded document, stored content-addressed in the corpus'),
         el('dt', {}, 'artifact'), el('dd', {}, created.artifact_id)),
+      // What will not send, and whom to ask, on the screen the person is
+      // already looking at — not on the one they would have to go and find.
+      created.diagnosis
+        ? el('div', { style: 'margin:var(--s4) 0' },
+          el('p', {}, created.diagnosis.sentence),
+          created.diagnosis.blocked
+            ? diagnosisList(created.diagnosis.blocked_diagnosis, '')
+            : null)
+        : null,
       el('p', { class: 'muted' },
         'It is now an API like any other: the same loader reads it, the same planner '
         + 'builds its requests and the same evidence tree records them.'),

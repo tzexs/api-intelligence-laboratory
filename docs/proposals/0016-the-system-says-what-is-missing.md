@@ -5,7 +5,7 @@
 check) and stage 4 (the help window) are designed here and not built. §7.2 was
 settled the next day (a bar shows its number on click) and is deliberately not
 built yet. §8, added 2026-09-09, is the same idea one step earlier — while the API
-is being created — and is a strategy only. Everything below is the design as
+is being created; its stages 1 and 2 are built, 3 and 4 are not. Everything below is the design as
 written; §6 carries what landed and what did not.*
 
 ---
@@ -422,7 +422,7 @@ silently. An empty field is visible; a wrong one is a 404 in production.
 
 | # | what | why this order |
 |---|---|---|
-| 1 | **The diagnosis on the review screen** — §8.2, `api_surface` over the stage, the existing sentences | Pure gain; nothing new is computed and nothing is sent |
-| 2 | **The consistency checks** — §8.3, on the fields, before the button | Each is a sentence about two fields the screen already holds |
+| 1 | **The diagnosis on the review screen** — §8.2, `api_surface` over the stage, the existing sentences | Pure gain; nothing new is computed and nothing is sent. **Done 2026-09-09**: `POST /api/apis/analyze/{draft}/check`, "Check before creating" on the review screen, and the same sentence on the created card |
+| 2 | **The consistency checks** — §8.3, on the fields, before the button | Each is a sentence about two fields the screen already holds. **Done 2026-09-09**, in `Workbench._consistency_findings`; the document-host check fires only when the document declared no servers |
 | 3 | **The test, offered after Create** — §8.4 | Is §6 stage 3; this only decides where the button also appears |
 | 4 | **The agent** — §8.5 | Last, for the reason it was last in §6 |

@@ -348,8 +348,15 @@ def endpoint_state(
 # ---------------------------------------------------------------------------
 
 
-def api_surface(root: Path, api: BenchApi) -> dict[str, Any]:
+def api_surface(
+    root: Path, api: BenchApi, *, only: set[str] | None = None
+) -> dict[str, Any]:
     """The funnel Findings 0006 reports, computed live.
+
+    ``only`` narrows the funnel to a set of endpoint ids. It exists for the
+    review screen of Proposal 0016 §8, which runs this over a staged import
+    before the API is created and wants the answer for the operations the
+    person selected, not for the ones they were about to leave disabled.
 
     ``documented`` is the honest hard case. Forge API can only count what
     it acquired, so a provider publishing specifications we never fetched is
@@ -362,7 +369,9 @@ def api_surface(root: Path, api: BenchApi) -> dict[str, Any]:
     history = read_history(root, api.id)
 
     states = [
-        endpoint_state(api, e, history.get(e.id)) for e in api.endpoints
+        endpoint_state(api, e, history.get(e.id))
+        for e in api.endpoints
+        if only is None or e.id in only
     ]
 
     def count(stage: Stage, answer: Answer) -> int:
@@ -384,7 +393,9 @@ def api_surface(root: Path, api: BenchApi) -> dict[str, Any]:
             endpoints_by_reason.setdefault(s.block_reason, []).append(s.endpoint_id)
 
     expected = api.config.expected_documented
-    acquired_ops = len(api.endpoints)
+    # Over a selection, the funnel is the selection's: "1 of 318" would be
+    # true of the document and false of what the person is about to create.
+    acquired_ops = len(api.endpoints) if only is None else len(states)
 
     return {
         "api_id": api.id,
@@ -400,7 +411,7 @@ def api_surface(root: Path, api: BenchApi) -> dict[str, Any]:
         "acquisition_gap_note": api.config.acquisition_note,
         "acquired_artifacts": len(artifacts),
         "acquired": acquired_ops,
-        "imported": len(api.endpoints),
+        "imported": len(states),
         "constructible": count(Stage.REQUEST_CONSTRUCTIBLE, Answer.YES),
         "blocked": count(Stage.REQUEST_BLOCKED, Answer.YES),
         "blocked_by_reason": dict(sorted(blocked_by_reason.items())),

@@ -40,6 +40,7 @@ from lab.projects.registry import (
 )
 
 __all__ = [
+    "ingestion",
     "DEFAULT_EXPERIMENTS",
     "DateWindow",
     "DestinationRef",
