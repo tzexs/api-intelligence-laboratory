@@ -386,11 +386,18 @@ def test_the_catalog_seeds_the_shelf_and_the_queue_holds_what_needs_the_owner(
     client: TestClient, corpus: Path
 ):
     from lab.db.migrate import settled_engine
+    from lab.store.bundled import bundled_specs
 
     entries = load_catalog(catalog_named(SURVEY)).entries
     verified = load_catalog(catalog_named(VERIFIED)).entries
-    shipped = sum(1 for e in entries if (e.spec_url or "").startswith("bundled:"))
-    assert shipped == 5
+    # What gets documented at seed time is the set of documents this package
+    # *ships*, matched to rows by key -- not the rows of any one catalog. That
+    # distinction is why bundling forty-six documents for the verified catalog
+    # also documented twelve rows the survey had listed with no document at
+    # all: the survey named those APIs first, and a shipped document answers
+    # for whichever listing carries the key.
+    shipped = {path.stem for path in bundled_specs()}
+    assert len(shipped) == 51
 
     # Two catalogs, and thirty-one keys in both: the verified one improves
     # those rows rather than duplicating them, which is what makes the union
@@ -400,32 +407,27 @@ def test_the_catalog_seeds_the_shelf_and_the_queue_holds_what_needs_the_owner(
     both = {e.key for e in entries} | {e.key for e in verified}
     store = client.get("/api/store").json()
     assert store["total"] == len(both) == 528
-    # The shipped documents are read at seed time, no network; the ones named
-    # by a URL are described until a pass reads them.
-    # Only the *shipped* documents are read at seed time. The verified
-    # catalog names its documents by URL, so its rows are described until a
-    # `bench store prepare --named` pass reads them -- one command, and a
-    # network call, which is exactly why they are not bundled: the documents
-    # come to 92 MB and a repository is not a CDN.
+    # The shipped documents are read at seed time, with no network. A row
+    # whose document is named by a URL stays described until a
+    # `bench store prepare --named` pass fetches it -- seventeen of the
+    # verified rows, which are the ones too large to ship (Microsoft Graph is
+    # 33 MB by itself).
     state = {f["value"]: f["count"] for f in store["facets"]["state"]}
-    assert state == {"described": len(both) - shipped, "documented": shipped}
+    assert state == {"described": len(both) - len(shipped), "documented": len(shipped)}
     documented = client.get("/api/store", params={"state": "documented"}).json()
-    assert sorted(a["key"] for a in documented["listings"]) == [
-        "banco-central-ptax-api", "banco-central-sgs-api", "brasilapi",
-        "ibge-localidades-api", "viacep",
-    ]
-    assert all(a["operation_count"] >= 2 for a in documented["listings"])
+    assert {a["key"] for a in documented["listings"]} == shipped
+    assert all(a["operation_count"] >= 1 for a in documented["listings"])
 
     queue = client.get("/api/library/review").json()
-    assert queue["total"] == len(both) - shipped
-    # `named` and `shipped` are the survey's; the verified catalog names a
-    # document on every one of its rows, so the union's counts are the two
-    # added and the overlap not double-counted.
-    named_either = len({e.key for e in entries if e.spec_url}
-                       | {e.key for e in verified if e.spec_url})
+    assert queue["total"] == len(both) - len(shipped)
+    # `prepared` is a row with a document named and not yet read; `candidate`
+    # is one with no document at all. A key that is in both catalogs counts
+    # once, which is why this is a union rather than a sum.
+    named_either = {e.key for e in entries if e.spec_url} | {
+        e.key for e in verified if e.spec_url}
     standing = {f["value"]: f["count"] for f in queue["facets"]["standing"]}
-    assert standing == {"candidate": len(both) - named_either,
-                        "prepared": named_either - shipped}
+    assert standing == {"candidate": len(both) - len(named_either | shipped),
+                        "prepared": len(named_either - shipped)}
     assert queue["facets"]["region"][0]["value"] == "Europe"
 
     # A second pass over an unchanged file writes nothing -- for each of the
@@ -850,9 +852,9 @@ def test_an_unknown_filter_is_refused_readably_over_http(client: TestClient):
 
 def test_facets_count_the_whole_tab_and_the_search_counts_the_matches(client: TestClient):
     found = client.get("/api/library/review", params={"q": "weather", "region": "Brazil"}).json()
-    # Both catalogs, 528 rows between them, minus the five shipped documents,
-    # which are documented and therefore out of the queue.
-    assert 0 < found["matched"] < found["total"] == 523
+    # Both catalogs, 528 rows between them, minus the fifty-one shipped
+    # documents, which are documented and therefore out of the queue.
+    assert 0 < found["matched"] < found["total"] == 477
     assert all(r["region"] == "Brazil" for r in found["rows"])
     assert all("weather" in (r["category"] or "").lower() for r in found["rows"])
     # The facets still offer the other regions, so the select can switch.
@@ -1012,10 +1014,14 @@ def test_bench_store_seeds_lists_and_counts(corpus: Path):
     seeded = runner.invoke(cli, ["store", "seed", "--root", str(corpus)])
     assert seeded.exit_code == 0, seeded.output
     assert "created    496" in seeded.output
-    assert "shipped documents read  5" in seeded.output
+    # Seventeen, not five: a shipped document is matched to a listing by key,
+    # so the twelve APIs the survey named without a document are documented by
+    # the copies bundled for the verified catalog.
+    assert "shipped documents read  17" in seeded.output
     # The second catalog is seeded in the same pass: thirty-two rows it alone
     # has, and thirty-one it improves by giving them a verified document.
     assert "created    32" in seeded.output and "updated    31" in seeded.output
+    assert "shipped documents read  46" in seeded.output
 
     again = runner.invoke(cli, ["store", "seed", "--root", str(corpus)])
     assert "already seeded" in again.output

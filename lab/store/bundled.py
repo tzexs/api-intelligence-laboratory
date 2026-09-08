@@ -1,18 +1,34 @@
-"""OpenAPI documents this package ships, written by hand from the documentation.
+"""OpenAPI documents this package ships, and the record of whose they are.
 
-The APIs that matter most to the first catalog and are hardest to prepare --
-the Brazilian public APIs behind one shared portal page -- publish no OpenAPI
-document, and no pass over the network will find one. So the platform's
-maintainers write a minimal one: the servers, a handful of operations, whether
-it authenticates, read off the provider's documentation and nothing more. It
-ships beside the catalog, under ``specs/``, and it is reviewed in git the way
-the catalog is.
+A shipped document is read off the disk at seed time, so its listing is
+``documented`` before anybody opens the Store and without a network call. Two
+different things arrive by that route, and telling them apart is the whole
+reason ``spec_provenance.json`` exists beside this module.
 
-It *is* a document, so a listing prepared from it says ``documented``. It is
-also ours rather than the provider's, and the preparation note says that too:
-the owner approving it knows whose word the cells are. The day a provider
-publishes a real document, the file here is deleted -- preparation looks here
-first and would otherwise keep shadowing it.
+**The provider's own document, copied verbatim.** Most of them. Fetched once,
+on a recorded date, from a recorded URL, and shipped byte for byte -- the
+provenance record carries the URL, the date and the sha256, so "is this still
+what we fetched" is a question with an answer. Nothing is edited on the way
+in, not even to add a missing ``servers`` block: a copy that disagrees with
+the document it claims to be is worth less than no copy. A document too large
+to ship keeps a ``spec_url`` in the catalog and is fetched instead; the cutoff
+is a megabyte.
+
+**A document the platform's maintainers wrote.** For an API that publishes
+none at all -- the Brazilian public APIs behind one shared portal page, where
+no pass over the network will ever find one. The maintainers write a minimal
+one from the provider's documentation: the servers, a handful of operations,
+whether it authenticates, and nothing more.
+
+Both are documents, so both make a listing ``documented``. Only one of them is
+the provider's word, and the preparation note says which, because the owner
+approving a listing is vouching for whose word the cells are. A file with no
+provenance record is reported as the maintainers' -- the smaller claim, so
+adding a document without recording where it came from can never over-claim.
+
+The day a provider publishes a real document for a hand-written entry, the
+file here is deleted: preparation looks here first and would otherwise keep
+shadowing it.
 
 A bundled document is addressed as ``bundled:<file>`` wherever a listing names
 its document -- the catalog's ``OpenAPI`` column, ``store_listing.spec_url``,
@@ -27,13 +43,23 @@ URL ``lab acquire`` could ever go back to.
 
 from __future__ import annotations
 
+import json
 import re
+from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from lab.discover.analysis import DiscoveryError, fetch_spec
 
 #: Where the documents live. One file per listing key, ``.yaml`` or ``.json``.
 SPECS_DIR = Path(__file__).parent / "specs"
+
+#: Whose each shipped document is. Keyed by file name; see the module docstring.
+PROVENANCE_FILE = Path(__file__).parent / "spec_provenance.json"
+
+#: What a file with no provenance record is taken to be. The smaller claim.
+MAINTAINERS = "maintainers"
+PROVIDER = "provider"
 
 PREFIX = "bundled:"
 
@@ -80,6 +106,29 @@ def bundled_specs() -> list[Path]:
     return sorted(p for p in SPECS_DIR.iterdir() if p.is_file() and _FILENAME.match(p.name))
 
 
+@lru_cache(maxsize=1)
+def _provenance_records() -> dict[str, dict[str, Any]]:
+    """The provenance file, parsed once. Missing or unreadable reads as empty."""
+    try:
+        raw = json.loads(PROVENANCE_FILE.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def provenance(uri: str) -> dict[str, Any]:
+    """Whose the document at ``uri`` is: ``origin``, and a ``url``/``fetched``.
+
+    Always answers. A file nobody recorded is the maintainers' as far as this
+    is concerned, which is the claim that cannot mislead an approver.
+    """
+    name = uri[len(PREFIX):] if is_bundled(uri) else uri
+    record = _provenance_records().get(name)
+    if not isinstance(record, dict) or record.get("origin") not in (PROVIDER, MAINTAINERS):
+        return {"origin": MAINTAINERS}
+    return dict(record)
+
+
 def read_spec(uri: str) -> tuple[bytes, str]:
     """The bytes of the document a listing names, and their media type.
 
@@ -96,12 +145,16 @@ def read_spec(uri: str) -> tuple[bytes, str]:
 
 
 __all__ = [
+    "MAINTAINERS",
     "PREFIX",
+    "PROVENANCE_FILE",
+    "PROVIDER",
     "SPECS_DIR",
     "BundledSpecError",
     "bundled_for",
     "bundled_path",
     "bundled_specs",
     "is_bundled",
+    "provenance",
     "read_spec",
 ]

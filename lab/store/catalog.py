@@ -118,9 +118,10 @@ def _url(value: str) -> str | None:
 def _spec_url(value: str) -> str | None:
     """The ``OpenAPI`` column: a URL, or the name of a document this package ships.
 
-    ``bundled:<file>`` is a document under ``lab/store/specs/``, written by hand
-    from the provider's documentation -- see :mod:`lab.store.bundled`. Only that
-    column accepts the form; a website or a documentation page is always a URL.
+    ``bundled:<file>`` is a document under ``lab/store/specs/`` -- either the
+    provider's own, copied verbatim, or one the maintainers wrote from the
+    documentation, and :mod:`lab.store.bundled` records which. Only that column
+    accepts the form; a website or a documentation page is always a URL.
     """
     text = _cell(value)
     if text is None:

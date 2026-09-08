@@ -10,8 +10,9 @@ reading, and it is careful about which of the two it did.
 Four places a document is looked for, in this order, and the note on the row
 says which one answered:
 
-1. a document this package ships for the listing, written by hand from the
-   documentation (:mod:`lab.store.bundled`);
+1. a document this package ships for the listing -- the provider's own copied
+   verbatim, or one the maintainers wrote from the documentation, and the note
+   says which (:mod:`lab.store.bundled`);
 2. apis.guru's index of published documents, matched on the registered domain
    of the listing's URLs *and* on its name -- a provider with forty documents
    is not a match, one of its forty named like the listing is;
@@ -842,10 +843,10 @@ def prepare_listing(
         raise store_mod.StoreError(f"nothing in the Store is {key!r}")
     shipped = bundled.bundled_for(key)
     if shipped is not None:
-        # A document written by hand, from the documentation, by the people
-        # who ship the catalog. It is a document and the cells say so; whose
-        # word it is goes in the note, because that is what the owner
-        # approving it needs to know.
+        # A document this package ships. It is a document and the cells say
+        # so; whose word it is goes in the note -- the provider's own, or the
+        # maintainers' reading of the documentation -- because that is what
+        # the owner approving it needs to know.
         found = bundled_discovery(shipped)
     else:
         owned = probe is None
@@ -933,11 +934,25 @@ def bundled_discovery(uri: str) -> Discovery:
     data, media = bundled.read_spec(uri)
     doc = parse_spec(data)
     facts = facts_from_spec(doc, None)
-    note = found_note(doc, facts) + (
-        f"; written by hand by the platform's maintainers from the documentation and "
-        f"shipped with the catalog ({uri}) — not the provider's own document"
-    )
-    return Discovery(FOUND, uri, note, facts, (uri,), data=data, media_type=media)
+    # Whose word the cells are, in the note, because that is what the person
+    # approving the listing is vouching for. The two shipped kinds get
+    # different sentences on purpose: one is the provider's own document and
+    # the other is the maintainers' reading of the documentation, and an
+    # approver who cannot tell them apart is approving the wrong thing.
+    record = bundled.provenance(uri)
+    if record.get("origin") == bundled.PROVIDER and record.get("url"):
+        whose = (
+            f"; the provider's own document, fetched from {record['url']} on "
+            f"{record.get('fetched', 'an unrecorded date')} and shipped verbatim with "
+            f"the catalog ({uri})"
+        )
+    else:
+        whose = (
+            f"; written by hand by the platform's maintainers from the documentation and "
+            f"shipped with the catalog ({uri}) — not the provider's own document"
+        )
+    return Discovery(FOUND, uri, found_note(doc, facts) + whose, facts, (uri,),
+                     data=data, media_type=media)
 
 
 def prepare_all(

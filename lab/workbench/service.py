@@ -4149,10 +4149,11 @@ class Workbench:
                 f"({listing.get('documentation_url') or 'no URL'})."
             )
 
-        # A document this package ships, written by hand from the provider's
-        # documentation, is read off the disk and recorded as a local source:
-        # there is no URL `lab acquire` could go back to, and the note on the
-        # API says whose word it is.
+        # A document this package ships is read off the disk and recorded as a
+        # local source: `lab acquire` re-fetches from a URL, and the point of
+        # shipping one is that no fetch happens. The note on the API says whose
+        # word it is -- the provider's own copy, or the maintainers' reading of
+        # the documentation.
         shipped = store_bundled.is_bundled(listing["spec_url"])
         try:
             data, media_type = store_bundled.read_spec(listing["spec_url"])

@@ -81,16 +81,39 @@ def _escape(token: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _schema_paths(doc: OpenAPIDocument, schema: Any, depth: int = 0, path: str = ROOT) -> list[str]:
+def _schema_paths(
+    doc: OpenAPIDocument, schema: Any, depth: int = 0, path: str = ROOT,
+    seen: frozenset[str] = frozenset(),
+) -> list[str]:
     """Field paths a response schema declares, in ``lab.core.paths`` notation.
 
     Shared notation with the runtime inspector on purpose: comparing what the
     document declares against what a response contained is one of the questions
     the bench exists to make answerable, and it is only cheap if both sides
     speak the same path language.
+
+    ``seen`` is the set of ``$ref`` targets already expanded on the way here,
+    and it is what makes this terminate cheaply on a real document. A schema
+    that contains itself is ordinary -- Telegram's ``Message`` has a
+    ``reply_to_message`` that is a ``Message`` -- and the depth cap alone does
+    not save you from one: each level multiplies by the number of properties
+    and ``anyOf`` branches, so twelve levels of a self-referential object is
+    not a long walk, it is an unbounded one. Bundling Telegram's document made
+    a seed take longer than any timeout in the project.
+
+    So a ref already on this branch stops here, and the field is reported
+    without its subtree. That is the honest answer as well as the fast one:
+    the subtree is the shape being described, and the paths under it repeat
+    forever. The depth cap stays for the schemas that nest deeply without ever
+    repeating a ref.
     """
     if depth > MAX_SCHEMA_DEPTH:
         return []
+    ref = schema.get("$ref") if isinstance(schema, dict) else None
+    if isinstance(ref, str):
+        if ref in seen:
+            return [] if path == ROOT else [path]
+        seen = seen | {ref}
     schema = doc.resolve(schema)
     if not isinstance(schema, dict):
         return []
@@ -101,15 +124,15 @@ def _schema_paths(doc: OpenAPIDocument, schema: Any, depth: int = 0, path: str =
 
     for composite in ("allOf", "oneOf", "anyOf"):
         for branch in schema.get(composite) or []:
-            out.extend(_schema_paths(doc, branch, depth + 1, path))
+            out.extend(_schema_paths(doc, branch, depth + 1, path, seen))
 
     if "items" in schema:
-        out.extend(_schema_paths(doc, schema["items"], depth + 1, element(path)))
+        out.extend(_schema_paths(doc, schema["items"], depth + 1, element(path), seen))
 
     properties = schema.get("properties")
     if isinstance(properties, dict):
         for name, sub in properties.items():
-            out.extend(_schema_paths(doc, sub, depth + 1, child(path, str(name))))
+            out.extend(_schema_paths(doc, sub, depth + 1, child(path, str(name)), seen))
 
     # ``dict.fromkeys`` rather than ``set``: order is part of the file's
     # stability, and oneOf branches legitimately repeat paths.
