@@ -40,6 +40,7 @@ from lab.bench import evidence as evidence_mod
 from lab.bench import registry as bench_mod
 from lab.bench.constraints import applicable_constraints
 from lab.bench.constraints import check as check_constraints
+from lab.bench.diagnosis import explain
 from lab.bench.evidence import RunOrigin
 from lab.bench.experiments import EXPERIMENTS
 from lab.bench.model import (
@@ -111,6 +112,7 @@ from lab.library.model import PERSONAL, PUBLISHED, REJECTED, SUBMITTED, LibraryE
 from lab.library.registry import LibraryError
 from lab.profiles import AuthProfile, ProfileError
 from lab.profiles import registry as profiles_mod
+from lab.projects import ingestion as ingestion_mod
 from lab.projects import registry as projects_mod
 from lab.projects.model import (
     PROJECT_STATUSES,
@@ -1477,6 +1479,7 @@ class Workbench:
         experiments_run: dict[str, int] = {}
         outcomes: dict[str, int] = {}
         blocked_reasons: dict[str, int] = {}
+        blocked_endpoints: dict[str, list[str]] = {}
         request_count = 0
 
         for run_dir in run_dirs:
@@ -1491,6 +1494,9 @@ class Workbench:
                 outcomes[status] = outcomes.get(status, 0) + 1
                 if reason := observation.get("blocked_reason"):
                     blocked_reasons[reason] = blocked_reasons.get(reason, 0) + 1
+                    seen = blocked_endpoints.setdefault(reason, [])
+                    if endpoint_id and endpoint_id not in seen:
+                        seen.append(endpoint_id)
 
                 findings = observation.get("findings") or {}
                 if (http := findings.get("status")) is not None:
@@ -1514,6 +1520,20 @@ class Workbench:
             "experiments_run": dict(sorted(experiments_run.items())),
             "observation_outcomes": dict(sorted(outcomes.items())),
             "blocked_reasons": dict(sorted(blocked_reasons.items())),
+            # The same wording as the API screen, against the endpoints that
+            # actually stopped. An observation records the reason and not what it
+            # was about, so these sentences name no parameter -- the endpoint page
+            # does, because the planner is still there to ask.
+            "blocked_diagnosis": [
+                {
+                    **explain(reason).to_json(),
+                    "count": count,
+                    "endpoints": blocked_endpoints.get(reason, []),
+                }
+                for reason, count in sorted(
+                    blocked_reasons.items(), key=lambda kv: (-kv[1], kv[0])
+                )
+            ],
             "credential": self._credential(api),
             # Declared behaviour, counted across endpoints, with the basis kept.
             # A count of what documents claim -- not a conclusion about the API.
@@ -1663,6 +1683,7 @@ class Workbench:
         project = self.project(project_id)
         loaded = projects_mod.load_requests(self._records(), project_id)
         plans = projects_mod.load_plans(self._records(), project_id)
+        ingestion = ingestion_mod.load_ingestion_plans(self._records(), project_id)
         all_profiles = profiles_mod.load_profiles(self._records())
         cache: dict[str, Any] = {}
         members = [self._member(m.api, cache) for m in project.members]
@@ -1697,6 +1718,12 @@ class Workbench:
             ],
             "plans": [self._plan(project_id, p, project) for p in plans.plans],
             "plan_errors": list(plans.errors),
+            # Proposal 0015: the graph, beside the one-call syncs. Stage 1 is
+            # rows and this listing; the panel that draws them is stage 2.
+            "ingestion_plans": [
+                self._ingestion_plan(project_id, p, project) for p in ingestion.plans
+            ],
+            "ingestion_plan_errors": list(ingestion.errors),
             # A file a hand edit broke is named rather than hidden, so the one
             # thing to repair is visible from the screen you would repair it on.
             "saved_request_errors": list(loaded.errors),
@@ -2634,6 +2661,145 @@ class Workbench:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
 
+    # -- ingestion plans (Proposal 0015, stage 1) ----------------------------
+
+    def _ingestion_plan(
+        self, project_id: str, plan: ingestion_mod.Plan, project: Project
+    ) -> dict[str, Any]:
+        """One plan, every step's target resolved to a state.
+
+        Same rule as a sync's two references: nothing is copied in, and a
+        target deleted after the plan was made is a state to render -- the
+        picture of 0015 §4 shows a line ending in nothing -- not a reason to
+        delete somebody's plan.
+        """
+        steps = []
+        for step in plan.steps:
+            runs: dict[str, Any] = {"kind": step.kind, "key": step.runs}
+            if step.kind == ingestion_mod.REQUEST:
+                try:
+                    request = projects_mod.load_request(self._records(), project_id, step.runs)
+                    runs |= {
+                        "state": "ok", "name": request.name,
+                        "api_id": request.api_id, "endpoint_id": request.endpoint_id,
+                    }
+                except ProjectError:
+                    runs |= {
+                        "state": "missing",
+                        "detail": f"no saved request {step.runs!r} in this project",
+                    }
+            elif step.kind == ingestion_mod.DATASET:
+                if ingestion_mod.dataset_exists(self._records(), step.runs):
+                    runs["state"] = "ok"
+                else:
+                    runs |= {"state": "missing", "detail": f"no dataset {step.runs!r}"}
+            elif project.has_destination(step.runs):
+                runs["state"] = "ok"
+            else:
+                runs |= {
+                    "state": "not_in_project",
+                    "detail": f"{step.runs!r} is not one of this project's destinations",
+                }
+            steps.append({
+                "id": step.id,
+                "runs": runs,
+                "for_each": step.for_each,
+                "loops": step.loops,
+                "bindings": [b.model_dump(mode="python") for b in step.bindings],
+                "note": step.note,
+            })
+        return {
+            "id": plan.id,
+            "name": plan.name,
+            "description": plan.description,
+            "notes": plan.notes,
+            "steps": steps,
+            "created_at": plan.created_at.isoformat(),
+            "updated_at": plan.updated_at.isoformat(),
+        }
+
+    def ingestion_plan(self, project_id: str, plan_id: str) -> dict[str, Any]:
+        project = self.project(project_id)
+        try:
+            plan = ingestion_mod.load_ingestion_plan(self._records(), project_id, plan_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._ingestion_plan(project_id, plan, project)
+
+    def create_ingestion_plan(
+        self, project_id: str, config: dict[str, Any], user: Any = None
+    ) -> dict[str, Any]:
+        project = self.project(project_id)
+        plan = self._to_ingestion_plan("pending", config)
+        self._check_write_steps(project, plan)
+        try:
+            created = ingestion_mod.create_ingestion_plan(
+                self._records(), project_id, plan, actor_key=self._holder_key(user)
+            )
+        except (ProjectError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._ingestion_plan(project_id, created, project)
+
+    def update_ingestion_plan(
+        self, project_id: str, plan_id: str, config: dict[str, Any], user: Any = None
+    ) -> dict[str, Any]:
+        project = self.project(project_id)
+        try:
+            existing = ingestion_mod.load_ingestion_plan(self._records(), project_id, plan_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        plan = self._to_ingestion_plan(existing.id, config, created_at=existing.created_at)
+        self._check_write_steps(project, plan)
+        try:
+            updated = ingestion_mod.update_ingestion_plan(
+                self._records(), project_id, plan, actor_key=self._holder_key(user)
+            )
+        except (ProjectError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._ingestion_plan(project_id, updated, project)
+
+    def delete_ingestion_plan(
+        self, project_id: str, plan_id: str, user: Any = None
+    ) -> dict[str, Any]:
+        try:
+            ingestion_mod.delete_ingestion_plan(
+                self._records(), project_id, plan_id, actor_key=self._holder_key(user)
+            )
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self.project_detail(project_id)
+
+    def _check_write_steps(self, project: Project, plan: ingestion_mod.Plan) -> None:
+        """A write step may only name a destination its project has associated.
+
+        The rule ``_check_destination_choice`` applies to a sync, step by step.
+        """
+        for step in plan.steps:
+            if step.kind == ingestion_mod.WRITE:
+                self._check_destination_choice(project, step.runs)
+
+    @staticmethod
+    def _to_ingestion_plan(
+        plan_id: str, config: dict[str, Any], created_at: Any = None
+    ) -> ingestion_mod.Plan:
+        """The browser's payload as a plan, or the model's own reason it is not one."""
+        name = str(config.get("name") or "").strip()
+        if not name:
+            raise WorkbenchError("an ingestion plan needs a name")
+        fields: dict[str, Any] = {
+            "id": plan_id,
+            "name": name,
+            "description": config.get("description") or None,
+            "notes": config.get("notes") or None,
+            "steps": tuple(config.get("steps") or ()),
+        }
+        if created_at is not None:
+            fields["created_at"] = created_at
+        try:
+            return ingestion_mod.Plan(**fields)
+        except ValueError as exc:
+            raise WorkbenchError(_plain_validation_message(exc)) from exc
+
     def _check_destination_choice(self, project: Project, destination_id: str | None) -> None:
         """A plan may only choose a destination its project has associated.
 
@@ -3358,6 +3524,13 @@ class Workbench:
         screens until you open the exact row it lives on, and each is a run that
         will fail later rather than a mistake that is caught now.
 
+        And it is scoped to what somebody actually committed to. An API sitting
+        in the workspace that no project references is inventory, not an
+        outstanding task, and flagging it turns the middle question back into a
+        dashboard: a list nobody reads because most of it was never anybody's
+        work. Credentials, connections and project load errors are not scoped
+        this way, because each of those is already something somebody set up.
+
         Nothing here is a new fact. Every item is read through the same call the
         area that owns it uses -- ``projects``, ``catalog``, ``secrets``,
         destinations, profiles -- so this screen cannot develop its own opinion
@@ -3389,6 +3562,17 @@ class Workbench:
             )
 
         # -- the corpus ------------------------------------------------------
+        #
+        # Counted over every API in the workspace; *flagged* only for the ones a
+        # project references. Taking ten APIs from the Store to look at later is
+        # not ten pieces of outstanding work, and a screen that says it is teaches
+        # people to stop reading it. What nobody put in a project is inventory,
+        # and the Inventory strip below is where inventory is counted.
+        referenced: dict[str, list[str]] = {}
+        for project in projects:
+            for member in project.get("apis", []):
+                referenced.setdefault(member["api_id"], []).append(project["name"])
+
         endpoint_total = 0
         run_total = 0
         apis: list[dict[str, Any]] = []
@@ -3396,7 +3580,9 @@ class Workbench:
             try:
                 api = self._cached_api(api_id, cache)
             except WorkbenchError as exc:
-                flag("blocked", f"{api_id} does not load", str(exc), "apis", api_id=api_id)
+                if api_id in referenced:
+                    flag("blocked", f"{api_id} does not load", str(exc),
+                         "apis", api_id=api_id)
                 apis.append({"id": api_id, "error": str(exc)})
                 continue
             runs = evidence_mod.run_dirs(self.root, api_id)
@@ -3411,10 +3597,11 @@ class Workbench:
                 "run_count": len(runs),
                 "auth": credential,
             })
-            if not api.endpoints:
+            if not api.endpoints and (users := referenced.get(api_id)):
                 flag("warn", f"{api.spec.name} has no endpoints",
-                     "the specification has not been imported yet, so nothing in "
-                     "this API can be called", "apis", api_id=api_id)
+                     f"the specification has not been imported yet, so nothing in "
+                     f"this API can be called. Referenced by: {', '.join(users)}.",
+                     "apis", api_id=api_id)
 
         # -- credentials -----------------------------------------------------
         #
@@ -5249,6 +5436,24 @@ def _credential_placement(auth: AuthConfig) -> dict[str, Any]:
             "rendered": "no credential is attached to this request"}
 
 
+def _plain_validation_message(exc: ValueError) -> str:
+    """The validator's own sentence, out of pydantic's report of it.
+
+    A ``ValidationError`` wraps every ``ValueError`` a validator raised in a
+    location, a type and a URL. The person reading the screen wants the
+    sentence; the rest is for whoever is debugging the model.
+    """
+    errors = getattr(exc, "errors", None)
+    if errors is None:
+        return str(exc)
+    messages = []
+    for error in errors():
+        message = str(error.get("msg", ""))
+        # pydantic prefixes a validator's ValueError with "Value error, ".
+        messages.append(message.removeprefix("Value error, "))
+    return "; ".join(m for m in messages if m) or str(exc)
+
+
 def _plan_json(
     plan: Any, api: BenchApi, target: Any = None, *,
     auth: AuthConfig | None = None, profile: Any = None,
@@ -5294,6 +5499,10 @@ def _plan_json(
         "credential_placement": _credential_placement(auth),
         "blocked": str(plan.blocked) if plan.blocked else None,
         "detail": plan.detail,
+        # `detail` is written for somebody who knows this codebase; `diagnosis`
+        # is written for somebody who has to go and ask another team. The
+        # preview is exactly where the second reader is standing.
+        "diagnosis": diag.to_json() if (diag := plan.diagnose()) else None,
         "credential": {
             **credential,
             # A credential whose state is `unresolved` will not be attached --

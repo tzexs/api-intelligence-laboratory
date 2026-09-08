@@ -1,8 +1,13 @@
 # Proposal 0015 — the ingestion plan is a graph
 
-*Status: design, for review. Nothing implemented. This proposal takes the name
-"ingestion plan" back: what carried it is a sync, and is called one now, and
-the name is free for the thing it was always reaching for.*
+*Status: stage 1 of §6 implemented on 2026-09-09 — the rows, the model and its
+three rules, the registry, the routes, the export; no interface. Stages 2 to 5
+are as designed below. This proposal takes the name "ingestion plan" back:
+what carried it is a sync, and is called one in the interface, and the name is
+free for the thing it was always reaching for. In code the sync still answers
+to `Plan` / `IngestionPlan` and `/plans`; the graph lives in
+`lab/projects/ingestion.py`, in the `ingestion_plan` tables and under
+`/ingestion-plans`, and the rename of the sync is a change of its own.*
 
 ---
 

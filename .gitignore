@@ -38,7 +38,9 @@ connections/
 datasets/
 profiles/
 secrets/
-projects/
+# Anchored: unanchored, `projects/` also swallowed the *package* `lab/projects/`,
+# whose files had to be force-added and whose new files vanished from `git status`.
+/projects/
 
 # macOS
 .DS_Store

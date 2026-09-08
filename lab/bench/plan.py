@@ -30,6 +30,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from lab.acquire.registry import ApiSpec
+from lab.bench.diagnosis import Diagnosis, explain
 from lab.bench.model import UNKNOWN, BenchConfig, EndpointDefinition, TargetSpec, is_unknown
 from lab.bench.propose import ValueSource, propose
 from lab.runtime.auth import AuthConfig, AuthMode, CredentialState
@@ -86,6 +87,12 @@ class RequestPlan:
     provenance: dict[str, str] = field(default_factory=dict)
     blocked: BlockReason | None = None
     detail: str | None = None
+    #: What the blocker is *about*: the parameter names, the path variables, the
+    #: host, the credential reference. The detail sentence already contains them,
+    #: but only as prose, and prose is not something an aggregate can count or a
+    #: screen can name. Kept beside the reason so "59 endpoints are blocked" can
+    #: become "59 endpoints need settlementDate" without parsing English back.
+    subjects: tuple[str, ...] = ()
     #: Which connection this request was built for, or ``None`` when the API's
     #: own configuration was used. Carried on the plan rather than left implicit
     #: because two runs of the same endpoint against two peers are only
@@ -117,6 +124,7 @@ class RequestPlan:
             },
             blocked=self.blocked,
             detail=self.detail,
+            subjects=self.subjects,
             target=self.target,
             server_source=self.server_source,
         )
@@ -138,9 +146,9 @@ class RequestPlan:
             BlockReason.MISSING_CREDENTIALS,
             BlockReason.CREDENTIAL_UNRESOLVED,
         }
-        blocked, detail = self.blocked, self.detail
+        blocked, detail, subjects = self.blocked, self.detail, self.subjects
         if blocked in credential_blockers and state is not CredentialState.VALID:
-            blocked, detail = None, None
+            blocked, detail, subjects = None, None, ()
         return RequestPlan(
             endpoint_id=self.endpoint_id,
             method=self.method,
@@ -152,9 +160,20 @@ class RequestPlan:
             provenance=dict(self.provenance),
             blocked=blocked,
             detail=detail,
+            subjects=subjects,
             target=self.target,
             server_source=self.server_source,
         )
+
+    def diagnose(self) -> Diagnosis | None:
+        """The blocker in words, or ``None`` because there is no blocker.
+
+        ``describe`` is for an engineer reading a log; this is for the person at
+        the screen who has to decide whom to ask. Same fact, two readers.
+        """
+        if self.blocked is None:
+            return None
+        return explain(str(self.blocked), self.subjects)
 
     def describe(self) -> str:
         if self.blocked:
@@ -298,6 +317,11 @@ def _blocked_for_missing(
             path = f" at {dep.source_path}" if dep.source_path else ""
             parts.append(f"{name} comes from {where}{path}")
         detail = "; ".join(parts)
+        # The endpoint that produces the value, not the parameter that wants it:
+        # §4.1 of Proposal 0016 asks this reason to name what somebody has to run.
+        sources = tuple(dict.fromkeys(
+            d.source_endpoint for _, d in dependent if d.source_endpoint
+        ))
         notes = [d.note for _, d in dependent if d.note]
         if notes:
             detail += ". " + " ".join(notes)
@@ -307,6 +331,7 @@ def _blocked_for_missing(
             url=url,
             provenance=provenance,
             blocked=BlockReason.UNRESOLVED_DEPENDENCY,
+            subjects=sources or tuple(n for n, _ in dependent),
             detail=(
                 f"{detail} No specification supplies these values. Fetch one and supply it "
                 f"by hand; the bench does not resolve dependencies automatically."
@@ -322,6 +347,7 @@ def _blocked_for_missing(
         provenance=provenance,
         blocked=fallback,
         detail=fallback_detail,
+        subjects=tuple(missing),
         target=target,
         server_source=server_source,
     )
@@ -561,6 +587,7 @@ def plan(
             headers=headers,
             provenance=provenance,
             blocked=BlockReason.HOST_NOT_ALLOWED,
+            subjects=(host,),
             detail=(
                 f"host {host!r} is not in allowed_hosts {sorted(spec.allowed_hosts)}. Add it to "
                 f"corpus/{spec.id}/api.yaml deliberately."
@@ -577,6 +604,7 @@ def plan(
             headers=headers,
             provenance=provenance,
             blocked=BlockReason.METHOD_NOT_ALLOWED,
+            subjects=(endpoint.operation.method,),
             detail=(
                 f"{endpoint.operation.method} is not permitted for {spec.id} "
                 f"({sorted(spec.allowed_methods())}). Write methods require a sandbox or "
@@ -624,6 +652,7 @@ def plan(
                     if unresolved
                     else BlockReason.MISSING_CREDENTIALS
                 ),
+                subjects=(auth.ref,) if auth.ref else (),
                 detail=(
                     f"{spec.id} requires a credential at {auth.ref or 'an undeclared reference'}"
                     + (

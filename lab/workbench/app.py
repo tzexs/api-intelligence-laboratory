@@ -544,6 +544,40 @@ class PlanPayload(BaseModel):
     notes: str | None = None
 
 
+class BindingPayload(BaseModel):
+    """This parameter, from that field of an earlier step's output."""
+
+    into: str
+    from_step: str
+    path: str
+    note: str | None = None
+
+
+class StepPayload(BaseModel):
+    """One step as the browser posts it: what it runs, by key, and nothing about it."""
+
+    id: str
+    kind: str
+    runs: str
+    for_each: str | None = None
+    bindings: list[BindingPayload] = Field(default_factory=list)
+    note: str | None = None
+
+
+class IngestionPlanPayload(BaseModel):
+    """An ingestion plan as the browser posts it: ordered steps, by reference.
+
+    Every step names a saved request, a dataset or a connection the project
+    already has. No configuration of any of them travels here, for the reason
+    none travels in a sync: the thing named owns it.
+    """
+
+    name: str
+    description: str | None = None
+    steps: list[StepPayload] = Field(default_factory=list)
+    notes: str | None = None
+
+
 class SavedRequestPayload(BaseModel):
     """A saved request as the browser posts it.
 
@@ -2284,6 +2318,40 @@ def create_app(root: Path | None = None) -> FastAPI:
         """
         return workbench.run_plan(
             project_id, plan_id, mode=(payload.mode if payload else "append"))
+
+    # -- ingestion plans (Proposal 0015, stage 1) --------------------------
+    #
+    # No run route, on purpose. 0015 §6 makes execution its own stage and its
+    # own proposal; until then a plan can be written and read and nothing else.
+
+    @app.get("/api/projects/{project_id}/ingestion-plans/{plan_id}")
+    def get_ingestion_plan(project_id: str, plan_id: str) -> dict[str, Any]:
+        return workbench.ingestion_plan(project_id, plan_id)
+
+    @app.post("/api/projects/{project_id}/ingestion-plans")
+    def create_ingestion_plan(
+        project_id: str, payload: IngestionPlanPayload, request: Request
+    ) -> dict[str, Any]:
+        """Create a plan. Every step's target has to exist already."""
+        return workbench.create_ingestion_plan(
+            project_id, payload.model_dump(), user=signed_in(request)
+        )
+
+    @app.put("/api/projects/{project_id}/ingestion-plans/{plan_id}")
+    def update_ingestion_plan(
+        project_id: str, plan_id: str, payload: IngestionPlanPayload, request: Request
+    ) -> dict[str, Any]:
+        return workbench.update_ingestion_plan(
+            project_id, plan_id, payload.model_dump(), user=signed_in(request)
+        )
+
+    @app.delete("/api/projects/{project_id}/ingestion-plans/{plan_id}")
+    def delete_ingestion_plan(
+        project_id: str, plan_id: str, request: Request
+    ) -> dict[str, Any]:
+        return workbench.delete_ingestion_plan(
+            project_id, plan_id, user=signed_in(request)
+        )
 
     @app.get("/api/projects/{project_id}/runs")
     def project_runs(project_id: str, limit: int = 50) -> dict[str, Any]:

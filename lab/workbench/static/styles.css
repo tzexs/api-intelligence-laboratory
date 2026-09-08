@@ -928,6 +928,39 @@ table.ladder td { border-bottom: 1px solid var(--line-soft); vertical-align: top
 .will-send { color: var(--ok); font-family: var(--mono); }
 .wont-send { color: var(--fg-faint); font-family: var(--mono); }
 
+/* ── why a request will not be sent ──────────────────────────────
+   A block reason as three lines: what is wrong, what to do, and who
+   can do it. Rows rather than cards, for the same reason the
+   attention list is rows — these are sentences, and a box around a
+   sentence does not make it easier to read.
+
+   The recipient line is the one worth the colour. It is the part
+   that turns "blocked" into an errand somebody can forward. */
+.diag-list { display: flex; flex-direction: column; gap: 2px; }
+.diag-row { display: flex; align-items: flex-start; gap: var(--s3);
+            border-bottom: 1px solid var(--line-soft); padding: 10px var(--s2); }
+.diag-row:last-child { border-bottom: 0; }
+.diag-n { font-family: var(--mono); font-size: var(--t-body); color: var(--fg);
+          font-variant-numeric: tabular-nums; flex: none; min-width: 2.5ch;
+          text-align: right; padding-top: 1px; }
+.diag-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.diag-say { font-family: var(--sans); font-size: var(--t-body); color: var(--fg);
+            line-height: 1.5; max-width: 78ch; }
+.diag-fix { font-family: var(--sans); font-size: var(--t-label); color: var(--fg-faint);
+            line-height: 1.5; max-width: 78ch; }
+.diag-who { font-family: var(--sans); font-size: var(--t-label); color: var(--fg-dim); }
+.diag-who b { color: var(--fg); font-weight: 500; }
+/* The endpoint ids and the reason slug. Monospace because they are
+   things you type into a command, not things you read as prose. */
+.diag-where { font-family: var(--mono); font-size: var(--t-micro);
+              color: var(--fg-faint); line-height: 1.5; word-break: break-all; }
+/* Closed, a long list is one line saying how long it is. */
+.diag-all > summary { font-family: var(--sans); font-size: var(--t-label);
+                      color: var(--fg-dim); cursor: pointer; }
+.diag-all > summary:hover { color: var(--fg); }
+.diag-all[open] > summary { margin-bottom: 3px; }
+.diag-all > .diag-where { max-height: 9em; overflow-y: auto; }
+
 /* The profile currently answering this endpoint. A ring rather than a colour
    fill: it marks a choice, not a verdict — the verdict has its own badge. */
 .card.chosen { border-color: var(--accent-line); }

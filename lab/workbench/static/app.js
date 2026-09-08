@@ -631,6 +631,55 @@ const bytes = (n) =>
   n === null || n === undefined ? 'unknown'
     : n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`;
 
+/** A block reason in words: what is wrong, what to do, and whom to ask.
+ *
+ * The sentences come from the server — `lab/bench/diagnosis.py` — and not from
+ * here, deliberately. The API screen, the endpoint screen and the run report
+ * all show this, and a reader who meets three wordings for one state learns
+ * only that the instrument is guessing. This file decides how it looks; it
+ * does not get an opinion about what it says.
+ *
+ * `count` and `endpoints` are optional: a single blocked endpoint already knows
+ * which endpoint it is.
+ */
+function diagnosisRow(d) {
+  const subjects = d.subjects || [];
+  const endpoints = d.endpoints || [];
+  // The sentence names up to four subjects itself, so this repeats them only
+  // when the sentence had to stop and count. Endpoints it never names, and one
+  // reason can hold 116 of them — so a short list sits inline and a long one
+  // folds. Folded, not dropped: the person who has to go and ask needs the
+  // whole list, and should not have to run anything to get it.
+  //
+  // Both are labelled either way. "get__remit · get__remit_messageId" makes a
+  // reader work out which of the two is the endpoint they have to run.
+  const lists = [
+    subjects.length > 4 ? [d.subject_noun, subjects] : null,
+    endpoints.length ? ['endpoints', endpoints] : null,
+  ].filter(Boolean);
+  const long = lists.some(([, v]) => v.length > 6);
+
+  return el('div', { class: 'diag-row' },
+    d.count === undefined ? null : el('div', { class: 'diag-n' }, String(d.count)),
+    el('div', { class: 'diag-text' },
+      el('div', { class: 'diag-say' }, d.sentence),
+      el('div', { class: 'diag-fix' }, d.fix),
+      el('div', { class: 'diag-who' }, 'Who can fix this: ', el('b', {}, d.audience_label)),
+      !lists.length ? null
+        : long
+          ? el('details', { class: 'diag-all' },
+            el('summary', {}, lists.map(([k, v]) => `all ${v.length} ${k}`).join(' · ')),
+            ...lists.map(([k, v]) => el('div', { class: 'diag-where' }, `${k}: ${v.join(', ')}`)))
+          : el('div', { class: 'diag-where' },
+            lists.map(([k, v]) => `${k}: ${v.join(', ')}`).join(' · ')),
+      el('div', { class: 'diag-where dim' }, d.reason)));
+}
+
+function diagnosisList(rows, empty) {
+  if (!rows || !rows.length) return el('p', { class: 'muted' }, empty);
+  return el('div', { class: 'diag-list' }, ...rows.map(diagnosisRow));
+}
+
 /* ── API catalog ───────────────────────────────────────────── */
 
 /* ── projects ──────────────────────────────────────────────────
@@ -7295,8 +7344,10 @@ function surfaceCard(s) {
     funnelRow('imported', s.imported, 'endpoint definitions on disk'),
     funnelRow('constructible', s.constructible, 'the planner can build a full request'),
     funnelRow('blocked', s.blocked,
-      Object.entries(s.blocked_by_reason).map(([k, v]) => `${k} ${v}`).join(' · ')
-      || 'nothing blocked', s.blocked ? 'warn' : null),
+      s.blocked
+        ? `${s.blocked_diagnosis.length} reason(s), written out below with who can `
+          + 'lift each one'
+        : 'nothing blocked', s.blocked ? 'warn' : null),
     funnelRow('requested', s.requested, `${s.never_requested} never tried`),
     funnelRow('http success', s.http_success, 'some request returned 2xx'),
     funnelRow('returned data', s.returned_data, 'a 2xx payload held record candidates',
@@ -7323,6 +7374,15 @@ function surfaceCard(s) {
       || 'The provider documents more than the corpus holds. This is not "the endpoint '
       + 'does not work" — it is "we never fetched the specification".'));
   }
+  // The part the funnel could never say. A count tells somebody that endpoints
+  // are stuck; this tells them which parameter, on which endpoint, and whom to
+  // ask — which is the only version of this screen they can act on.
+  if (s.blocked) {
+    card.append(
+      el('h4', { style: 'margin-top:var(--s5)' }, 'What is missing, and who can supply it'),
+      diagnosisList(s.blocked_diagnosis, 'nothing blocked'));
+  }
+
   const cred = credState(s.credential);
   if (cred.flag) {
     card.append(el('div', { class: `banner ${cred.tone}` },
@@ -7416,7 +7476,7 @@ async function showApiOverview() {
         countTable(o.observation_outcomes, 'no experiments run yet')),
       el('div', { class: 'card' },
         el('h4', {}, 'Blocked reasons'),
-        countTable(o.blocked_reasons, 'nothing blocked'))),
+        diagnosisList(o.blocked_diagnosis, 'nothing blocked'))),
 
     el('h3', {}, 'Declared behaviour across endpoints'),
     el('p', { class: 'muted' },
@@ -8092,6 +8152,14 @@ function stateTab(d) {
       el('strong', {}, 'unknown'),
       ' means nobody has checked — it is never rendered as "no". '
       + '"We did not look" and "it does not work" are different research states.'),
+    // Above the ladder, not inside it. The ladder answers eleven questions and
+    // this answers the one somebody opened the tab with: what is stopping this,
+    // and who can lift it.
+    d.state.diagnosis
+      ? el('div', { class: 'card', style: 'margin-bottom:var(--s4)' },
+        el('h4', {}, 'Why this cannot be sent'),
+        diagnosisList([d.state.diagnosis], ''))
+      : null,
     ladder(d.state),
   ];
 
@@ -8365,8 +8433,17 @@ function previewCard(p) {
     el('h4', {}, p.executable ? 'Request that would be sent' : 'Request could not be built'));
 
   if (!p.executable) {
+    // The sentence first, the slug last. Two readers stand here: the person who
+    // has to go and ask another team, and the engineer who has to edit a file.
+    // `diagnosis` is for the first and `detail` names the file for the second,
+    // so both stay and neither is made to read the other's language.
+    const d = p.diagnosis;
     card.append(el('div', { class: 'banner blocked' },
-      el('b', {}, `BLOCKED — ${p.blocked}`), p.detail));
+      el('b', {}, d ? d.sentence : `BLOCKED — ${p.blocked}`),
+      d ? el('div', {}, d.fix) : null,
+      d ? el('div', { class: 'field-note' },
+        'Who can fix this: ', el('b', { style: 'display:inline' }, d.audience_label)) : null,
+      el('div', { class: 'field-note' }, `${p.blocked} · ${p.detail || ''}`)));
   }
 
   // Advisory. Sending anyway is a valid experiment — a constraint recorded from

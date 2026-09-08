@@ -16,8 +16,9 @@ import yaml
 
 from lab.bench.constraints import applicable_constraints
 from lab.bench.constraints import check as check_constraints
+from lab.bench.diagnosis import WORDING, Audience, explain
 from lab.bench.model import BenchConfig, Constraint, Parameter
-from lab.bench.plan import BlockReason, plan
+from lab.bench.plan import BlockReason, RequestPlan, plan
 from lab.bench.propose import ValueSource, propose
 from lab.bench.registry import endpoint_from_dict, load_bench_api
 from lab.bench.runner import run_endpoints
@@ -405,3 +406,198 @@ def test_an_acquisition_gap_is_reported_not_hidden(corpus: Path):
     assert surface["acquired"] == 1
     assert surface["acquisition_gap"] == 8
     assert "not acquired" in surface["acquisition_gap_note"]
+
+
+# ---------------------------------------------------------------------------
+# Saying what is missing — Proposal 0016 §4.1
+#
+# The reader of these sentences is frequently not the person who can fix the
+# problem, so every test here checks one of two things: that the sentence names
+# the thing rather than its class, and that it names whom to ask.
+# ---------------------------------------------------------------------------
+
+
+def test_a_block_reason_names_the_parameter_not_its_class():
+    said = explain("missing_required_parameter", ("settlementDate",))
+    assert "settlementDate" in said.sentence
+    assert "missing_required_parameter" not in said.sentence
+
+
+def test_every_block_reason_has_a_sentence_and_a_recipient():
+    """A blocker the planner can emit and the screen cannot explain is a bug."""
+    for reason in BlockReason:
+        said = explain(str(reason))
+        assert said.sentence and said.fix
+        assert said.audience_label
+        assert str(reason) not in said.sentence, reason
+
+
+def test_a_reason_that_names_subjects_says_what_they_are():
+    """"3 parameters" is wrong about three HTTP verbs.
+
+    A screen summarising a list too long to print needs a noun for it, and a
+    reader who catches the wrong one stops trusting the sentence above it.
+    """
+    for reason, wording in WORDING.items():
+        if wording.named:
+            assert wording.subject_noun != "subjects", reason
+    assert explain("method_not_allowed", ("DELETE",)).subject_noun == "methods"
+    assert explain("missing_required_parameter", ("day",)).subject_noun == "parameters"
+
+
+def test_an_unreachable_vault_is_never_phrased_as_an_absence():
+    """Findings 0007's rule, carried up into English.
+
+    "There is no key" and "we could not look" send a reader to two different
+    people, and the second must not be written as the first.
+    """
+    said = explain("credential_unresolved", ("secret://demo/key",))
+    assert "unknown" in said.sentence
+    assert "secret://demo/key" in said.sentence
+    assert said.audience is not Audience.OPERATOR
+
+    absent = explain("missing_credentials", ("secret://demo/key",))
+    assert absent.audience is Audience.OPERATOR
+    assert absent.sentence != said.sentence
+
+
+def test_a_reason_with_no_wording_reads_badly_rather_than_crashing():
+    said = explain("a_blocker_nobody_wrote_words_for")
+    assert said.sentence
+    assert said.audience is Audience.PLATFORM
+
+
+def test_a_long_list_of_subjects_is_named_then_counted():
+    said = explain("missing_required_parameter", tuple("abcdefg"))
+    assert "a, b, c, d and 3 more" in said.sentence
+
+
+def test_the_plan_carries_what_the_blocker_is_about(corpus: Path):
+    """The parameter name travels on the plan, not only inside the prose."""
+    blocked = _plan(_endpoint(parameters=[
+        {"name": "settlementDate", "in": "query", "required": True},
+    ]), corpus)
+    assert blocked.blocked is BlockReason.MISSING_REQUIRED_PARAMETER
+    assert blocked.subjects == ("settlementDate",)
+    assert "settlementDate" in blocked.diagnose().sentence
+
+    path_var = _plan(_endpoint(
+        operation={"method": "GET", "path": "/things/{id}", "server": BASE}), corpus)
+    assert path_var.subjects == ("id",)
+
+    refused = _plan(
+        _endpoint(operation={"method": "DELETE", "path": "/things", "server": BASE}),
+        corpus)
+    assert refused.blocked is BlockReason.METHOD_NOT_ALLOWED
+    assert refused.subjects == ("DELETE",)
+
+
+def test_a_dependency_names_the_endpoint_to_run_not_the_parameter(corpus: Path):
+    """§4.1: this reason's whole job is naming what somebody has to run first."""
+    dependent = _plan(_endpoint(
+        operation={"method": "GET", "path": "/things/{id}", "server": BASE},
+        dependencies=[
+            {"parameter": "id", "source_endpoint": "get__things",
+             "source_path": "$.items[0].id"},
+        ]), corpus)
+    assert dependent.blocked is BlockReason.UNRESOLVED_DEPENDENCY
+    assert dependent.subjects == ("get__things",)
+    assert "get__things" in dependent.diagnose().sentence
+
+
+def test_an_executable_plan_has_nothing_to_diagnose(corpus: Path):
+    assert _plan(_endpoint(), corpus).diagnose() is None
+
+
+def test_the_surface_names_which_parameter_on_which_endpoint(corpus: Path):
+    """Proposal 0016 §3: the planner knew; the aggregate used to throw it away."""
+    _write(corpus, {
+        "id": "get__weekly", "source": {"kind": "openapi", "artifact_id": "src_x"},
+        "operation": {"method": "GET", "path": "/weekly", "server": BASE},
+        "parameters": [{"name": "settlementDate", "in": "query", "required": True}],
+        "declared": {}, "runtime": {},
+    })
+    _write(corpus, {
+        "id": "get__monthly", "source": {"kind": "openapi", "artifact_id": "src_x"},
+        "operation": {"method": "GET", "path": "/monthly", "server": BASE},
+        "parameters": [{"name": "settlementPeriod", "in": "query", "required": True}],
+        "declared": {}, "runtime": {},
+    })
+
+    surface = api_surface(corpus, load_bench_api(corpus, "demo"))
+    # The histogram is untouched; the sentences travel beside it.
+    assert surface["blocked_by_reason"] == {"missing_required_parameter": 2}
+
+    (said,) = surface["blocked_diagnosis"]
+    assert said["count"] == 2
+    assert sorted(said["subjects"]) == ["settlementDate", "settlementPeriod"]
+    assert sorted(said["endpoints"]) == ["get__monthly", "get__weekly"]
+    assert "settlementDate" in said["sentence"]
+    assert said["audience_label"]
+
+
+def test_the_loudest_blocker_is_reported_first(corpus: Path):
+    """The reason holding most of the API is the one worth acting on first."""
+    for i in range(3):
+        _write(corpus, {
+            "id": f"get__p{i}", "source": {"kind": "openapi", "artifact_id": "src_x"},
+            "operation": {"method": "GET", "path": f"/p{i}/{{id}}", "server": BASE},
+            "parameters": [], "declared": {}, "runtime": {},
+        })
+    _write(corpus, {
+        "id": "del__thing", "source": {"kind": "openapi", "artifact_id": "src_x"},
+        "operation": {"method": "DELETE", "path": "/thing", "server": BASE},
+        "parameters": [], "declared": {}, "runtime": {},
+    })
+
+    surface = api_surface(corpus, load_bench_api(corpus, "demo"))
+    assert [d["reason"] for d in surface["blocked_diagnosis"]] == [
+        "unresolved_path_variable", "method_not_allowed"]
+    assert [d["count"] for d in surface["blocked_diagnosis"]] == [3, 1]
+
+
+def test_an_endpoint_state_says_its_blocker_out_loud(corpus: Path):
+    _write(corpus, {
+        "id": "get__thing", "source": {"kind": "openapi", "artifact_id": "src_x"},
+        "operation": {"method": "GET", "path": "/thing", "server": BASE},
+        "parameters": [{"name": "day", "in": "query", "required": True}],
+        "declared": {}, "runtime": {},
+    })
+    api = load_bench_api(corpus, "demo")
+    row = endpoint_state(api, api.endpoint("get__thing")).to_json()
+    assert row["block_subjects"] == ["day"]
+    assert "day" in row["diagnosis"]["sentence"]
+    assert row["diagnosis"]["reason"] == "missing_required_parameter"
+
+
+def test_an_unblocked_endpoint_carries_no_diagnosis(corpus: Path):
+    _write(corpus, {
+        "id": "get__fine", "source": {"kind": "openapi", "artifact_id": "src_x"},
+        "operation": {"method": "GET", "path": "/fine", "server": BASE},
+        "parameters": [], "declared": {}, "runtime": {},
+    })
+    api = load_bench_api(corpus, "demo")
+    row = endpoint_state(api, api.endpoint("get__fine")).to_json()
+    assert row["diagnosis"] is None
+    assert row["block_subjects"] == []
+
+
+def test_a_lifted_credential_block_takes_its_subject_with_it(corpus: Path):
+    """A plan that stops being blocked must stop naming what blocked it.
+
+    ``with_credential`` clears the blocker so an unauthenticated probe can still
+    be sent. A subject left behind would have the preview naming a credential
+    reference as the reason for a request it is about to make.
+    """
+    from lab.runtime.auth import CredentialState
+
+    blocked = RequestPlan(
+        endpoint_id="e", method="GET", url=BASE,
+        blocked=BlockReason.MISSING_CREDENTIALS, detail="absent",
+        subjects=("secret://demo/key",))
+    assert blocked.with_credential(CredentialState.ABSENT).subjects == ()
+    # Every other blocker survives, and so does its subject.
+    other = RequestPlan(
+        endpoint_id="e", method="GET", url=BASE,
+        blocked=BlockReason.MISSING_REQUIRED_PARAMETER, subjects=("day",))
+    assert other.with_credential(CredentialState.ABSENT).subjects == ("day",)

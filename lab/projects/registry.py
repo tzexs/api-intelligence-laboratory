@@ -1165,6 +1165,11 @@ def export_project(records: Records, root: Path, project_id: str) -> Path:
         _write(requests_dir(root, project.id) / f"{request.id}.yaml", dump_request(request))
     for plan in load_plans(records, project_id).plans:
         _write(plans_dir(root, project.id) / f"{plan.id}.yaml", dump_plan(plan))
+    # Imported here: `ingestion` builds on this module, so it cannot be a
+    # top-level import in it.
+    from lab.projects.ingestion import export_ingestion_plans  # noqa: PLC0415
+
+    export_ingestion_plans(records, root, project_id)
     with suppress(OSError):
         _clear_os_litter(target)
     return target

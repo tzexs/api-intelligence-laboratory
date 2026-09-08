@@ -768,6 +768,9 @@ class Project(Attributed, Row):
     plans: Mapped[list[Plan]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
     )
+    ingestion_plans: Mapped[list[IngestionPlan]] = relationship(
+        back_populates="project", cascade="all, delete-orphan"
+    )
 
     __table_args__ = (
         UniqueConstraint("workspace_id", "project_key", name="uq_project_key"),
@@ -913,6 +916,134 @@ class Plan(Attributed, Row):
     project: Mapped[Project] = relationship(back_populates="plans")
 
     __table_args__ = (UniqueConstraint("project_id", "plan_key", name="uq_plan_key"),)
+
+
+#: What a step runs. Closed, because each kind resolves through a different
+#: table and a fourth would need a fourth column here, not a string.
+STEP_REQUEST = "request"
+STEP_DATASET = "dataset"
+STEP_WRITE = "write"
+STEP_KINDS: tuple[str, ...] = (STEP_REQUEST, STEP_DATASET, STEP_WRITE)
+
+
+class IngestionPlan(Attributed, Row):
+    """A project's ordered steps, and the values that flow between them.
+
+    Proposal 0015, stage 1. Not the ``plan`` table above: that row is a
+    *sync* -- one source, one destination, one call -- and keeps its name in
+    the schema and its ``/plans`` route until it is renamed in a change of its
+    own. This is the thing the owner calls an ingestion plan: a step runs
+    something the project already holds, a later step may run once per record
+    of the one before it, and a binding carries a field of one step's output
+    into a parameter of another's.
+
+    Nothing about an API, a query or a warehouse is copied here. A step names a
+    saved request, a dataset or a connection by key, and the id beside the key
+    is what the database could resolve it to -- NULL when the thing named
+    leaves, which is a state to render and not a reason to delete the plan.
+    """
+
+    __tablename__ = "ingestion_plan"
+
+    project_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("project.id", ondelete="CASCADE")
+    )
+    plan_key: Mapped[str] = mapped_column(String(120))
+    name: Mapped[str] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    project: Mapped[Project] = relationship(back_populates="ingestion_plans")
+    steps: Mapped[list[IngestionStep]] = relationship(
+        back_populates="plan", cascade="all, delete-orphan",
+        order_by="IngestionStep.position",
+    )
+
+    __table_args__ = (
+        UniqueConstraint("project_id", "plan_key", name="uq_ingestion_plan_key"),
+    )
+
+
+class IngestionStep(Row):
+    """One step of a plan: what it runs, and whether it runs once or per record.
+
+    ``position`` is the order, and the order is the graph: a binding may only
+    read from a step with a smaller position, which is what keeps a plan
+    acyclic by construction rather than by a check (0015 §3).
+
+    ``for_each`` is a record path in the *previous* step's output, in the
+    notation ``plan.record_path`` already uses. NULL means the step runs once.
+
+    Three nullable foreign keys where one would be tidier, because the three
+    kinds resolve through three tables and a single untyped id could not say
+    which. Exactly one is set, by ``kind``; the rest stay NULL.
+    """
+
+    __tablename__ = "ingestion_step"
+
+    plan_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("ingestion_plan.id", ondelete="CASCADE")
+    )
+    step_key: Mapped[str] = mapped_column(String(80))
+    position: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(16))
+    #: What the step says it runs: a saved request key, a dataset key or a
+    #: connection key, depending on ``kind``.
+    runs_key: Mapped[str] = mapped_column(String(120))
+    saved_request_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("saved_request.id", ondelete="SET NULL"), nullable=True
+    )
+    dataset_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("dataset.id", ondelete="SET NULL"), nullable=True
+    )
+    connection_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("connection.id", ondelete="SET NULL"), nullable=True
+    )
+    for_each: Mapped[str | None] = mapped_column(Text, nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    plan: Mapped[IngestionPlan] = relationship(back_populates="steps")
+    bindings: Mapped[list[StepBinding]] = relationship(
+        back_populates="step", cascade="all, delete-orphan",
+        order_by="StepBinding.into_parameter",
+    )
+
+    __table_args__ = (
+        UniqueConstraint("plan_id", "step_key", name="uq_ingestion_step_key"),
+        UniqueConstraint("plan_id", "position", name="uq_ingestion_step_position"),
+        CheckConstraint(
+            "kind in ('request', 'dataset', 'write')", name="ck_ingestion_step_kind"
+        ),
+    )
+
+
+class StepBinding(Row):
+    """This parameter of this step takes its value from that field of an earlier step.
+
+    ``from_step_key`` is a key rather than a foreign key on purpose: the step it
+    names is in the same plan, so it cannot be deleted without this row going
+    with it, and the constraint that matters -- *earlier*, by position -- is
+    not one a foreign key can express. The model checks it on every load.
+    """
+
+    __tablename__ = "step_binding"
+
+    step_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("ingestion_step.id", ondelete="CASCADE")
+    )
+    into_parameter: Mapped[str] = mapped_column(String(120))
+    from_step_key: Mapped[str] = mapped_column(String(80))
+    #: A normalised record path in the earlier step's output.
+    path: Mapped[str] = mapped_column(Text)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    step: Mapped[IngestionStep] = relationship(back_populates="bindings")
+
+    __table_args__ = (
+        UniqueConstraint("step_id", "into_parameter", name="uq_step_binding_into"),
+    )
 
 
 # ---------------------------------------------------------------------------
