@@ -1117,27 +1117,40 @@ function runChart(days) {
       el('div', { class: 'chart-empty' }, 'Nothing has run in the last 30 days'));
   }
   const peak = Math.max(1, ...days.map((d) => d.ok + d.failed));
+  // The one piece of interactivity the owner asked for (0016 §7.2): a click
+  // on a bar says its number, in the axis line, and stays said until another
+  // bar is clicked. The title attribute still answers a hover; this answers a
+  // finger, where there is no hover.
+  const readout = el('span', {}, `peak ${peak}`);
+  const columns = days.map((d) => {
+    const total = d.ok + d.failed;
+    const label = total
+      ? `${d.date}: ${d.ok} succeeded, ${d.failed} failed`
+      : `${d.date}: nothing ran`;
+    const col = el('button', {
+      class: 'chart-col', title: label, type: 'button', 'aria-label': label,
+      onclick: () => {
+        for (const c of columns) c.classList.toggle('on', c === col);
+        readout.textContent = label;
+      },
+    },
+      el('div', {
+        class: 'chart-bar',
+        style: `height:${total ? Math.max(4, (total / peak) * 100) : 2}%`,
+      },
+        d.failed
+          ? el('div', {
+            class: 'chart-bad',
+            style: `height:${(d.failed / total) * 100}%`,
+          })
+          : null));
+    return col;
+  });
   return el('div', { class: 'chart' },
-    el('div', { class: 'chart-bars' }, ...days.map((d) => {
-      const total = d.ok + d.failed;
-      const label = total
-        ? `${d.date}: ${d.ok} succeeded, ${d.failed} failed`
-        : `${d.date}: nothing ran`;
-      return el('div', { class: 'chart-col', title: label },
-        el('div', {
-          class: 'chart-bar',
-          style: `height:${total ? Math.max(4, (total / peak) * 100) : 2}%`,
-        },
-          d.failed
-            ? el('div', {
-              class: 'chart-bad',
-              style: `height:${(d.failed / total) * 100}%`,
-            })
-            : null));
-    })),
+    el('div', { class: 'chart-bars' }, ...columns),
     el('div', { class: 'chart-axis' },
       el('span', {}, days[0].date),
-      el('span', {}, `peak ${peak}`),
+      readout,
       el('span', {}, days[days.length - 1].date)));
 }
 
