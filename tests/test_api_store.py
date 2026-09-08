@@ -245,10 +245,23 @@ def _keys(rows: list[dict]) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+
+#: The catalogs this package ships, by name. There is more than one now: the
+#: first is the broad survey (496 entries, five documents), the second is the
+#: verified set every row of which carries a document that was fetched and
+#: parsed. A test that destructured `bundled_catalogs()` was asserting "there
+#: is exactly one", which was never the claim it meant to make.
+def catalog_named(stem: str):
+    [path] = [p for p in bundled_catalogs() if p.stem == stem]
+    return path
+
+
+SURVEY = "2026-09-brazil-europe-united-states"
+VERIFIED = "2026-09-verified-openapi"
+
 def test_the_bundled_catalog_reads_whole():
     """496 rows, three regions, and not one row lost to the parser."""
-    [path] = bundled_catalogs()
-    catalog = load_catalog(path)
+    catalog = load_catalog(catalog_named(SURVEY))
     assert len(catalog.entries) == 496
     assert catalog.errors == ()
     assert catalog.regions == {"Brazil": 99, "Europe": 200, "United States": 197}
@@ -293,7 +306,7 @@ def test_a_name_two_regions_share_carries_the_region_in_both_keys():
 
 def test_the_catalog_file_round_trips_through_render():
     """What `bench store prepare --write-catalog` writes is what the parser reads."""
-    [path] = bundled_catalogs()
+    path = catalog_named(SURVEY)
     text = path.read_text("utf-8")
     catalog = load_catalog(path)
     again = parse_catalog(render_catalog(text, list(catalog.entries)), name=catalog.name)
@@ -374,18 +387,28 @@ def test_the_catalog_seeds_the_shelf_and_the_queue_holds_what_needs_the_owner(
 ):
     from lab.db.migrate import settled_engine
 
-    [path] = bundled_catalogs()
-    entries = load_catalog(path).entries
-    named = sum(1 for e in entries if e.spec_url)
+    entries = load_catalog(catalog_named(SURVEY)).entries
+    verified = load_catalog(catalog_named(VERIFIED)).entries
     shipped = sum(1 for e in entries if (e.spec_url or "").startswith("bundled:"))
     assert shipped == 5
 
+    # Two catalogs, and thirty-one keys in both: the verified one improves
+    # those rows rather than duplicating them, which is what makes the union
+    # smaller than the sum. A second listing for one API is the thing a Store
+    # must not have, and the key is derived from the name, so matching the
+    # name is how the second catalog avoids making one.
+    both = {e.key for e in entries} | {e.key for e in verified}
     store = client.get("/api/store").json()
-    assert store["total"] == 496
+    assert store["total"] == len(both) == 528
     # The shipped documents are read at seed time, no network; the ones named
     # by a URL are described until a pass reads them.
+    # Only the *shipped* documents are read at seed time. The verified
+    # catalog names its documents by URL, so its rows are described until a
+    # `bench store prepare --named` pass reads them -- one command, and a
+    # network call, which is exactly why they are not bundled: the documents
+    # come to 92 MB and a repository is not a CDN.
     state = {f["value"]: f["count"] for f in store["facets"]["state"]}
-    assert state == {"described": 496 - shipped, "documented": shipped}
+    assert state == {"described": len(both) - shipped, "documented": shipped}
     documented = client.get("/api/store", params={"state": "documented"}).json()
     assert sorted(a["key"] for a in documented["listings"]) == [
         "banco-central-ptax-api", "banco-central-sgs-api", "brasilapi",
@@ -394,14 +417,21 @@ def test_the_catalog_seeds_the_shelf_and_the_queue_holds_what_needs_the_owner(
     assert all(a["operation_count"] >= 2 for a in documented["listings"])
 
     queue = client.get("/api/library/review").json()
-    assert queue["total"] == 496 - shipped
+    assert queue["total"] == len(both) - shipped
+    # `named` and `shipped` are the survey's; the verified catalog names a
+    # document on every one of its rows, so the union's counts are the two
+    # added and the overlap not double-counted.
+    named_either = len({e.key for e in entries if e.spec_url}
+                       | {e.key for e in verified if e.spec_url})
     standing = {f["value"]: f["count"] for f in queue["facets"]["standing"]}
-    assert standing == {"candidate": 496 - named, "prepared": named - shipped}
+    assert standing == {"candidate": len(both) - named_either,
+                        "prepared": named_either - shipped}
     assert queue["facets"]["region"][0]["value"] == "Europe"
 
-    # A second pass over an unchanged file writes nothing.
+    # A second pass over an unchanged file writes nothing -- for each of the
+    # catalogs this package ships, which is two of them now.
     reports = store_mod.seed_bundled(settled_engine(corpus))
-    assert [r.skipped for r in reports] == [True]
+    assert [r.skipped for r in reports] == [True, True]
 
 
 def test_a_vouched_api_with_endpoints_is_offered_and_one_without_waits(
@@ -820,12 +850,17 @@ def test_an_unknown_filter_is_refused_readably_over_http(client: TestClient):
 
 def test_facets_count_the_whole_tab_and_the_search_counts_the_matches(client: TestClient):
     found = client.get("/api/library/review", params={"q": "weather", "region": "Brazil"}).json()
-    # 496 minus the five shipped documents, which are documented and out of the queue.
-    assert 0 < found["matched"] < found["total"] == 491
+    # Both catalogs, 528 rows between them, minus the five shipped documents,
+    # which are documented and therefore out of the queue.
+    assert 0 < found["matched"] < found["total"] == 523
     assert all(r["region"] == "Brazil" for r in found["rows"])
     assert all("weather" in (r["category"] or "").lower() for r in found["rows"])
     # The facets still offer the other regions, so the select can switch.
-    assert {f["value"] for f in found["facets"]["region"]} == {"Brazil", "Europe", "United States"}
+    # Australia is one row -- Atlassian, whose API the verified catalog carries
+    # -- and it is here because the column says where a provider is, not which
+    # of the product's three markets it serves.
+    assert {f["value"] for f in found["facets"]["region"]} == {
+        "Australia", "Brazil", "Europe", "United States"}
 
 
 def test_a_listing_detail_carries_what_the_catalog_knew(client: TestClient):
@@ -978,6 +1013,9 @@ def test_bench_store_seeds_lists_and_counts(corpus: Path):
     assert seeded.exit_code == 0, seeded.output
     assert "created    496" in seeded.output
     assert "shipped documents read  5" in seeded.output
+    # The second catalog is seeded in the same pass: thirty-two rows it alone
+    # has, and thirty-one it improves by giving them a verified document.
+    assert "created    32" in seeded.output and "updated    31" in seeded.output
 
     again = runner.invoke(cli, ["store", "seed", "--root", str(corpus)])
     assert "already seeded" in again.output
@@ -986,8 +1024,9 @@ def test_bench_store_seeds_lists_and_counts(corpus: Path):
         "store", "list", "--root", str(corpus), "--q", "weather", "--region", "Brazil",
     ])
     assert listed.exit_code == 0, listed.output
-    # 496 catalog rows and the demo corpus API: every listing, offered or not.
-    assert "of 497 listing(s)" in listed.output
+    # 528 catalog rows across two catalogs, and the demo corpus API: every
+    # listing, offered or not.
+    assert "of 529 listing(s)" in listed.output
     assert "inmet-api" in listed.output and "described" in listed.output
 
     refused = runner.invoke(cli, ["store", "list", "--root", str(corpus), "--q", "regoin:x"])
@@ -995,7 +1034,7 @@ def test_bench_store_seeds_lists_and_counts(corpus: Path):
 
     stats = runner.invoke(cli, ["store", "stats", "--root", str(corpus)])
     assert stats.exit_code == 0, stats.output
-    assert "catalog  offered  496" in stats.output
+    assert "catalog  offered  528" in stats.output
 
 
 def test_bench_store_prepares_reviews_and_approves(corpus: Path, small_catalog: Path):

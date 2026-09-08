@@ -628,7 +628,9 @@ def test_a_documented_basis_without_a_document_is_read_as_the_catalogs_own_word(
 
 def test_the_documents_shipped_for_the_first_catalog_read_whole():
     """Five Brazilian APIs, hand-written: each names servers, operations, no credential."""
-    [path] = bundled_catalogs()
+    # By name: this package ships more than one catalog, and the shipped
+    # documents belong to the first.
+    [path] = [p for p in bundled_catalogs() if p.stem == "2026-09-brazil-europe-united-states"]
     keys = {e.key for e in load_catalog(path).entries}
     names = {p.stem for p in bundled_mod.bundled_specs()}
     assert names == {
