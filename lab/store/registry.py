@@ -221,9 +221,23 @@ def import_catalog(engine: Any, path: Path, *, name: str | None = None) -> SeedR
     return seed_catalog(engine, catalog, force=True)
 
 
-#: Engines this process has already seeded, by URL. Once is enough: the check is
-#: one query per catalog and the Store is read on every library screen.
+#: Engines this process has already seeded, by URL. A memo, not the answer:
+#: see :func:`ensure_seeded` for why the database is asked as well.
 _SEEDED: set[str] = set()
+
+
+def _has_listings(engine: Any) -> bool:
+    """Whether this database already holds a Store. One indexed query."""
+    from sqlalchemy import select  # noqa: PLC0415
+
+    from lab.db.engine import session_scope  # noqa: PLC0415
+    from lab.db.models import StoreListing  # noqa: PLC0415
+
+    try:
+        with session_scope(engine) as session:
+            return session.execute(select(StoreListing.id).limit(1)).first() is not None
+    except Exception:  # pragma: no cover - an unreadable Store is an unseeded one
+        return False
 
 
 def ensure_seeded(engine: Any) -> None:
@@ -233,10 +247,22 @@ def ensure_seeded(engine: Any) -> None:
     which is most of the test suite -- never pays for it. Swallowed, because a
     catalog that fails to seed must not take the library screen down with it;
     the failure is logged and `bench store seed` says the same thing out loud.
+
+    **The memo is checked against the database, not trusted on its own.** It is
+    keyed by the engine's URL, and for SQLite a URL is a *path* -- which names
+    a place, not a database. Delete the file and make another one there and the
+    memo still says "seeded" while the Store is empty, and the screen shows
+    nothing with no error anywhere. That is not hypothetical: pytest numbers
+    its temporary directories by counting the ones that exist, so a policy of
+    removing them hands a later test a path an earlier one used, and ten tests
+    failed that way with no shared explanation. One indexed query on a path
+    already being read is worth more than the risk of answering from a memo
+    about a database that no longer exists.
     """
     url = str(engine.url)
-    if url in _SEEDED:
+    if url in _SEEDED and _has_listings(engine):
         return
+    _SEEDED.discard(url)
     try:
         seed_bundled(engine)
     except Exception:  # pragma: no cover - a seed must never block the instrument
@@ -417,9 +443,19 @@ def record_document(
         if row is not None:
             session.delete(row)
             session.flush()
+        # A document this package ships is not copied into the database. The
+        # bytes are already on this disk, addressed by the ``uri`` and pinned
+        # by the ``sha256`` beside it, so a second copy per database buys
+        # nothing and costs the document's whole size every time a database is
+        # made -- nine megabytes across the fifty-one shipped, in every test
+        # database the suite builds. ``document_bytes`` reads the package for
+        # these, so nothing downstream can tell the difference.
+        from lab.store import bundled as bundled_mod  # noqa: PLC0415
+
+        content = b"" if bundled_mod.is_bundled(str(facts["uri"])) else data
         row = StoreDocument(
             listing_id=listing.id, uri=str(facts["uri"]), media_type=str(facts["media_type"]),
-            sha256=str(facts["sha256"]), byte_length=int(facts["byte_length"]), content=data,
+            sha256=str(facts["sha256"]), byte_length=int(facts["byte_length"]), content=content,
             title=facts.get("title"), openapi_version=facts.get("openapi_version"),
             api_version=facts.get("api_version"), servers=list(facts.get("servers") or []),
             operation_count=len(operations), read_at=datetime.now(UTC),
@@ -484,17 +520,36 @@ def document(engine: Any, listing_id: int) -> dict[str, Any] | None:
 
 
 def document_bytes(engine: Any, listing_id: int) -> tuple[bytes, str] | None:
-    """The document itself, for building from it. ``(bytes, media_type)``."""
+    """The document itself, for building from it. ``(bytes, media_type)``.
+
+    One document a caller can build from, wherever it is kept. A document
+    fetched from a URL is kept in the row, because the URL may answer
+    differently tomorrow and the point is to build from the one a person saw.
+    A document this package ships is read back out of the package: it cannot
+    drift, it is addressed by the ``uri``, and copying it into every database
+    would cost its whole size for nothing.
+    """
     from sqlalchemy import select  # noqa: PLC0415
 
     from lab.db.engine import session_scope  # noqa: PLC0415
     from lab.db.models import StoreDocument  # noqa: PLC0415
+    from lab.store import bundled as bundled_mod  # noqa: PLC0415
 
     with session_scope(engine) as session:
         row = session.execute(
             select(StoreDocument).filter_by(listing_id=listing_id)
         ).scalar_one_or_none()
-        return (bytes(row.content), row.media_type) if row is not None else None
+        if row is None:
+            return None
+        if bundled_mod.is_bundled(row.uri):
+            try:
+                return bundled_mod.read_spec(row.uri)
+            except bundled_mod.BundledSpecError:
+                # The row names a document this package no longer ships. Say
+                # nothing rather than something wrong; the listing can be
+                # prepared again.
+                return None
+        return (bytes(row.content), row.media_type)
 
 
 def operations(engine: Any, listing_id: int) -> list[dict[str, Any]]:

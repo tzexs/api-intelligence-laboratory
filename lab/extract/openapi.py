@@ -188,10 +188,32 @@ def _walk_schema(
     out: list[tuple[str, str, dict[str, Any], bool]],
     depth: int = 0,
     required: bool = False,
+    seen: frozenset[str] = frozenset(),
 ) -> None:
-    """Collect ``(record_path, pointer, schema, required)`` for every field."""
+    """Collect ``(record_path, pointer, schema, required)`` for every field.
+
+    ``seen`` carries the ``$ref`` targets already expanded on this branch, and
+    stops a schema that contains itself. See ``lab.bench.importer._schema_paths``
+    for why the depth cap is not enough on its own: a self-referential object
+    costs a multiple per level, not an addition, and real documents have them.
+    A repeated ref reports the field and stops, because everything below it is
+    the shape already being described.
+    """
     if depth > MAX_SCHEMA_DEPTH:
         return
+    ref = schema.get("$ref") if isinstance(schema, dict) else None
+    if isinstance(ref, str):
+        if ref in seen:
+            # The field is real and its type is known, so both are reported;
+            # only the walk below it stops. Resolving one level and not
+            # recursing is what makes that possible -- claiming the field
+            # exists but has an unknown type would be a worse answer than the
+            # document gives.
+            repeated = doc.resolve(schema)
+            if path != ROOT and isinstance(repeated, dict):
+                out.append((path, pointer, repeated, required))
+            return
+        seen = seen | {ref}
     schema = doc.resolve(schema)
     if not isinstance(schema, dict):
         return
@@ -205,7 +227,8 @@ def _walk_schema(
         items = schema.get("items")
         if items is not None:
             _walk_schema(
-                doc, items, element(path), f"{pointer}/items", out, depth + 1, required
+                doc, items, element(path), f"{pointer}/items", out, depth + 1,
+                required, seen,
             )
         return
 
@@ -222,6 +245,7 @@ def _walk_schema(
                 out,
                 depth + 1,
                 str(name) in required_names,
+                seen,
             )
 
 

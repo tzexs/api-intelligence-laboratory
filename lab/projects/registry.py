@@ -106,7 +106,7 @@ REQUEST_HEADER = f"""\
 """
 
 PLAN_HEADER = f"""\
-# An ingestion plan: a source, a destination, and the dataset a person chose.
+# A sync: a source, a destination, and the dataset a person chose.
 #
 {EXPORT_ONLY}
 # Two references and one decision. `saved_request_id` points at a request in
@@ -546,13 +546,13 @@ def load_plans(records: Records, project_id: str) -> LoadedPlans:
 
 
 def load_plan(records: Records, project_id: str, plan_id: str) -> IngestionPlan:
-    _check_id(plan_id, label="ingestion plan")
+    _check_id(plan_id, label="sync")
     with records.session() as session:
         project = _project_or_refuse(session, records.workspace_id, project_id)
         row = _find_plan(session, project, plan_id)
         if row is None:
             raise ProjectError(
-                f"project {project_id!r} has no ingestion plan {plan_id!r}"
+                f"project {project_id!r} has no sync {plan_id!r}"
             )
         return _plan_model(row)
 
@@ -879,7 +879,7 @@ def create_plan(
     """Persist a new plan, deriving a free id from its name.
 
     Suffixes rather than refusing, like a saved request and unlike a project:
-    two plans moving the same source to different warehouses are a normal thing
+    two syncs moving the same source to different warehouses are a normal thing
     to want, and they will often be named alike.
 
     The source is required to exist. A plan whose saved request is unknown could
@@ -902,7 +902,7 @@ def create_plan(
             select(Row.plan_key).filter_by(project_id=project.id)
         ).scalars())
         key = _check_id(
-            _unique_id(slugify(plan.name)[:MAX_ID_LENGTH], taken), label="ingestion plan"
+            _unique_id(slugify(plan.name)[:MAX_ID_LENGTH], taken), label="sync"
         )
         stored = plan.model_copy(update={"id": key})
         actor = resolve_user_id(session, actor_key)
@@ -932,13 +932,13 @@ def update_plan(
         resolve_user_id,
     )
 
-    key = _check_id(plan.id, label="ingestion plan")
+    key = _check_id(plan.id, label="sync")
     with records.session() as session:
         project = _project_or_refuse(session, records.workspace_id, project_id)
         row = _find_plan(session, project, key)
         if row is None:
             raise ProjectError(
-                f"project {project_id!r} has no ingestion plan {plan.id!r}"
+                f"project {project_id!r} has no sync {plan.id!r}"
             )
         before = _audited(_plan_model(row))
         _resolve_plan(session, records.workspace_id, row, plan, project)
@@ -961,13 +961,13 @@ def delete_plan(
 ) -> None:
     from lab.db.audit import DELETED, record_change, resolve_user_id  # noqa: PLC0415
 
-    key = _check_id(plan_id, label="ingestion plan")
+    key = _check_id(plan_id, label="sync")
     with records.session() as session:
         project = _project_or_refuse(session, records.workspace_id, project_id)
         row = _find_plan(session, project, key)
         if row is None:
             raise ProjectError(
-                f"project {project_id!r} has no ingestion plan {plan_id!r}"
+                f"project {project_id!r} has no sync {plan_id!r}"
             )
         before = _audited(_plan_model(row))
         actor = resolve_user_id(session, actor_key)

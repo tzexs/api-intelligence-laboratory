@@ -23,6 +23,9 @@ const S = {
   // `required` is false and `is_admin` is true: one local operator on their own
   // machine, which is what this instrument was before accounts existed.
   me: { required: false, user: null, is_admin: true },
+  // Which workspace this browser is in, from `/api/home`. The switcher at the
+  // top of the column reads it; everything below the switcher is scoped to it.
+  workspace: null,
   // The systems this build can reach, as the server describes them: which keys,
   // what the secret is, whether the driver is installed. Filled from whichever
   // connections or destinations payload arrives first; every form reads it
@@ -810,6 +813,123 @@ function renderIdentity() {
   slot.replaceChildren(el('div', { class: 'identity-wrap' }, button, panel));
 }
 
+
+/** Give this workspace a name, and redraw everything that shows it. */
+async function renameWorkspace(name) {
+  try {
+    // `api` hands its options straight to `fetch`, so a body is a *string*
+    // with a content type -- an object here is stringified as
+    // "[object Object]" and the route answers with a validation error nobody
+    // can read.
+    S.workspace = await api('/api/workspaces/current', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+  } catch (e) {
+    if (e.unauthorized) return;
+    toast(e.message, { sticky: true });
+    return;
+  }
+  navHead();
+  toast(`This workspace is "${S.workspace.name}" now.`);
+}
+
+/** The workspace this browser is in, and the way to another one.
+ *
+ *  At the top of the column because it is the frame everything below it sits
+ *  in: which projects, which connections, which runs -- all of it is "in this
+ *  workspace", and a person who does not know which one they are in cannot
+ *  read the rest of the screen.
+ *
+ *  **A workspace is not a level of power.** It is tempting to read a switcher
+ *  as a hierarchy -- one workspace above the others -- and the schema
+ *  deliberately refuses that: what somebody may do to the *estate* of
+ *  workspaces is a `platform_role` on their account, and
+ *  `lab.access.permissions` keeps the two capability sets in separate enums so
+ *  that one cannot satisfy the other. So this shows a badge when the person
+ *  signed in works for the platform, and the badge is about *them*, not about
+ *  the workspace they happen to be looking at. */
+function workspaceSwitch() {
+  const name = (S.workspace && S.workspace.name) || '…';
+  const platform = !!(S.me && S.me.platform_role);
+
+  const button = el('button', {
+    class: 'ws-switch',
+    title: 'The workspace everything below is in',
+    onclick: (ev) => {
+      ev.stopPropagation();
+      const panel = $('#ws-panel');
+      if (panel) panel.hidden = !panel.hidden;
+      if (panel && !panel.hidden) loadWorkspaces();
+    },
+  },
+    el('span', { class: 'ws-name' }, name),
+    platform ? el('span', { class: 'pill platform' }, S.me.platform_role) : null,
+    el('span', { class: 'ws-caret' }, '⌄'));
+
+  return el('div', { class: 'ws-wrap' }, button,
+    el('div', { class: 'ws-panel', id: 'ws-panel', hidden: true },
+      el('div', { class: 'field-note' }, 'Reading…')));
+}
+
+/** Fill the switcher's panel. One call, and only when it is opened. */
+async function loadWorkspaces() {
+  const panel = $('#ws-panel');
+  if (!panel) return;
+  let data;
+  try {
+    data = await api('/api/workspaces');
+  } catch (e) {
+    if (e.unauthorized) return;
+    panel.replaceChildren(el('div', { class: 'field-note' }, e.message));
+    return;
+  }
+  const rows = data.workspaces.map((w) => el('button', {
+    class: 'ws-option' + (w.current ? ' on' : ''),
+    disabled: w.current ? '' : null,
+    title: w.current ? 'You are in this workspace' : w.slug,
+  }, el('span', {}, w.name), w.current ? el('span', { class: 'pill ok' }, 'here') : null));
+
+  // Renaming lives here because this is where somebody reads the name and
+  // decides it is wrong. A name grants nothing: what a person may do to the
+  // estate is a role on their account, and the note below says so rather than
+  // leaving a well-named workspace to be misread as a privileged one.
+  const nameInput = el('input', {
+    type: 'text', class: 'ws-rename', value: (S.workspace && S.workspace.name) || '',
+    'aria-label': 'Workspace name',
+    onclick: (ev) => ev.stopPropagation(),
+    onkeydown: (ev) => { if (ev.key === 'Enter') renameWorkspace(ev.target.value); },
+  });
+
+  // Filtered, because `replaceChildren` is not `el`: it inserts a literal
+  // "null" for a null child rather than skipping it. The same trap this file
+  // documents at `navHead`, met again the first time somebody built a list
+  // with a conditional tail.
+  panel.replaceChildren(...[
+    el('div', { class: 'ws-panel-label' }, 'Workspaces'),
+    ...rows,
+    el('div', { class: 'ws-panel-label' }, 'Rename this one'),
+    el('div', { class: 'ws-rename-row' }, nameInput,
+      el('button', {
+        class: 'btn',
+        onclick: (ev) => { ev.stopPropagation(); renameWorkspace(nameInput.value); },
+      }, 'Save')),
+    // Said plainly rather than left to be inferred from a switcher that does
+    // not switch: one account is in one workspace until somebody is invited to
+    // a second, and pretending otherwise with a disabled list would be worse.
+    el('div', { class: 'field-note' },
+      data.workspaces.length > 1
+        ? 'Switching between them is not built yet.'
+        : 'You are a member of one workspace. An invitation adds another.'),
+    (S.me && S.me.platform_role)
+      ? el('div', { class: 'field-note' },
+        'Your ' + S.me.platform_role + ' role is on your account, not on this '
+        + 'workspace: it travels with you and no workspace grants it.')
+      : null,
+  ].filter(Boolean));
+}
+
 function navHead() {
   const head = $('#nav-head');
   if (WORKSPACE_VIEWS.has(S.view)) {
@@ -837,21 +957,30 @@ function navHead() {
     }, label);
 
     head.replaceChildren(...[
-      item('home', 'Overview', () => showHome()),
+      workspaceSwitch(),
+      item('home', 'Home', () => showHome()),
 
       el('div', { class: 'nav-group' }, 'Workspace'),
       item('projects', 'Projects', () => backToProjects(),
         'Investigations. A project references APIs and owns saved requests.'),
       item('library', 'APIs', () => showApis(),
         'The corpus: every API Forge API knows how to describe.'),
-      item('workspace-connections', 'Connections', () => showWorkspaceConnections(),
-        'Systems you read from and write to, and the credentials that reach them.'),
       item('workspace-datasets', 'Datasets', () => showWorkspaceDatasets(),
         'Saved queries. Each one runs on a connection.'),
 
-      el('div', { class: 'nav-group' }, 'Access'),
-      item('workspace-profiles', 'Authentication', () => showWorkspaceProfiles(),
-        'How you authenticate against an API.'),
+      // Integrations is the umbrella: the three things that are about
+      // *reaching* something outside this workspace. They were spread across
+      // two groups called Workspace and Access, which put Connections beside
+      // Projects — one is a thing you investigate, the other is a wire — and
+      // Authentication beside Secrets without saying why either was there.
+      // A profile is how you authenticate, a connection is what you
+      // authenticate to, and a secret is where the value lives: one idea, three
+      // steps of it.
+      el('div', { class: 'nav-group' }, 'Integrations'),
+      item('workspace-connections', 'Connections', () => showWorkspaceConnections(),
+        'Systems you read from and write to, and the credentials that reach them.'),
+      item('workspace-profiles', 'Authentication Profiles',
+        () => showWorkspaceProfiles(), 'How you authenticate against an API.'),
       item('workspace-secrets', 'Secrets', () => showSecrets(),
         'Where credential values live, and whether this machine can reach them.'),
 
@@ -910,6 +1039,59 @@ function leaveForArea(view, hash) {
  *  this screen being told, and it can never develop its own opinion about the
  *  workspace.
  */
+
+/** "Welcome back, Thiago" — or something true when nobody is signed in.
+ *
+ *  The first name only. A greeting that says "Welcome back,
+ *  someone@example.com" is a mail merge, not a greeting. */
+function greeting() {
+  const user = S.me && S.me.user;
+  if (!user) return 'Welcome back';
+  const name = String(user.name || '').trim();
+  const first = name ? name.split(/\s+/)[0] : '';
+  return first ? `Welcome back, ${first}` : 'Welcome back';
+}
+
+/** Runs per day, drawn as stacked bars. No chart library, and no axis labels.
+ *
+ *  Thirty numbers do not need a dependency, and the only questions this answers
+ *  are "is anything happening" and "did something start failing" -- both of
+ *  which are shape rather than value. The exact counts are in the title
+ *  attribute, where somebody who wants one can hover for it rather than read
+ *  thirty of them they did not ask for. */
+function runChart(days) {
+  const total = days.reduce((n, d) => n + d.ok + d.failed, 0);
+  // Thirty flat bars and an empty chart look identical, and only one of them
+  // is true. Said in words instead.
+  if (!total) {
+    return el('div', { class: 'chart' },
+      el('div', { class: 'chart-empty' }, 'Nothing has run in the last 30 days'));
+  }
+  const peak = Math.max(1, ...days.map((d) => d.ok + d.failed));
+  return el('div', { class: 'chart' },
+    el('div', { class: 'chart-bars' }, ...days.map((d) => {
+      const total = d.ok + d.failed;
+      const label = total
+        ? `${d.date}: ${d.ok} succeeded, ${d.failed} failed`
+        : `${d.date}: nothing ran`;
+      return el('div', { class: 'chart-col', title: label },
+        el('div', {
+          class: 'chart-bar',
+          style: `height:${total ? Math.max(4, (total / peak) * 100) : 2}%`,
+        },
+          d.failed
+            ? el('div', {
+              class: 'chart-bad',
+              style: `height:${(d.failed / total) * 100}%`,
+            })
+            : null));
+    })),
+    el('div', { class: 'chart-axis' },
+      el('span', {}, days[0].date),
+      el('span', {}, `peak ${peak}`),
+      el('span', {}, days[days.length - 1].date)));
+}
+
 async function showHome() {
   leaveForArea('home', '#/home');
 
@@ -933,6 +1115,7 @@ async function showHome() {
   }
 
   const c = data.counts;
+  if (data.workspace) { S.workspace = data.workspace; navHead(); }
 
   // Where an attention item sends you. The area that owns the fact, opened at
   // it where opening at it is possible — a connection is a row on a list, a
@@ -972,16 +1155,54 @@ async function showHome() {
       el('span', { class: 'attn-detail' }, it.detail)),
     el('span', { class: 'attn-where' }, it.view));
 
+  /* ── the three ways in ──────────────────────────────────────────
+     A project is where work is organised, a connection is what work
+     reaches, and a sync is what moves what it found. Somebody arriving
+     with nothing needs the first; somebody arriving with a project needs
+     the second; and the third is the only one that produces a result
+     outside this tool. Three, in that order, because that is the order
+     they are needed in -- not because three is a pleasing number. */
+  const startCard = (kind, title, sub, go) => el('button', {
+    class: `start-card start-${kind}`, onclick: go,
+  },
+    el('span', { class: 'start-kind' }, kind),
+    el('span', { class: 'start-title' }, title),
+    el('span', { class: 'start-sub' }, sub));
+
   ws.replaceChildren(el('div', { class: 'workspace' },
     el('div', { class: 'page-head' },
       el('div', { class: 'page-head-text' },
-        el('h1', {}, 'Overview'),
+        el('h1', {}, greeting()),
         el('p', { class: 'page-sub' },
           'What this workspace holds, and what it needs from you before a run '
           + 'can succeed.')),
       el('div', { class: 'page-actions' },
-        el('button', { class: 'btn primary', onclick: () => showCreateProject() },
-          'New project'))),
+        el('button', { class: 'btn', onclick: () => showHome() }, 'Refresh'))),
+
+    el('div', { class: 'start-row' },
+      startCard('project', 'Create a project',
+        'Organise an investigation around the APIs it uses',
+        () => showCreateProject()),
+      startCard('connection', 'Add a connection',
+        'A system to read from or write to, and the credential that reaches it',
+        () => showWorkspaceConnections()),
+      startCard('sync', 'Build a sync',
+        'Move what a saved request returns into a destination',
+        () => backToProjects())),
+
+    /* ── what has been happening ───────────────────────────────────
+       A count is orientation; a shape is a question. A flat week after
+       a busy one is something somebody wants to know, and no number on
+       this screen said it. Thirty days, every one of them drawn --
+       skipping the empty ones would make a quiet fortnight and a busy
+       one the same picture. */
+    (data.activity || []).length
+      ? el('section', { class: 'activity-chart' },
+        el('div', { class: 'attn-head' },
+          el('h3', { style: 'margin-top:0' }, 'Runs over time'),
+          el('span', { class: 'field-note' }, 'last 30 days, this workspace')),
+        runChart(data.activity))
+      : null,
 
     /* ── what needs attention ──────────────────────────────────────
        First, because it is the only reason to open this screen twice.
@@ -3556,7 +3777,7 @@ async function _retiredWorkspaceDestinations() {
               danger: true,
               onclick: async () => {
                 if (!confirm(`Delete destination "${d.name}"?\n\n`
-                  + 'Projects and ingestion plans in ANY project that reference it '
+                  + 'Projects and syncs in ANY project that reference it '
                   + 'keep the reference and report it as missing — nothing silently '
                   + 'loses its destination.')) return;
                 await api(`/api/destinations/${d.id}`, { method: 'DELETE' });
@@ -3727,7 +3948,7 @@ function showCreateProject() {
   const ws = $('#workspace');
   ws.hidden = false;
 
-  const name = el('input', { type: 'text', id: 'np-name', placeholder: 'Rent roll ingestion' });
+  const name = el('input', { type: 'text', id: 'np-name', placeholder: 'Rent roll to Snowflake' });
   const description = el('input', {
     type: 'text', id: 'np-description',
     placeholder: 'One line. Shown wherever this project is listed.',
@@ -3844,7 +4065,7 @@ function showProjectOverview() {
   ws.hidden = false;
 
   // Six sections, one screen each. They were one scroll: Activity sat below
-  // Ingestion Plans, which sat below three tables, so the thing a person opens
+  // Syncs, which sat below three tables, so the thing a person opens
   // a project to see was the thing furthest from the top.
   const sections = {
     activity: [], source: [], saved: [], profiles: [], destinations: [], plans: [],
@@ -4098,7 +4319,7 @@ function showProjectOverview() {
     el('button', { class: 'btn ghost', onclick: showWorkspaceDestinations },
       'manage destinations')));
 
-  // -- ingestion plans ----------------------------------------------------
+  // -- syncs ---------------------------------------------------------------
   nodes = sections.plans;
   nodes.push(el('p', { class: 'muted' },
     'A plan points at one saved request and one of this project\'s destinations. '
@@ -4152,7 +4373,7 @@ function showProjectOverview() {
           el('button', {
             class: 'btn ghost',
             onclick: async () => {
-              if (!confirm(`Delete ingestion plan "${pl.name}"?`)) return;
+              if (!confirm(`Delete sync "${pl.name}"?`)) return;
               S.project = await api(`/api/projects/${S.projectId}/plans/${pl.id}`,
                 { method: 'DELETE' });
               showProjectOverview();
@@ -4162,12 +4383,12 @@ function showProjectOverview() {
   }
   for (const err of p.plan_errors || []) {
     nodes.push(el('div', { class: 'banner warn' },
-      el('b', {}, 'An ingestion plan file could not be read'), err));
+      el('b', {}, 'A sync could not be read'), err));
   }
   if (p.saved_requests.length) {
     nodes.push(el('div', { class: 'actions' },
       el('button', { class: 'btn', onclick: () => showPlanForm() },
-        '+ Create Ingestion Plan')));
+        '+ Create Sync')));
   }
 
   // -- activity -----------------------------------------------------------
@@ -4181,7 +4402,7 @@ function showProjectOverview() {
     ['saved', 'Saved Requests'],
     ['profiles', 'Authentication Profiles'],
     ['destinations', 'Destination Connections'],
-    ['plans', 'Ingestion Plans'],
+    ['plans', 'Syncs'],
   ];
   const active = sections[S.projectTab] ? S.projectTab : 'activity';
 
@@ -4507,7 +4728,7 @@ async function showDestinationForm(existing = null) {
     const d = S.destDraft;
 
     if (wizard.step === 'system') {
-      shell('Which system will ingestion plans write to? Describing it contacts nothing.',
+      shell('Which system will syncs write to? Describing it contacts nothing.',
         systemPicker((t) => {
           if (t !== d.type) d.config = {};
           d.type = t; wizard.step = 'details'; render();
@@ -4780,9 +5001,9 @@ function directionPicker(onPick) {
   return el('div', { class: 'choice-grid two' },
     card('source', 'Source',
       'Datasets read from it. A saved query runs here and shows its rows, and an '
-      + 'ingestion plan can start from what it returns.'),
+      + 'sync can start from what it returns.'),
     card('destination', 'Destination',
-      'Ingestion plans write to it. Records land in a table with their provenance — '
+      'Syncs write to it. Records land in a table with their provenance — '
       + 'which API, which run, which interaction.'));
 }
 
@@ -5000,7 +5221,7 @@ async function showWorkspaceConnections(direction = null) {
           el('h1', {}, 'Connections'),
           el('p', { class: 'page-sub' },
             'A system Forge API can reach, and the credential that reaches it. '
-            + 'Datasets read from a source; ingestion plans write to a destination. '
+            + 'Datasets read from a source; syncs write to a destination. '
             + 'One definition, referenced everywhere — correcting it here corrects '
             + 'everything built on it.')),
         el('div', { class: 'page-actions' },
@@ -5247,7 +5468,7 @@ async function showConnection(connectionId) {
           ? 'No dataset reads from this connection yet. A dataset is a saved '
             + 'query — it is how this connection becomes something a pipeline '
             + 'can use.'
-          : 'Nothing writes to this connection yet. Ingestion plans in a project '
+          : 'Nothing writes to this connection yet. Syncs in a project '
             + 'choose a destination.'),
         c.direction === 'source'
           ? el('button', { class: 'btn', onclick: () => showDatasetForm() },
@@ -5373,7 +5594,7 @@ async function showConnectionForm(existing = null, direction = 'source') {
         el('div', { class: 'field-note' },
           d.direction === 'source'
             ? 'Datasets read from a source.'
-            : 'Ingestion plans write to a destination.')),
+            : 'Syncs write to a destination.')),
       el('label', { for: 'cf-name' }, 'Name'),
       el('div', {},
         el('input', {
@@ -5901,7 +6122,7 @@ function columnType(c) {
 }
 
 /* ---------------------------------------------------------------------------
- * Ingestion plans
+ * Syncs
  * ------------------------------------------------------------------------- */
 
 function showPlanForm(existing = null) {
@@ -5990,7 +6211,7 @@ function showPlanForm(existing = null) {
   ws.replaceChildren(el('div', { class: 'workspace' },
     el('div', { class: 'ws-head' },
       el('div', { class: 'ws-title' },
-        existing ? `Edit ${existing.name}` : 'Create Ingestion Plan'),
+        existing ? `Edit ${existing.name}` : 'Create Sync'),
       el('div', { class: 'ws-sub' }, p.name)),
     el('p', { class: 'muted' },
       'Two references and one decision. This plan is not executable — it records '

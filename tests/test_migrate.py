@@ -250,3 +250,40 @@ def test_a_deployment_without_a_revision_is_told_whether_head_is_the_truth():
     assert "matches the current models" in message
     assert "bench db stamp head" in message
     assert current_revision(owner) is None
+
+
+def test_a_second_database_at_a_path_already_settled_gets_its_schema_too(tmp_path):
+    """The schema memo names a path, and a path is not a database.
+
+    `settle` runs `ensure_schema` once per database per process, remembering
+    which it has done by URL -- and for SQLite a URL is a file path. Delete the
+    file and make another one in its place and the memo still says settled, so
+    the new file never gets its tables. The failure surfaces later, as a
+    missing table in whatever query happens to run first, a long way from the
+    cause.
+
+    Not hypothetical: pytest numbers its temporary directories by counting the
+    ones that exist, so a policy of removing them hands a later test a path an
+    earlier test used -- which is how ten unrelated tests began failing
+    together with no shared explanation.
+    """
+    from sqlalchemy import inspect
+
+    from lab.db.engine import database_url
+    from lab.db.migrate import _SETTLED, settled_engine
+
+    engine = settled_engine(tmp_path)
+    assert inspect(engine).has_table("app_setting")
+
+    # The file is gone; the memo is not. Reached for directly because that is
+    # the condition under test -- going through the filesystem would only be
+    # testing that two files can share a name.
+    engine.dispose()
+    for leftover in tmp_path.glob("workbench.db*"):
+        leftover.unlink()
+    assert database_url(tmp_path) in _SETTLED
+
+    again = settled_engine(tmp_path)
+    assert inspect(again).has_table("app_setting"), (
+        "the memo answered for a database that no longer exists"
+    )

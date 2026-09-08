@@ -303,3 +303,99 @@ def test_a_disabled_glob_removes_an_endpoint_from_batch_runs(root: Path):
     api = load_bench_api(root, "demo")
     assert len(api.endpoints) == 3
     assert "post__things" not in [e.id for e in api.runnable()]
+
+
+# ---------------------------------------------------------------------------
+# A schema that contains itself
+# ---------------------------------------------------------------------------
+
+#: The shape every chat API has: a message whose reply is a message. Two
+#: mutually recursive types as well, because one self-reference is the easy
+#: case and a cycle through a second type is the one a naive guard misses.
+RECURSIVE_SPEC = {
+    "openapi": "3.0.0",
+    "info": {"title": "Recursive", "version": "1.0"},
+    "servers": [{"url": "https://api.recursive.invalid/v1"}],
+    "components": {
+        "schemas": {
+            "Message": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer"},
+                    "text": {"type": "string"},
+                    "reply_to": {"$ref": "#/components/schemas/Message"},
+                    "author": {"$ref": "#/components/schemas/User"},
+                    "forwards": {
+                        "type": "array",
+                        "items": {"$ref": "#/components/schemas/Message"},
+                    },
+                },
+            },
+            "User": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "last_message": {"$ref": "#/components/schemas/Message"},
+                },
+            },
+        }
+    },
+    "paths": {
+        "/messages": {
+            "get": {
+                "operationId": "getMessage",
+                "responses": {
+                    "200": {
+                        "description": "one message",
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/Message"}
+                            }
+                        },
+                    }
+                },
+            }
+        }
+    },
+}
+
+
+def test_a_schema_that_contains_itself_is_imported_and_does_not_run_away(root: Path):
+    """The guard is a cycle guard, not a depth cap, and the difference is real.
+
+    A depth cap terminates but does not bound the work: every level multiplies
+    by the number of properties, so a self-referential object with five fields
+    is millions of paths twelve levels down. Bundling Telegram's document --
+    where a `Message` carries a `reply_to_message` that is a `Message` -- turned
+    a seed into something that outlived every timeout in the project.
+
+    So this asserts the two things that were both wrong: it finishes, and it
+    finishes with the fields the document actually declares.
+    """
+    import time
+
+    from lab.acquire.registry import load_api
+
+    _corpus(root)
+    spec = load_api(root / "corpus" / "demo" / "api.yaml")
+    doc = OpenAPIDocument.parse(json.dumps(RECURSIVE_SPEC).encode())
+
+    started = time.perf_counter()
+    defs = {d.id: d for d in build_definitions(doc=doc, spec=spec, artifact=None)}
+    elapsed = time.perf_counter() - started
+
+    # Generous by three orders of magnitude against the failure it guards, which
+    # did not finish at all. Tight enough that a return to exponential fails.
+    assert elapsed < 5.0, f"importing a recursive schema took {elapsed:.1f}s"
+
+    [definition] = defs.values()
+    [ok] = [r for r in definition.responses if r.status == "200"]
+    paths = set(ok.schema_paths)
+
+    # One level of the cycle is described, because that is where the field is.
+    assert {"$.id", "$.text", "$.reply_to", "$.author", "$.forwards"} <= paths
+    # And the branch stops there rather than unrolling the loop forever.
+    assert "$.reply_to.reply_to" not in paths
+    assert "$.author.last_message.reply_to" not in paths
+    # A cycle through a second type is caught the same way as a direct one.
+    assert "$.author.name" in paths

@@ -628,13 +628,19 @@ def test_a_documented_basis_without_a_document_is_read_as_the_catalogs_own_word(
 
 def test_the_documents_shipped_for_the_first_catalog_read_whole():
     """Five Brazilian APIs, hand-written: each names servers, operations, no credential."""
-    [path] = bundled_catalogs()
+    # By name: this package ships more than one catalog, and the shipped
+    # documents belong to the first.
+    [path] = [p for p in bundled_catalogs() if p.stem == "2026-09-brazil-europe-united-states"]
     keys = {e.key for e in load_catalog(path).entries}
-    names = {p.stem for p in bundled_mod.bundled_specs()}
-    assert names == {
+    # The five the *first* catalog ships, hand-written from the documentation.
+    # The verified catalog ships forty-six more, which are the providers' own
+    # bytes rather than anybody's transcription — a different claim, tested
+    # separately below.
+    names = {
         "banco-central-ptax-api", "banco-central-sgs-api", "brasilapi",
         "ibge-localidades-api", "viacep",
     }
+    assert names <= {p.stem for p in bundled_mod.bundled_specs()}
     for stem in names:
         assert stem in keys, f"{stem} is not a listing of the bundled catalog"
         uri = bundled_mod.bundled_for(stem)
@@ -645,6 +651,176 @@ def test_the_documents_shipped_for_the_first_catalog_read_whole():
         assert discovery.facts.auth == "none", f"{stem} does not say it needs no credential"
         assert (discovery.facts.operations or 0) >= 2, f"{stem} declares too few operations"
         assert "written by hand" in discovery.note
+
+
+def test_a_second_database_at_a_path_already_seeded_is_seeded_too(tmp_path: Path):
+    """The seed memo names a path, and a path is not a database.
+
+    `ensure_seeded` remembers which engine URLs it has seeded, and for SQLite a
+    URL is a file path. Delete the file, make another one in its place, and the
+    memo still says "seeded" while the Store is empty -- a screen showing
+    nothing, with no error anywhere to explain it. pytest reproduces this on
+    its own: it numbers temporary directories by counting the ones that exist,
+    so removing them hands a later test a path an earlier test used.
+    """
+    from lab.db.migrate import settled_engine
+    from lab.store import registry as store_mod
+
+    engine = settled_engine(tmp_path)
+    assert store_mod.listing(engine, "viacep") is None, "this database starts empty"
+
+    # The memo, holding this URL from a database that is gone. Reached for
+    # directly because that *is* the condition under test: reproducing it
+    # through the filesystem would only be testing that two files can share a
+    # name.
+    store_mod._SEEDED.add(str(engine.url))
+    try:
+        store_mod.ensure_seeded(engine)
+        assert store_mod.listing(engine, "viacep") is not None, (
+            "the memo answered for a database that no longer exists"
+        )
+    finally:
+        store_mod._SEEDED.discard(str(engine.url))
+
+
+def test_a_shipped_document_is_not_copied_into_every_database(corpus: Path):
+    """The package is the copy. A database that repeats it pays for nothing.
+
+    A document fetched from a URL is kept in the row, because the URL may
+    answer differently tomorrow and the point is to build from the one a
+    person saw. A document this package ships cannot drift, so keeping it
+    twice buys nothing and costs its whole size in every database that exists
+    -- nine megabytes across the fifty-one shipped, in every database the test
+    suite builds. `document_bytes` reads the package for those, so no caller
+    can tell the difference.
+    """
+    from sqlalchemy import select, text
+
+    from lab.db.engine import session_scope
+    from lab.db.migrate import settled_engine
+    from lab.db.models import StoreDocument
+    from lab.store import registry as store_mod
+
+    engine = settled_engine(corpus)
+    store_mod.ensure_seeded(engine)
+
+    with session_scope(engine) as session:
+        rows = list(session.execute(select(StoreDocument)).scalars())
+        shipped = [r for r in rows if r.uri.startswith("bundled:")]
+        assert len(shipped) == 51
+        # Not one byte of any of them is in the database.
+        assert all(len(r.content or b"") == 0 for r in shipped)
+        # The row still says how big the document is and which bytes they were.
+        assert all(r.byte_length > 0 and len(r.sha256) == 64 for r in shipped)
+        stored = session.execute(
+            text("select coalesce(sum(length(content)), 0) from store_document")
+        ).scalar_one()
+    assert stored == 0
+
+    # And the document still comes back whole, from the package.
+    listing = store_mod.listing(engine, "viacep")
+    data, media = store_mod.document_bytes(engine, listing["id"])
+    import hashlib
+
+    with session_scope(engine) as session:
+        [row] = [r for r in session.execute(select(StoreDocument)).scalars()
+                 if r.uri == "bundled:viacep.yaml"]
+        assert hashlib.sha256(data).hexdigest() == row.sha256
+        assert len(data) == row.byte_length
+    assert media == "application/yaml"
+
+
+def test_every_shipped_document_says_whose_it_is_and_still_matches_that_record():
+    """Provenance is a fact about a file, so it is checked against the file.
+
+    Two claims live in `spec_provenance.json`: whose the document is, and the
+    sha256 it had when that was decided. The second is what makes the first
+    hold up -- a verbatim copy that quietly stopped being verbatim is exactly
+    the failure the record exists to catch, and it is invisible without a
+    digest to compare against.
+    """
+    import hashlib
+
+    from lab.store import bundled as bundled_mod
+
+    shipped = bundled_mod.bundled_specs()
+    assert len(shipped) >= 51
+
+    kinds: dict[str, int] = {}
+    for path in shipped:
+        record = bundled_mod.provenance(f"{bundled_mod.PREFIX}{path.name}")
+        origin = record["origin"]
+        kinds[origin] = kinds.get(origin, 0) + 1
+        assert record.get("sha256") == hashlib.sha256(path.read_bytes()).hexdigest(), (
+            f"{path.name}: the file has changed since its provenance was recorded"
+        )
+        if origin == bundled_mod.PROVIDER:
+            # A copy has to say where it was copied from, or it is not a copy
+            # anybody can check -- it is just a file with a good reputation.
+            assert record.get("url", "").startswith("http"), path.name
+            assert record.get("fetched"), path.name
+
+    assert kinds == {bundled_mod.PROVIDER: 46, bundled_mod.MAINTAINERS: 5}
+
+
+def test_the_note_on_a_prepared_listing_says_whose_document_it_was():
+    """Different sentences for the provider's document and the maintainers'.
+
+    An approver is vouching for whose word the cells are, so the two cannot
+    read alike. The provider's copy names the URL it came from; the
+    maintainers' says outright that it is not the provider's.
+    """
+    from lab.store import bundled as bundled_mod
+
+    theirs = prepare_mod.bundled_discovery("bundled:gitlab-api.json")
+    assert "the provider's own document" in theirs.note
+    assert "shipped verbatim" in theirs.note
+    assert bundled_mod.provenance("bundled:gitlab-api.json")["url"] in theirs.note
+
+    ours = prepare_mod.bundled_discovery("bundled:viacep.yaml")
+    assert "written by hand" in ours.note
+    assert "not the provider's own document" in ours.note
+
+
+def test_a_document_with_no_provenance_record_is_taken_to_be_the_maintainers():
+    """The unrecorded case claims less, not more.
+
+    Adding a file and forgetting the record is a mistake somebody will make.
+    It must not turn into the Store telling an approver that a document is the
+    provider's own when nobody wrote that down.
+    """
+    from lab.store import bundled as bundled_mod
+
+    assert bundled_mod.provenance("bundled:nothing-ships-this.json") == {
+        "origin": bundled_mod.MAINTAINERS
+    }
+
+
+def test_every_shipped_document_reads_without_a_network():
+    """The point of shipping one: a row is documented at seed time, not later.
+
+    Forty-six of the verified catalog's sixty-three rows carry the provider's
+    own document in this package, so seeding reads them off disk. The other
+    seventeen name a URL because the document is too large to ship — Microsoft
+    Graph alone is 33 MB — and `bench store prepare --named` fetches those.
+    """
+    from lab.store.catalog import bundled_catalogs, load_catalog
+
+    [path] = [p for p in bundled_catalogs() if p.stem == "2026-09-verified-openapi"]
+    catalog = load_catalog(path)
+    shipped = [e for e in catalog.entries if (e.spec_url or "").startswith("bundled:")]
+    assert len(shipped) == 46
+
+    for entry in shipped:
+        discovery = prepare_mod.bundled_discovery(entry.spec_url)
+        assert discovery.status == "found", f"{entry.key}: {discovery.note}"
+        assert discovery.facts is not None
+        assert (discovery.facts.operations or 0) >= 1, entry.key
+
+    # A row whose document declares no servers still needs a base URL before it
+    # can be built, and the catalog carries one read from the provider's
+    # documentation. Every row has a URL, so no build starts without a host.
+    assert all(e.url for e in catalog.entries)
 
 
 # ---------------------------------------------------------------------------

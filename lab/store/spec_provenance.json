@@ -1,0 +1,298 @@
+{
+  "abstract-ip-geolocation-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/abstractapi.com/geolocation/1.0.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "5f6e8c821cc406727963c89fcd62b5fdf145029fee58c179058ce9b8ad6196d7"
+  },
+  "adyen-checkout-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/adyen.com/CheckoutService/70/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "8b1a8042d8d63c3176ca378ace46d6e4b45dbc89d633b7c504a8deb678949489"
+  },
+  "apis-guru-directory.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/apis.guru/2.2.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "23a8f7c4e3084ec7f0a62ac9d08ecf9b5874a0dc0eb45b7064d2e689390fae1d"
+  },
+  "asana-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/asana.com/1.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "40c1c94d476c897f707c2974a3aeedee1d0b8a6eab8b7654819c0effa0f8ffa6"
+  },
+  "banco-central-ptax-api.yaml": {
+    "origin": "maintainers",
+    "sha256": "e0facec4b0213fc0a550998eabeef08ee18689306a269d0a3e9ada9cbb449d1c"
+  },
+  "banco-central-sgs-api.yaml": {
+    "origin": "maintainers",
+    "sha256": "6b51b15e6850b86437c4979e3a0b3b8becfa35c3fbd9bb4a3983c9251b044b35"
+  },
+  "bbc-radio-music-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/bbc.co.uk/1.0.0/swagger.json",
+    "fetched": "2026-09-08",
+    "sha256": "aeaeabceb282d7529bf709644927ca3dc6671555cbc0504fbe60cc9092838d77"
+  },
+  "brasilapi.yaml": {
+    "origin": "maintainers",
+    "sha256": "4c1ddf0027e9742f70c5880b8827b3ed0fb02963f1265974c99da0b216726767"
+  },
+  "circleci-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/circleci.com/v1/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "1aecb0fe4075b7dce69ed91e5c12b872e09f83064192679ae52ff64513d32c95"
+  },
+  "deutsche-bahn-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/deutschebahn.com/betriebsstellen/v1/swagger.json",
+    "fetched": "2026-09-08",
+    "sha256": "9a920ddf8bc23423e8e1ec820a12a6847f88a0626d9a1d888eb6f9b5ecb4f205"
+  },
+  "docker-hub-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/docker.com/hub/beta/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "15cd1aa2dbea6d9db239b2fd6721d595ff666b218ae457d575e0a96e618f54c7"
+  },
+  "ebay-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/ebay.com/buy-browse/v1.1.0/swagger.json",
+    "fetched": "2026-09-08",
+    "sha256": "1945384ba0c1b7b36f6dc732b3e040f19d15ff6e46c8982e0a978d27d0ca025d"
+  },
+  "flickr-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/flickr.com/1.0.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "fbf246213c69bb23af513e15f4df75545a2fcefad6227c86b39466c61d9631f0"
+  },
+  "giphy-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/giphy.com/1.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "df03aab2a35dc258d537ea7e13259d12ff3e26330387bc3a22bab5c0566f48a5"
+  },
+  "gitlab-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/gitlab.com/v3/swagger.json",
+    "fetched": "2026-09-08",
+    "sha256": "273a4d76df784e5e48d323daae37d5dd4c88c9f0dff2167876e959a93d579561"
+  },
+  "ibge-localidades-api.yaml": {
+    "origin": "maintainers",
+    "sha256": "40a825c5ed5cac882ea53d4bc294166f054c830ecb9712a6a30947df99bb186c"
+  },
+  "ip2whois-domain-lookup.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/ip2whois.com/1.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "3aa4cd454518be52689090cc5089f26cf2478b9ca27e4b8b7433483c4073d9d8"
+  },
+  "musixmatch-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/musixmatch.com/1.1.0/swagger.json",
+    "fetched": "2026-09-08",
+    "sha256": "484ab234e6ac75d3cca79afaea4f89735bebe5aac10624a4d6cecd98d5abae97"
+  },
+  "nasa-apod-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/nasa.gov/apod/1.0.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "e082b43d8945db2345b088be41be4982f67fd116e129e7e194f156a4b4143028"
+  },
+  "netlify-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/netlify.com/2.15.0/swagger.json",
+    "fetched": "2026-09-08",
+    "sha256": "ab6f6264cc78efbccb5f0978c830269e579a97e993f31b3ede3f0c763582a8e0"
+  },
+  "new-york-times-archive-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/nytimes.com/archive/1.0.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "4ff8f808f055cab9aa195d95c9e25949e2f207b6c6ab1758bd1a8286372c1720"
+  },
+  "new-york-times-movie-reviews-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/nytimes.com/movie_reviews/2.0.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "45a62156b14d24af7ea1fc9c79536f5a16c1ad43d6448ebb59005c0c9c3ca0c5"
+  },
+  "new-york-times-top-stories-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/nytimes.com/top_stories/2.0.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "931ff562f83390a0fd57f69a6320613a24afe1660311e6c7c2aa6ae0a9d6b19c"
+  },
+  "notion-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/notion.com/1.0.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "6df5889eac35a3f4eb99115eac7dd9b28b9d6040c664a742368ef7b68d45d983"
+  },
+  "open-meteo-air-quality-api.yaml": {
+    "origin": "provider",
+    "url": "https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/air-quality.yml",
+    "fetched": "2026-09-08",
+    "sha256": "2fd958cd34122ada4824b63e4c2831e6da747666f6f1ac3274512d0390726e3d"
+  },
+  "open-meteo-elevation-api.yaml": {
+    "origin": "provider",
+    "url": "https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/elevation.yml",
+    "fetched": "2026-09-08",
+    "sha256": "26ad2d84fa1fe7ff866a61fa665871eef9e351bd5560adfef905c471af90f7ca"
+  },
+  "open-meteo-flood-api.yaml": {
+    "origin": "provider",
+    "url": "https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/flood.yml",
+    "fetched": "2026-09-08",
+    "sha256": "739bc523a4bc9bcd859bacb6d97f6fefcce367176ca4981dc2349b9bc731cee7"
+  },
+  "open-meteo-forecast-api.yaml": {
+    "origin": "provider",
+    "url": "https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/forecast.yml",
+    "fetched": "2026-09-08",
+    "sha256": "fdd3195d66fade678924c1df99d32de4f1d6aa7c954c5bc7ff1646ed8c558def"
+  },
+  "open-meteo-historical-weather-api.yaml": {
+    "origin": "provider",
+    "url": "https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/historical-weather.yml",
+    "fetched": "2026-09-08",
+    "sha256": "2edf65b94e1363ee308cd3951c1984b8939c4f087612ac8f116f9e91120f87c1"
+  },
+  "open-meteo-marine-api.yaml": {
+    "origin": "provider",
+    "url": "https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/marine.yml",
+    "fetched": "2026-09-08",
+    "sha256": "f9a37d3fd580592a056c7265804a1b01c73a535c6c510e67cbcca458b4d4ebff"
+  },
+  "openai-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/openai.com/1.2.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "8ab0b2055010705b1c6f8462e742b325afaef3617503d35f6b2a67dac241517f"
+  },
+  "openaq-api.json": {
+    "origin": "provider",
+    "url": "https://api.openaq.org/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "05873df4fed8e82789aeb14369368950570bb83ffd5f1f9ac1b700328a942b7e"
+  },
+  "opencage-geocoding-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/opencagedata.com/1/swagger.json",
+    "fetched": "2026-09-08",
+    "sha256": "1e67508fe2c33f7b9d37edaf5ca8dc9521e236fce36a37266ba45bafbc34fe42"
+  },
+  "opendatasoft-explore-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/opendatasoft.com/2.1.0/swagger.json",
+    "fetched": "2026-09-08",
+    "sha256": "8104dc0d836c5789a239c991e0f0c3bff190a68c4cec767e7d83e639d42d6a65"
+  },
+  "openfigi-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/openfigi.com/1.4.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "d449ef6331040b75366606316e93170c2a7c6921753e9afd4c5c2c3d1caf25be"
+  },
+  "pokeapi.yaml": {
+    "origin": "provider",
+    "url": "https://raw.githubusercontent.com/PokeAPI/pokeapi/master/openapi.yml",
+    "fetched": "2026-09-08",
+    "sha256": "21201f772476a6e736b9f9257d961cc50c5880336c90b5c1bf218f6bdbbaf65a"
+  },
+  "polygon-io.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/polygon.io/1.0.0/swagger.json",
+    "fetched": "2026-09-08",
+    "sha256": "98450e2e355d55da6ad72c699d04e166e330cf8292c0d72d2804ab90acb0cffb"
+  },
+  "postmark-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/postmarkapp.com/server/1.0.0/swagger.json",
+    "fetched": "2026-09-08",
+    "sha256": "0471e2e9876a1f60cdf1f65c9fe69f571e96ad60c0fe54c4a6bbd0dd63a3ed6a"
+  },
+  "shipengine-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/shipengine.com/1.1.202303022103/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "f18bb4671b11749cc896c0234f11f5dd0db01d9068b9cff165db2101dfb08f5b"
+  },
+  "slack-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/slack.com/1.7.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "a623a38a3be7e3b6bc47e74401b509d4e044025b4ce8eefe611034c7bca1077a"
+  },
+  "sportsdata-io-nfl-scores.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/sportsdata.io/nfl-v3-scores/1.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "224b5dd7035aa53d83e8424d49351041c14490ca6e7fa23c750643d3a0c30ece"
+  },
+  "spotify-web-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/spotify.com/1.0.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "3a652300be23d23f2efc67b03738851be4f99949b05f0fc7f465504dee075594"
+  },
+  "telegram-bot-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/telegram.org/5.0.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "cebab51778f0341333daafbe124bf7944197ca8c09a6b4740f72f1ae84c6c087"
+  },
+  "thetvdb-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/thetvdb.com/3.0.0/swagger.json",
+    "fetched": "2026-09-08",
+    "sha256": "ea15ee031a29174428d4868a36c85c31e7fe4164349b7a09558b8cf4ed2aee7b"
+  },
+  "transport-for-london-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/tfl.gov.uk/v1/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "8ec97a3a03307f0849135f0b69096598fd32a82770ef8cdf10992ab53c57b0b4"
+  },
+  "trello-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/trello.com/1.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "a95a221416a14321bbac3a570dbabaff9ebb83c8707021a9d0496921a856f0b4"
+  },
+  "viacep.yaml": {
+    "origin": "maintainers",
+    "sha256": "6b16941cc720c93219837294adbcbfd03d3ac422fcc69120140c2c7fcb6f211b"
+  },
+  "vimeo-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/vimeo.com/3.4/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "903a5ccd13df36451e3f3855c686cbc4f379b0a5767cbdb47421634af9a7fcc9"
+  },
+  "weatherbit-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/weatherbit.io/2.0.0/swagger.json",
+    "fetched": "2026-09-08",
+    "sha256": "1caec80b548385c52e8c144db46fcd3022f83e3a84d6685f0da53f758d3d9af1"
+  },
+  "wordnik-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/wordnik.com/4.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "c9cc9aed84551df2651fc830c8819a32560f3a53ff6b2afb6171da87b1e905a7"
+  },
+  "xkcd-json-api.json": {
+    "origin": "provider",
+    "url": "https://api.apis.guru/v2/specs/xkcd.com/1.0.0/openapi.json",
+    "fetched": "2026-09-08",
+    "sha256": "7f82ca41360d184f0d72310092eac12df6d51527128c5a60b3d4fa2db43cfe7e"
+  }
+}
