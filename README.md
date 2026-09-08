@@ -243,6 +243,8 @@ corpus/<api>/endpoints/   The documented surface, one YAML per operation
 corpus/<api>/bench.yaml   Per-API investigation defaults (optional)
 runs/<api>/<run>/   RAW OUTPUTS from `lab run`: manifest, interactions, experiments
 evidence/<api>/<run>/     RAW OUTPUTS from `bench run`: manifest, interactions, observations
+                    An object store instead when LAB_S3_BUCKET is set, so a run
+                    outlives the machine that made it (Proposal 0014)
 knowledge/<api>/    DERIVED: artifacts.jsonl, evidence.jsonl, claims.jsonl (append-only)
 reports/            Generated reports
 mock_provider/      A deliberately adversarial API with a deliberately wrong spec

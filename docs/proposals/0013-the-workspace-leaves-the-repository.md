@@ -256,7 +256,7 @@ the same assertion.
 | ~~3~~ | ~~`project`, `saved_request`, `plan` as rows~~ | Shipped, §5.2 |
 | 4 | APIs added in the interface as rows | Materialised to a temporary directory before a run (0010 §3), so the runner keeps one way to read an API |
 | 5 | `bench export` | Export-only, header says so (0010, question 3). Also the escape hatch for step 1's "no more vim". `lab.projects.registry.export_project` is the first piece of it |
-| 6 | **Evidence to object storage** — its own proposal | The runner writes a run to a temporary directory and uploads it whole at close: S3 does not append. The mirror reads manifests from the bucket. Key: `evidence/<workspace>/<api>/<run>/` |
+| ~~6~~ | ~~**Evidence to object storage** — its own proposal~~ | [Proposal 0014](0014-where-the-evidence-lives.md), stages 1 and 2 shipped. The measurement §7 question 3 asked for is its §1: a run is 29.7 KB at the mean, and a year of a hundred people is about fifty cents a month, so there is no retention rule |
 | 7 | Packaging | A `Dockerfile` for web and worker, migrations on start, `bench worker` as the queue entrypoint, and the `qa` pipeline of §4 |
 
 Steps 2 to 4 are each one change of the shape of this one. Step 6 is
@@ -284,3 +284,11 @@ useless before it is dangerous.
    grows without bound, and it decides whether the bucket is a cost line or a
    rounding error. Step 6's proposal should measure it on the existing
    `evidence/` tree before choosing a retention rule.
+
+   **Measured, 2026-09-08**, in [Proposal 0014](0014-where-the-evidence-lives.md)
+   §1: 224 runs, mean 29.7 KB, median 7.7 KB, largest 481.5 KB, and the tail
+   already bounded by the recorder's 512 KB body cap. A hundred people at
+   twenty runs a day is about 21 GB a year — roughly fifty cents a month. **A
+   rounding error**, so no retention rule, no compression and no tiering, and
+   the reason to move evidence is the ephemeral filesystem rather than the
+   bucket.

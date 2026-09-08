@@ -213,15 +213,53 @@ def evidence_root(root: Path) -> Path:
     return root / EVIDENCE_DIRNAME
 
 
-def run_dirs(root: Path, api_id: str) -> list[Path]:
+# The four readers below are the whole surface every caller goes through --
+# thirty-odd sites, four functions -- which is why Proposal 0014 could put a
+# store behind them without touching any of the callers. Each takes what it
+# always took, a directory, and each also takes a
+# :class:`~lab.bench.evidence_store.RunRef` for a run that is in a bucket.
+# Nothing here decides where evidence lives; `evidence_store.store_for` does.
+
+
+def _resolve(run: Any) -> tuple[Any, Any]:
+    """``(store, ref)`` for a run given either way.
+
+    A ``Path`` is a run on this machine's disk, which is what every caller
+    passed before 0014 and what a laptop still passes. A ``RunRef`` carries
+    its own store. One function so no reader has to know which it was handed.
+    """
+    from lab.bench.evidence_store import FilesystemEvidence, RunRef  # noqa: PLC0415
+
+    if isinstance(run, RunRef):
+        store = run.store if getattr(run, "store", None) else None
+        if store is not None:
+            return store, run
+        base = run.directory.parent.parent if run.directory else Path()
+        return FilesystemEvidence(base.parent, base.name), run
+    path = Path(run)
+    return (
+        FilesystemEvidence(path.parent.parent.parent, path.parent.parent.name),
+        RunRef(api_id=path.parent.name, run_id=path.name, directory=path),
+    )
+
+
+def run_dirs(root: Path, api_id: str, store: Any = None) -> list[Any]:
+    """Every run for this API, oldest first.
+
+    Returns directories when evidence is on disk, which is what it always
+    returned and what every caller treats them as -- ``.name`` is the run id,
+    and that is true of a bucket's :class:`RunRef` too.
+    """
+    if store is not None:
+        return store.runs(api_id)
     base = evidence_root(root) / api_id
     if not base.exists():
         return []
     return sorted((p for p in base.iterdir() if p.is_dir()), key=lambda p: p.name)
 
 
-def latest_run(root: Path, api_id: str) -> Path | None:
-    runs = run_dirs(root, api_id)
+def latest_run(root: Path, api_id: str, store: Any = None) -> Any | None:
+    runs = run_dirs(root, api_id, store)
     return runs[-1] if runs else None
 
 
@@ -231,14 +269,28 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text("utf-8").splitlines() if line.strip()]
 
 
-def read_observations(run_dir: Path) -> list[dict[str, Any]]:
-    return read_jsonl(run_dir / "observations.jsonl")
+def _read_lines(run: Any, filename: str) -> list[dict[str, Any]]:
+    if isinstance(run, Path):
+        return read_jsonl(run / filename)
+    from lab.bench.evidence_store import read_jsonl as read_lines  # noqa: PLC0415
+
+    store, ref = _resolve(run)
+    return read_lines(store, ref, filename)
 
 
-def read_interactions(run_dir: Path) -> list[dict[str, Any]]:
-    return read_jsonl(run_dir / "interactions.jsonl")
+def read_observations(run_dir: Any) -> list[dict[str, Any]]:
+    return _read_lines(run_dir, "observations.jsonl")
 
 
-def read_manifest(run_dir: Path) -> dict[str, Any]:
-    path = run_dir / "manifest.json"
-    return json.loads(path.read_text("utf-8")) if path.exists() else {}
+def read_interactions(run_dir: Any) -> list[dict[str, Any]]:
+    return _read_lines(run_dir, "interactions.jsonl")
+
+
+def read_manifest(run_dir: Any) -> dict[str, Any]:
+    if isinstance(run_dir, Path):
+        path = run_dir / "manifest.json"
+        return json.loads(path.read_text("utf-8")) if path.exists() else {}
+    from lab.bench.evidence_store import read_json  # noqa: PLC0415
+
+    store, ref = _resolve(run_dir)
+    return read_json(store, ref, "manifest.json")

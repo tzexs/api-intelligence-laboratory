@@ -58,6 +58,15 @@ class Storage:
     def delete(self, key: str) -> None: ...
     def describe(self) -> str: ...
 
+    def list_keys(self, prefix: str) -> list[str]:
+        """Every key under ``prefix``. One call, however many keys come back.
+
+        Added for the evidence store (Proposal 0014 §5), where a screen that
+        lists runs asks this once per API: a caller that had to ask per run
+        would make a listing slow in a way the filesystem never was.
+        """
+        raise NotImplementedError
+
     def store(
         self, *, workspace_slug: str, filename: str, data: bytes,
         content_type: str | None = None,
@@ -101,6 +110,15 @@ class LocalStorage(Storage):
             path.unlink()
             with contextlib_suppress():
                 shutil.rmtree(path.parent)
+
+    def list_keys(self, prefix: str) -> list[str]:
+        base = self.root / prefix
+        if not base.exists():
+            return []
+        return sorted(
+            f"{prefix}{p.relative_to(base).as_posix()}"
+            for p in base.rglob("*") if p.is_file()
+        )
 
     def describe(self) -> str:
         return f"local files under {self.root}"
@@ -152,6 +170,26 @@ class S3Storage(Storage):
 
     def delete(self, key: str) -> None:
         self._client.delete_object(Bucket=self._bucket, Key=self._key(key))
+
+    def list_keys(self, prefix: str) -> list[str]:
+        """Paginated, because a bucket does not stop at a thousand keys.
+
+        The prefix this is given already narrows to one API's runs, so the
+        common answer is small -- but a customer with a year of them is
+        exactly who would find the un-paginated version truncating silently.
+        """
+        found: list[str] = []
+        token: str | None = None
+        while True:
+            extra = {"ContinuationToken": token} if token else {}
+            page = self._client.list_objects_v2(
+                Bucket=self._bucket, Prefix=self._key(prefix), **extra
+            )
+            cut = len(self._prefix) + 1 if self._prefix else 0
+            found.extend(item["Key"][cut:] for item in page.get("Contents", ()))
+            if not page.get("IsTruncated"):
+                return sorted(found)
+            token = page.get("NextContinuationToken")
 
     def describe(self) -> str:
         where = f"s3://{self._bucket}"
