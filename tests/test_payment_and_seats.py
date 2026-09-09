@@ -116,3 +116,35 @@ def test_the_route_invites_into_the_local_workspace_and_counts(root: Path):
     offer = client.get(body["accept_path"]).json()
     assert offer["email"] == "bob@example.com"
     assert offer["live"] is True
+
+
+# ---------------------------------------------------------------------------
+# From the console, not the shell
+# ---------------------------------------------------------------------------
+
+
+def test_a_payment_is_recorded_and_marked_paid_from_the_console(root: Path):
+    """The laptop's one operator provisions on their own laptop, as they curate its Store."""
+    (root / "corpus").mkdir(exist_ok=True)
+    client = TestClient(create_app(root))
+    created = client.post("/api/platform/payments", json={"slug": "acme", "owner": "Ada@acme.com"})
+    assert created.status_code == 200, created.text
+    assert created.json()["status"] == "pending"
+    assert created.json()["seat_limit"] == 3
+
+    paid = client.post(f"/api/platform/payments/{created.json()['id']}/mark-paid")
+    assert paid.status_code == 200, paid.text
+    body = paid.json()
+    assert body["status"] == "paid"
+    assert body["workspace"] == "acme-default"
+    token = body["owner_invitation"]["token"]
+    assert body["owner_invitation"]["accept_path"] == f"/api/invitations/{token}"
+    # The token opens the door it was made for.
+    offer = client.get(f"/api/invitations/{token}").json()
+    assert (offer["email"], offer["role"], offer["live"]) == ("ada@acme.com", "owner", True)
+
+    listed = client.get("/api/platform/payments").json()["payments"]
+    assert [p["status"] for p in listed] == ["paid"]
+    again = client.post(f"/api/platform/payments/{created.json()['id']}/mark-paid")
+    assert again.status_code == 409
+    assert "already paid" in again.text

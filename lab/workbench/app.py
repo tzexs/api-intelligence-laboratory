@@ -182,6 +182,15 @@ class CreateApiPayload(BaseModel):
     selected_endpoints: list[str] | None = None
 
 
+class PaymentPayload(BaseModel):
+    """What was bought, for whom. Fifty cents, an owner and two seats, by default."""
+
+    slug: str
+    owner: str
+    seats: int = Field(default=3, ge=1, le=50)
+    amount_cents: int = Field(default=50, ge=0)
+
+
 class InvitePayload(BaseModel):
     """An address and what it becomes. No password: they choose one on arrival."""
 
@@ -642,6 +651,23 @@ def _require_a_database_driver() -> None:
             "`uv sync` carries it (see the `app` dependency group); a narrower "
             "install needs `uv sync --extra db`."
         ) from exc
+
+
+def _payment_json(row: Any) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "organisation_slug": row.organisation_slug,
+        "owner_email": row.owner_email,
+        "plan_key": row.plan_key,
+        "amount_cents": row.amount_cents,
+        "currency": row.currency,
+        "seat_limit": row.seat_limit,
+        "status": row.status,
+        "provider": row.provider,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "paid_at": row.paid_at.isoformat() if row.paid_at else None,
+        "organisation_id": row.organisation_id,
+    }
 
 
 def create_app(root: Path | None = None) -> FastAPI:
@@ -1698,6 +1724,79 @@ def create_app(root: Path | None = None) -> FastAPI:
             for slug, name, created, workspaces, members in rows
         ]}
 
+    @app.get("/api/platform/payments")
+    def platform_payments() -> dict[str, Any]:
+        """Every payment, pending and paid, with the organisation it made."""
+        from sqlalchemy import select
+
+        from lab.db.engine import session_scope
+        from lab.db.models import Payment
+
+        with session_scope(_platform_engine()) as session:
+            rows = session.execute(select(Payment).order_by(Payment.id.desc())).scalars().all()
+            return {"payments": [_payment_json(r) for r in rows]}
+
+    @app.post("/api/platform/payments")
+    def platform_payment_create(payload: PaymentPayload) -> dict[str, Any]:
+        """Record a payment as pending: what a checkout session will do, by hand."""
+        from lab.db.engine import session_scope
+        from lab.db.models import Payment
+
+        with session_scope(_platform_engine()) as session:
+            row = Payment(
+                organisation_slug=payload.slug.strip().lower(),
+                owner_email=payload.owner.strip().lower(),
+                plan_key="trial", amount_cents=payload.amount_cents,
+                seat_limit=payload.seats,
+            )
+            session.add(row)
+            session.flush()
+            return _payment_json(row)
+
+    @app.post("/api/platform/payments/{payment_id}/mark-paid")
+    def platform_payment_mark_paid(payment_id: int, request: Request) -> dict[str, Any]:
+        """Do what the webhook will: mark it paid, and provision the tenant.
+
+        The same `provision` as `bench db tenant create` and `payment
+        mark-paid`. The owner's invitation token comes back once, in this
+        response, and is not stored -- hand it over.
+        """
+        from datetime import UTC, datetime
+
+        from lab.access import tenants
+        from lab.db.engine import session_scope
+        from lab.db.models import PAYMENT_PAID, PAYMENT_PENDING, Payment
+
+        user = signed_in(request)
+        actor = getattr(user, "id", None) or "local-operator"
+        with session_scope(_platform_engine()) as session:
+            row = session.get(Payment, payment_id)
+            if row is None:
+                raise HTTPException(404, f"no payment {payment_id}")
+            if row.status != PAYMENT_PENDING:
+                raise HTTPException(409, f"payment {payment_id} is already {row.status}")
+            try:
+                made = tenants.provision(
+                    session, slug=row.organisation_slug, owner=row.owner_email,
+                    actor=str(actor), seat_limit=row.seat_limit,
+                )
+            except tenants.TenantError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            row.status = PAYMENT_PAID
+            row.paid_at = datetime.now(UTC)
+            row.organisation_id = made.organisation_id
+            session.flush()
+            return {
+                **_payment_json(row),
+                "workspace": made.workspace_slug,
+                "owner_invitation": {
+                    "email": made.owner_email,
+                    "token": made.token,
+                    "accept_path": f"/api/invitations/{made.token}",
+                    "expires_at": made.expires_at.isoformat(),
+                },
+            }
+
     @app.get("/api/platform/access")
     def platform_access() -> dict[str, Any]:
         """Who has been let into which customer, until when, and why.
@@ -2408,6 +2507,11 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.create_ingestion_plan(
             project_id, payload.model_dump(), user=signed_in(request)
         )
+
+    @app.post("/api/projects/{project_id}/ingestion-plans/example")
+    def seed_example_plan(project_id: str, request: Request) -> dict[str, Any]:
+        """Seed the CasePortal chain of Proposal 0017 §4 into this project."""
+        return workbench.seed_example_plan(project_id, user=signed_in(request))
 
     @app.post("/api/projects/{project_id}/ingestion-plans/{plan_id}/resolve")
     def resolve_ingestion_plan(project_id: str, plan_id: str) -> dict[str, Any]:

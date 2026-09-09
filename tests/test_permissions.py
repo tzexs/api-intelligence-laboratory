@@ -93,11 +93,14 @@ def test_no_workspace_role_decides_what_the_store_offers():
     assert P.CURATE_STORE not in platform_capabilities_for(None)
 
 
-def test_the_local_operator_curates_the_store_and_nothing_else_on_the_platform():
+def test_the_local_operator_holds_the_store_and_the_laptops_estate():
     """No account anywhere is somebody on their own laptop: the Store there is
     theirs, the estate is still nobody's to administer."""
     held = platform_capabilities_for(None, unauthenticated_operator=True)
-    assert held == frozenset({P.CURATE_STORE})
+    # The Store, and the estate of the laptop itself (Proposal 0017 (a)): what is
+    # on one's own laptop is one's own to provision. Never a grant into a customer.
+    assert held == frozenset({P.CURATE_STORE, P.VIEW_ESTATE, P.PROVISION_TENANT})
+    assert P.GRANT_ACCESS not in held
 
 
 def test_what_owner_has_that_admin_does_not():
@@ -201,6 +204,9 @@ def test_no_account_anywhere_means_one_local_operator():
         ("POST", "/api/apis/x/endpoints/y/execute", Capability.EXECUTE),
         ("POST", "/api/apis/x/test", Capability.EXECUTE),
         ("POST", "/api/projects/p/ingestion-plans/x/resolve", Capability.PLAN),
+        ("POST", "/api/platform/payments", P.PROVISION_TENANT),
+        ("POST", "/api/platform/payments/3/mark-paid", P.PROVISION_TENANT),
+        ("GET", "/api/platform/payments", P.VIEW_ESTATE),
         # Looks like a read; runs SQL on the customer's warehouse.
         ("POST", "/api/datasets/d1/preview", Capability.EXECUTE),
         ("POST", "/api/projects/p/plans/x/run", Capability.EXECUTE),
@@ -348,13 +354,13 @@ def test_the_console_routes_refuse_somebody_who_works_for_a_customer(tmp_path):
         assert "work for a customer" in refused.json()["detail"]
 
 
-def test_the_console_is_not_open_to_the_local_operator(tmp_path):
-    """The "no accounts, one local operator" door is about a workspace.
+def test_the_console_of_a_laptop_is_its_operators(tmp_path):
+    """The "no accounts, one local operator" door reaches the laptop's estate.
 
-    An installation with nobody in it is somebody on their own laptop, and there
-    is no estate for them to administer. A platform route is answered by a
-    platform role or by nobody — never by the fallback that makes `bench serve`
-    usable without ceremony.
+    An installation with nobody in it is somebody on their own laptop, and the
+    estate on it -- the organisations it provisions, the payments it records --
+    is theirs, for the reason the Store on it is (Proposal 0017 (a)). What stays
+    closed is a grant into a customer: that is what somebody *else* records.
     """
     from fastapi.testclient import TestClient
 
@@ -362,4 +368,5 @@ def test_the_console_is_not_open_to_the_local_operator(tmp_path):
 
     client = TestClient(create_app(tmp_path))
     assert client.get("/api/apis").status_code == 200, "the local door should be open"
-    assert client.get("/api/platform/organisations").status_code == 401
+    assert client.get("/api/platform/organisations").status_code == 200
+    assert client.get("/api/platform/payments").status_code == 200

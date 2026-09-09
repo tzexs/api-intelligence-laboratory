@@ -152,7 +152,8 @@ def test_a_non_http_url_is_refused(url: str):
 def test_an_unreachable_url_is_refused_readably():
     with respx.mock:
         respx.get(f"{SPEC_HOST}/gone").mock(return_value=httpx.Response(404))
-        with pytest.raises(DiscoveryError, match="could not fetch"):
+        # Said for the person who typed it: the host answers, the path does not.
+        with pytest.raises(DiscoveryError, match="nothing is at .*/gone \\(404\\)"):
             fetch_spec(f"{SPEC_HOST}/gone")
 
 

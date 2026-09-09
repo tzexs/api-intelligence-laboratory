@@ -81,6 +81,8 @@ RULES: tuple[Rule, ...] = (
     # Above everything else, because `/api/platform/...` must never fall through
     # to a workspace rule. A platform route is answered by a platform role or by
     # nobody.
+    # Recording a payment and marking it paid is provisioning a customer.
+    _rule(W, "platform/payments", PlatformCapability.PROVISION_TENANT),
     _rule(ANY, "platform", PlatformCapability.VIEW_ESTATE),
 
     # -- the acts that reach somebody else's system ------------------------

@@ -212,9 +212,15 @@ PLATFORM_CAPABILITIES: dict[str, frozenset[PlatformCapability]] = {
     }),
 }
 
-#: What the local operator may do to the platform when no account exists. Only
-#: the Store: the estate is still nobody's to administer from a laptop.
-LOCAL_OPERATOR_PLATFORM: frozenset[PlatformCapability] = frozenset({_P.CURATE_STORE})
+#: What the local operator may do to the platform when no account exists. The
+#: Store, and -- since Proposal 0017 (a) -- the estate of that laptop: seeing
+#: it, and provisioning a customer on it. The argument is the one that opened
+#: the Store: an installation with nobody in it is somebody on their own
+#: laptop, and what is on that laptop is theirs. Granting access into a
+#: customer stays closed, because a grant is what somebody *else* records.
+LOCAL_OPERATOR_PLATFORM: frozenset[PlatformCapability] = frozenset(
+    {_P.CURATE_STORE, _P.VIEW_ESTATE, _P.PROVISION_TENANT}
+)
 
 
 def platform_capabilities_for(
