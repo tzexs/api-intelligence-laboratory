@@ -257,12 +257,21 @@ the same assertion.
 | 4 | APIs added in the interface as rows | Materialised to a temporary directory before a run (0010 §3), so the runner keeps one way to read an API |
 | 5 | `bench export` | Export-only, header says so (0010, question 3). Also the escape hatch for step 1's "no more vim". `lab.projects.registry.export_project` is the first piece of it |
 | ~~6~~ | ~~**Evidence to object storage** — its own proposal~~ | [Proposal 0014](0014-where-the-evidence-lives.md), stages 1 and 2 shipped. The measurement §7 question 3 asked for is its §1: a run is 29.7 KB at the mean, and a year of a hundred people is about fifty cents a month, so there is no retention rule |
-| 7 | Packaging | A `Dockerfile` for web and worker, migrations on start, `bench worker` as the queue entrypoint, and the `qa` pipeline of §4 |
+| 7 | Packaging — **done 2026-09-09** | `Dockerfile` and `bin/container-start`: the schema is brought to head *before* anything serves, so a rolling deploy cannot put a new image in front of an old database, and a container with no `LAB_DATABASE_URL` refuses by name rather than falling back to a SQLite file it would lose on the next deploy. CI builds the image on every change and proves it migrates an empty PostgreSQL and answers `/api/health` — built is not runnable, and a Dockerfile that only builds on release day breaks on release day. **No worker**: the plan named `bench worker`, and nothing is enqueued today, so the image has one process until there is work for a second. **No deploy step**: pushing needs a registry and a subscription, which are the owner's; when `qa` exists it is added to that job and nothing above it changes. `deploy/azure-container-apps.md` is the other side of it |
 
 Steps 2 to 4 are each one change of the shape of this one. Step 6 is
 independent of them and could go first if an ephemeral filesystem forces it;
 it is after them only because a second instance with no workspace objects is
 useless before it is dangerous.
+
+*Step 7 found one thing this table did not anticipate.* §4 says the bytes go to
+"a bucket", and the object store spoke S3 only — which Azure Blob is not, and no
+endpoint URL could make it. `lab.platform.storage` now has two implementations
+behind its five methods, chosen by which of `LAB_S3_BUCKET` and
+`LAB_AZURE_BLOB_CONTAINER` is set, and refusing an installation that sets both.
+Azurite joins `compose.yaml` beside MinIO for the same reason MinIO is there: an
+interface with two implementations is a promise that they behave alike, and the
+only way to keep it is to run one set of tests through both.
 
 ---
 

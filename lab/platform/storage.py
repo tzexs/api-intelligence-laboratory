@@ -1,4 +1,4 @@
-"""Where uploaded files live: S3 when configured, the filesystem when not.
+"""Where uploaded files live: an object store when configured, files when not.
 
 The immediate use is API documentation somebody attaches — the thing a model
 will eventually read to propose an API. The AI half does not exist yet, and this
@@ -14,6 +14,14 @@ already has, and the reason the key carries the digest rather than a name. The
 
 **The bytes are never in PostgreSQL.** A row names where they are, the way every
 credential in this schema is named rather than copied.
+
+**Two clouds, one interface.** :class:`S3Storage` speaks S3 -- and, through
+``endpoint_url``, anything S3-compatible, which is how the tests run against
+MinIO. :class:`AzureBlobStorage` speaks Azure Blob, which has no S3 API and
+therefore could not be reached through the first one at all. Five methods
+separate them, so the rest of Forge API never learns which is underneath: the
+evidence tree and the document store both ask :func:`storage_for` and get
+whichever this installation configured.
 """
 
 from __future__ import annotations
@@ -198,9 +206,116 @@ class S3Storage(Storage):
         return f"{where} via {self._endpoint}" if self._endpoint else where
 
 
+class AzureBlobStorage(Storage):
+    """The Azure one. Azure Blob has no S3 API, so it cannot be an endpoint URL.
+
+    Authenticated by ``DefaultAzureCredential`` when given an account URL --
+    which on Container Apps is the managed identity, so nothing about this
+    installation's storage is a secret anybody has to hold. A connection string
+    is accepted too, for a laptop and for Azurite; it is a credential, so it is
+    read from the environment and never written anywhere.
+    """
+
+    def __init__(
+        self,
+        container: str,
+        prefix: str = "",
+        account_url: str | None = None,
+        connection_string: str | None = None,
+    ) -> None:
+        try:
+            from azure.storage.blob import BlobServiceClient  # noqa: PLC0415
+        except ImportError as exc:  # pragma: no cover - depends on install
+            raise RuntimeError(
+                "LAB_AZURE_BLOB_CONTAINER is set but azure-storage-blob is not "
+                "installed: uv sync --extra azure"
+            ) from exc
+
+        if connection_string:
+            service = BlobServiceClient.from_connection_string(connection_string)
+        elif account_url:
+            try:
+                from azure.identity import DefaultAzureCredential  # noqa: PLC0415
+            except ImportError as exc:  # pragma: no cover
+                raise RuntimeError(
+                    "an account URL needs azure-identity: uv sync --extra azure"
+                ) from exc
+            service = BlobServiceClient(account_url, credential=DefaultAzureCredential())
+        else:
+            raise RuntimeError(
+                "LAB_AZURE_BLOB_CONTAINER is set but neither "
+                "LAB_AZURE_STORAGE_ACCOUNT_URL nor LAB_AZURE_STORAGE_CONNECTION_STRING "
+                "is. One says which account, and the second is only for a laptop."
+            )
+        self._container = service.get_container_client(container)
+        self._name = container
+        self._prefix = prefix.strip("/")
+        self._account_url = account_url
+
+    def _key(self, key: str) -> str:
+        return f"{self._prefix}/{key}" if self._prefix else key
+
+    def put(self, key: str, data: bytes, content_type: str | None = None) -> None:
+        from azure.storage.blob import ContentSettings  # noqa: PLC0415
+
+        self._container.upload_blob(
+            name=self._key(key), data=data, overwrite=True,
+            content_settings=ContentSettings(content_type=content_type)
+            if content_type else None,
+        )
+
+    def get(self, key: str) -> bytes:
+        return self._container.download_blob(self._key(key)).readall()
+
+    def delete(self, key: str) -> None:
+        self._container.delete_blob(self._key(key))
+
+    def list_keys(self, prefix: str) -> list[str]:
+        """Paginated by the SDK's iterator, for the reason S3's is paginated here."""
+        cut = len(self._prefix) + 1 if self._prefix else 0
+        return sorted(
+            blob.name[cut:]
+            for blob in self._container.list_blobs(name_starts_with=self._key(prefix))
+        )
+
+    def describe(self) -> str:
+        where = f"azure-blob://{self._name}"
+        if self._prefix:
+            where = f"{where}/{self._prefix}"
+        return f"{where} at {self._account_url}" if self._account_url else where
+
+
+def storage_configured() -> bool:
+    """Whether this installation keeps objects somewhere other than the disk.
+
+    Asked by the evidence store before it uploads a run. One question with one
+    answer, so "where do documents go" and "where does evidence go" cannot
+    drift apart on an installation that configured only one of them.
+    """
+    return bool(
+        os.environ.get("LAB_S3_BUCKET") or os.environ.get("LAB_AZURE_BLOB_CONTAINER")
+    )
+
+
 def storage_for(root: Path | None = None) -> Storage:
-    """S3 when a bucket is named, files beside the workspace when not."""
+    """The configured object store, or files beside the workspace when none is."""
     bucket = os.environ.get("LAB_S3_BUCKET")
+    container = os.environ.get("LAB_AZURE_BLOB_CONTAINER")
+    if bucket and container:
+        # Refused rather than resolved by precedence. Two stores configured is
+        # somebody mid-migration, and quietly picking one scatters half a
+        # workspace's evidence into a bucket nobody goes on to read.
+        raise RuntimeError(
+            "both LAB_S3_BUCKET and LAB_AZURE_BLOB_CONTAINER are set. Objects go to "
+            "one store; unset whichever this installation is not using."
+        )
+    if container:
+        return AzureBlobStorage(
+            container,
+            os.environ.get("LAB_AZURE_BLOB_PREFIX", ""),
+            os.environ.get("LAB_AZURE_STORAGE_ACCOUNT_URL") or None,
+            os.environ.get("LAB_AZURE_STORAGE_CONNECTION_STRING") or None,
+        )
     if bucket:
         return S3Storage(
             bucket,
@@ -211,6 +326,6 @@ def storage_for(root: Path | None = None) -> Storage:
 
 
 __all__ = [
-    "LocalStorage", "S3Storage", "Storage", "Stored", "digest", "key_for",
-    "storage_for",
+    "AzureBlobStorage", "LocalStorage", "S3Storage", "Storage", "Stored", "digest",
+    "key_for", "storage_configured", "storage_for",
 ]

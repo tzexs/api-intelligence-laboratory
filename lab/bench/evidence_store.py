@@ -33,7 +33,6 @@ first read.
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -51,8 +50,16 @@ EVIDENCE_PREFIX = "evidence"
 
 
 def configured() -> bool:
-    """Whether a bucket is meant to hold evidence on this install."""
-    return bool(os.environ.get("LAB_S3_BUCKET"))
+    """Whether an object store is meant to hold evidence on this install.
+
+    Asks :func:`lab.platform.storage.storage_configured` rather than reading a
+    variable of its own: an installation on Azure sets a container and no
+    bucket, and evidence that silently kept going to a disk nobody backs up
+    would be the worst possible way to find that out.
+    """
+    from lab.platform.storage import storage_configured  # noqa: PLC0415
+
+    return storage_configured()
 
 
 def key_for(workspace: str, api_id: str, run_id: str, filename: str) -> str:

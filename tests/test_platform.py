@@ -23,10 +23,28 @@ import pytest
 
 from lab.platform.cache import InMemoryCache, RedisCache, cache_for
 from lab.platform.queue import InProcessQueue, RedisQueue, queue_for
-from lab.platform.storage import LocalStorage, S3Storage, digest, key_for, storage_for
+from lab.platform.storage import (
+    AzureBlobStorage,
+    LocalStorage,
+    S3Storage,
+    digest,
+    key_for,
+    storage_configured,
+    storage_for,
+)
 
 REDIS_URL = os.environ.get("LAB_TEST_REDIS_URL")
 S3_ENDPOINT = os.environ.get("LAB_TEST_S3_ENDPOINT")
+#: Azurite's own development account, published by Microsoft and identical on
+#: every machine. It is a fixture credential in the sense `lab:lab` is one for
+#: the compose PostgreSQL: there is nothing behind it to protect.
+AZURITE_URL = os.environ.get("LAB_TEST_AZURITE_URL")
+AZURITE_CONNECTION = (
+    "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;"
+    "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;"
+    f"BlobEndpoint={AZURITE_URL}/devstoreaccount1;"
+)
+AZURE_CONTAINER = os.environ.get("LAB_TEST_AZURE_CONTAINER", "forge-test")
 S3_BUCKET = os.environ.get("LAB_TEST_S3_BUCKET", "forge-test")
 
 
@@ -102,8 +120,25 @@ def test_describe_never_leaks_the_password():
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture(params=["local", "s3"])
+@pytest.fixture(params=["local", "s3", "azure"])
 def storage(request, tmp_path):
+    """One set of assertions, three backends.
+
+    Parametrised rather than duplicated on purpose: an interface with two
+    implementations is a promise that they behave alike, and the only way to
+    keep that promise is to run the same tests through both. Azure Blob has no
+    S3 API, so MinIO cannot stand in for it -- Azurite is a second server for a
+    second implementation, and skipping when it is absent keeps the suite
+    runnable on a machine with nothing installed.
+    """
+    if request.param == "azure":
+        if not AZURITE_URL:
+            pytest.skip("no LAB_TEST_AZURITE_URL; see compose.yaml")
+        store = AzureBlobStorage(
+            AZURE_CONTAINER, prefix="tests", connection_string=AZURITE_CONNECTION)
+        with __import__("contextlib").suppress(Exception):
+            store._container.create_container()  # noqa: SLF001
+        return store
     if request.param == "s3":
         if not S3_ENDPOINT:
             pytest.skip("no LAB_TEST_S3_ENDPOINT; see compose.yaml")
@@ -207,3 +242,44 @@ def test_queue_for_follows_the_cache(monkeypatch):
     monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.delenv("LAB_REDIS_URL", raising=False)
     assert isinstance(queue_for(), InProcessQueue)
+
+
+# ---------------------------------------------------------------------------
+# Which store an installation uses, and the one it must not use two of
+# ---------------------------------------------------------------------------
+
+
+def test_an_azure_container_selects_the_azure_backend(monkeypatch, tmp_path):
+    monkeypatch.delenv("LAB_S3_BUCKET", raising=False)
+    monkeypatch.setenv("LAB_AZURE_BLOB_CONTAINER", "evidence")
+    monkeypatch.setenv("LAB_AZURE_STORAGE_CONNECTION_STRING", AZURITE_CONNECTION)
+    assert storage_configured() is True
+    assert isinstance(storage_for(tmp_path), AzureBlobStorage)
+
+
+def test_two_stores_configured_is_refused_rather_than_resolved(monkeypatch, tmp_path):
+    """Somebody mid-migration. Picking one would scatter half a workspace."""
+    monkeypatch.setenv("LAB_S3_BUCKET", "forge")
+    monkeypatch.setenv("LAB_AZURE_BLOB_CONTAINER", "forge")
+    with pytest.raises(RuntimeError, match="Objects go to one store"):
+        storage_for(tmp_path)
+
+
+def test_an_azure_container_with_no_account_says_which_half_is_missing(monkeypatch):
+    monkeypatch.delenv("LAB_S3_BUCKET", raising=False)
+    monkeypatch.delenv("LAB_AZURE_STORAGE_ACCOUNT_URL", raising=False)
+    monkeypatch.delenv("LAB_AZURE_STORAGE_CONNECTION_STRING", raising=False)
+    monkeypatch.setenv("LAB_AZURE_BLOB_CONTAINER", "evidence")
+    with pytest.raises(RuntimeError, match="LAB_AZURE_STORAGE_ACCOUNT_URL"):
+        storage_for(None)
+
+
+def test_evidence_follows_the_same_answer(monkeypatch):
+    """An installation on Azure must not silently keep evidence on a disk."""
+    from lab.bench import evidence_store
+
+    monkeypatch.delenv("LAB_S3_BUCKET", raising=False)
+    monkeypatch.delenv("LAB_AZURE_BLOB_CONTAINER", raising=False)
+    assert evidence_store.configured() is False
+    monkeypatch.setenv("LAB_AZURE_BLOB_CONTAINER", "evidence")
+    assert evidence_store.configured() is True
