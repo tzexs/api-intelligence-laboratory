@@ -7,13 +7,21 @@
 #   contains   the application, its locked dependencies, and the corpus — the
 #              research APIs are part of what this build *is*, and an image
 #              that fetched them at start would be a different program on
-#              Tuesday.
+#              Tuesday. Every optional dependency a deployment can *configure*
+#              is installed: `REDIS_URL` set against an image without the redis
+#              package is a crash on a variable the deploy guide asks for, and
+#              an install-time choice is the wrong place to make a runtime one.
 #   does not   any workspace, any database, any credential, any bucket. Those
 #              are addresses in the environment, and the process reads them
 #              once at start. There is no default that reaches a real service.
 #
+# One image, two roles (`FORGE_ROLE`): the web process, and the worker that
+# drains the run queue. Two images would be two things to keep in step for one
+# codebase's sake.
+#
 # Build:  docker build -t forge-api .
 # Run:    docker run -p 8765:8765 -e LAB_DATABASE_URL=... forge-api
+# Worker: docker run -e FORGE_ROLE=worker -e LAB_DATABASE_URL=... -e REDIS_URL=... forge-api
 
 FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim AS build
 
@@ -30,12 +38,14 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-install-project --no-dev \
-      --extra workbench --extra db --extra postgres --extra azure --extra s3
+      --extra workbench --extra db --extra postgres --extra azure --extra s3 \
+      --extra redis
 
 COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev \
-      --extra workbench --extra db --extra postgres --extra azure --extra s3
+      --extra workbench --extra db --extra postgres --extra azure --extra s3 \
+      --extra redis
 
 
 FROM python:3.13-slim-bookworm AS runtime

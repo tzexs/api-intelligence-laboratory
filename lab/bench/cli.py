@@ -796,6 +796,7 @@ def queue_enqueue(
 @queue_app.command("work")
 def queue_work(
     once: bool = typer.Option(False, "--once", help="Drain what is there and stop."),
+    poll: float = typer.Option(5.0, "--poll", help="Seconds to wait when idle."),
     root: str = RootOpt,
     url: str = typer.Option(None, "--url"),
 ) -> None:
@@ -803,9 +804,18 @@ def queue_work(
 
     Claiming is a conditional UPDATE, so two workers against one queue is safe:
     the loser's statement matches no row and it moves on. Stranded runs — taken
-    by a worker that died — are swept back before each pass, which is the reason
-    the row is the record rather than the queue.
+    by a worker that died — are swept back, which is the reason the row is the
+    record rather than the queue.
+
+    **Without ``--once`` this does not return.** That is what the flag has always
+    said and what the loop did not do: it drained and stopped either way, which
+    made a container running it exit a second after starting and look healthy
+    doing it. Idle now means wait ``--poll`` seconds and look again, and sweep
+    stranded runs while nothing else is happening — the cheapest moment to do
+    it, and the one where a worker that died is most likely to be noticed.
     """
+    import time
+
     from lab.db.engine import session_scope
     from lab.platform.cache import cache_for
     from lab.platform.queue import queue_for
@@ -816,10 +826,13 @@ def queue_work(
     run_queue = queue_for(cache_for())
     typer.secho(f"worker on {run_queue.describe()}", bold=True)
 
-    with session_scope(engine) as session:
-        recovered = requeue_stranded(session, run_queue)
-    if recovered:
-        typer.echo(f"  put back {recovered} stranded run(s)")
+    def sweep() -> None:
+        with session_scope(engine) as session:
+            recovered = requeue_stranded(session, run_queue)
+        if recovered:
+            typer.echo(f"  put back {recovered} stranded run(s)")
+
+    sweep()
 
     from lab.workbench.service import Workbench  # noqa: PLC0415
 
@@ -828,24 +841,29 @@ def queue_work(
     while True:
         with session_scope(engine) as session:
             run = claim(session, run_queue)
-            if run is None:
-                break
-            typer.echo(f"  {describe(run)}")
-            try:
-                if not run.plan_key:
-                    raise RuntimeError(
-                        "this run names no plan, and a worker executes plans. "
-                        "Endpoint runs are still executed inline by the caller."
-                    )
-                workbench.run_plan(run.project_key, run.plan_key, mode="append")
-                finish(session, run)
-                typer.secho("    ok", fg=typer.colors.GREEN)
-            except Exception as exc:  # noqa: BLE001 - the failure is the record
-                finish(session, run, error=str(exc))
-                typer.secho(f"    failed: {exc}", fg=typer.colors.YELLOW)
-            done += 1
-        if not once and done > 1000:  # pragma: no cover - a long-running loop
+            if run is not None:
+                typer.echo(f"  {describe(run)}")
+                try:
+                    if not run.plan_key:
+                        raise RuntimeError(
+                            "this run names no plan, and a worker executes plans. "
+                            "Endpoint runs are still executed inline by the caller."
+                        )
+                    workbench.run_plan(run.project_key, run.plan_key, mode="append")
+                    finish(session, run)
+                    typer.secho("    ok", fg=typer.colors.GREEN)
+                except Exception as exc:  # noqa: BLE001 - the failure is the record
+                    finish(session, run, error=str(exc))
+                    typer.secho(f"    failed: {exc}", fg=typer.colors.YELLOW)
+                done += 1
+        if run is not None:
+            continue
+        if once:
             break
+        # Idle, and outside the session: sleeping with a transaction open holds
+        # a connection for nothing, and an idle worker holds one for hours.
+        time.sleep(poll)
+        sweep()
 
     typer.echo(f"  {done} run(s) this pass")
 
@@ -979,6 +997,61 @@ def db_upgrade(
     typer.echo(f"  to     {after}{'  (head)' if after == head else ''}")
     if after == before:
         typer.echo("  already there; nothing was run")
+
+
+@db.command("revision")
+def db_revision(
+    quiet: bool = typer.Option(
+        False, "--quiet", help="Say nothing; the exit code is the answer."
+    ),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url", help="Overrides LAB_DATABASE_URL."),
+) -> None:
+    """Where this database is, and whether that is where the code expects it.
+
+    Exits 0 when the schema is at head and non-zero otherwise, so it can be
+    asked rather than read: the worker container waits on `--quiet` before it
+    claims a run, because a worker that started against a half-migrated
+    database would take work it cannot execute.
+
+    It changes nothing. `db upgrade` is the one that moves a schema, and only
+    the web role runs it -- two processes racing for one migration lock is a
+    deployment failure with a confusing message.
+    """
+    from lab.db.engine import DatabaseUnavailable, database_url
+    from lab.db.migrate import current_revision, head_revision
+
+    base = _root(root)
+    target = url or database_url(base)
+    try:
+        engine = _database(base, url)
+        here = current_revision(engine)
+        wanted = head_revision()
+    except DatabaseUnavailable as exc:
+        if not quiet:
+            typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+    except Exception as exc:
+        if not quiet:
+            typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+
+    if quiet:
+        raise typer.Exit(0 if here == wanted else 1)
+
+    typer.secho(_shown(target), bold=True)
+    typer.echo(f"  at     {here or 'nothing — no revision recorded'}")
+    typer.echo(f"  head   {wanted}")
+    if here == wanted:
+        typer.secho("  the schema is where the code expects it", fg=typer.colors.GREEN)
+        return
+    typer.secho(
+        f"  {'behind' if here else 'empty'}: run `bench db upgrade`. In a deployment "
+        f"the web role does that on start, so this usually means it has not come up "
+        f"yet.",
+        fg=typer.colors.YELLOW,
+    )
+    raise typer.Exit(1)
 
 
 @db.command("stamp")

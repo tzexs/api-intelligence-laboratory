@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# What happens between a container starting and it answering a request.
+# What happens between a container starting and it doing its job.
 #
-# Two steps, and the order is the point: the schema is brought to head *before*
-# anything serves, so a rolling deploy cannot put a new image in front of an old
-# database and answer half its routes. `bench db upgrade` is idempotent, so
-# every replica running it is a no-op after the first.
+# One image, two roles. `FORGE_ROLE=web` (the default) serves; `worker` drains
+# the run queue. Two images would be two things to keep in step for one
+# codebase's sake, and 0013 §4's rule — one image, three configurations — says
+# the difference belongs in the environment.
 #
 # It is deliberately not `bin/serve`: that script is for a laptop — it installs
 # dependencies, reads .env.local, and picks a port for a person. Here the
@@ -12,6 +12,7 @@
 # port is the platform's to choose.
 set -euo pipefail
 
+role="${FORGE_ROLE:-web}"
 port="${PORT:-8765}"
 
 if [ -z "${LAB_DATABASE_URL:-}" ]; then
@@ -24,12 +25,47 @@ if [ -z "${LAB_DATABASE_URL:-}" ]; then
   exit 1
 fi
 
-echo "container-start: bringing the schema to head"
-bench db upgrade
+case "$role" in
+  web)
+    # Before anything serves, and only here. `bench db upgrade` is idempotent,
+    # so every replica running it is a no-op after the first; doing it before
+    # the first request is what stops a rolling deploy putting a new image in
+    # front of an old schema.
+    echo "container-start: bringing the schema to head"
+    bench db upgrade
 
-# Bound to every interface on purpose, and only here: `bench serve` defaults to
-# 127.0.0.1 so that running it on a laptop does not put somebody's corpus on
-# their office network. Inside a container the platform's ingress is the only
-# thing that can reach this port.
-echo "container-start: serving on 0.0.0.0:${port}"
-exec bench serve --host 0.0.0.0 --port "${port}"
+    # Bound to every interface on purpose, and only in a container: `bench
+    # serve` defaults to 127.0.0.1 so that running it on a laptop does not put
+    # somebody's corpus on their office network. Here the platform's ingress is
+    # the only thing that can reach this port.
+    echo "container-start: serving on 0.0.0.0:${port}"
+    exec bench serve --host 0.0.0.0 --port "${port}"
+    ;;
+
+  worker)
+    # The worker does not migrate. Two processes running `alembic upgrade` at
+    # the same moment is a race for one lock, and the web role already does it
+    # — so this waits for the schema the web put there rather than competing
+    # to put it there itself. A worker that started against a half-migrated
+    # database would claim runs it cannot execute.
+    echo "container-start: waiting for the schema to reach head"
+    for attempt in $(seq 1 60); do
+      if bench db revision --quiet 2>/dev/null; then
+        break
+      fi
+      if [ "$attempt" -eq 60 ]; then
+        echo "container-start: the schema is still not at head after 5 minutes." >&2
+        echo "  A worker does not migrate; the web role does. Check that it started." >&2
+        exit 1
+      fi
+      sleep 5
+    done
+    echo "container-start: draining the run queue"
+    exec bench queue work
+    ;;
+
+  *)
+    echo "container-start: unknown FORGE_ROLE '${role}'; known: web, worker" >&2
+    exit 1
+    ;;
+esac

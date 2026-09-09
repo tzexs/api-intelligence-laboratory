@@ -180,3 +180,56 @@ def test_describe_says_what_it_is_about_to_do(workspace):
     engine, wid = workspace
     line = describe(_run(wid, "run-x", plan_key="nightly-load"))
     assert "run-x" in line and "nightly-load" in line and "scheduled" in line
+
+
+# ---------------------------------------------------------------------------
+# The command a container runs — Proposal 0013 step 7
+# ---------------------------------------------------------------------------
+
+
+def test_once_drains_what_is_there_and_stops(tmp_path, monkeypatch):
+    """What `--once` has always promised, and what it now alone does."""
+    from typer.testing import CliRunner
+
+    from lab.bench.cli import app
+
+    monkeypatch.setenv("LAB_WORKBENCH_ROOT", str(tmp_path))
+    url = f"sqlite:///{(tmp_path / 'w.sqlite3').resolve()}"
+    create_all(engine_for(tmp_path, url=url))
+
+    result = CliRunner().invoke(
+        app, ["queue", "work", "--once", "--root", str(tmp_path), "--url", url])
+    assert result.exit_code == 0, result.output
+    assert "0 run(s) this pass" in result.output
+
+
+def test_without_once_an_idle_worker_waits_rather_than_exiting(tmp_path, monkeypatch):
+    """The defect a container found: it drained and stopped either way.
+
+    A worker that exits a second after starting looks healthy doing it, and the
+    run that arrives a minute later waits for a platform to notice nothing is
+    running. Idle means wait and look again; only `--once` returns.
+    """
+    import threading
+
+    from typer.testing import CliRunner
+
+    from lab.bench.cli import app
+
+    monkeypatch.setenv("LAB_WORKBENCH_ROOT", str(tmp_path))
+    url = f"sqlite:///{(tmp_path / 'w.sqlite3').resolve()}"
+    create_all(engine_for(tmp_path, url=url))
+
+    done = threading.Event()
+
+    def run() -> None:
+        CliRunner().invoke(
+            app, ["queue", "work", "--poll", "0.05", "--root", str(tmp_path),
+                  "--url", url])
+        done.set()
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    # Long enough for several idle passes. If it returns, it stopped when it
+    # should have waited — which is exactly the bug this pins.
+    assert not done.wait(1.5), "the worker returned while idle instead of waiting"

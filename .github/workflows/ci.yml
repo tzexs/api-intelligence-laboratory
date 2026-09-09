@@ -178,6 +178,33 @@ jobs:
           echo "$said"
           echo "$said" | grep -q 'LAB_DATABASE_URL is not set'
 
+      # The second role, from the same image. It must wait for the schema
+      # rather than migrate, and it must stay up when there is nothing to do:
+      # a worker that exits a second after starting looks healthy doing it.
+      - name: the worker role waits, drains, and stays up
+        run: |
+          docker run -d --name forge-worker --network "$(docker inspect \
+            "$(docker compose ps -q postgres)" \
+            --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}')" \
+            -e FORGE_ROLE=worker \
+            -e LAB_DATABASE_URL='postgresql+psycopg://lab:lab@postgres:5432/forge_image' \
+            forge-api:ci
+          sleep 25
+          docker logs forge-worker
+          test "$(docker inspect forge-worker --format '{{.State.Status}}')" = running \
+            || { echo 'the worker exited; idle is not done'; exit 1; }
+          docker logs forge-worker 2>&1 | grep -q 'draining the run queue'
+
+      - name: an unknown role is refused by name
+        run: |
+          said="$(docker run --rm -e FORGE_ROLE=nonsense \
+            -e LAB_DATABASE_URL='postgresql+psycopg://lab:lab@postgres:5432/forge_image' \
+            forge-api:ci 2>&1 || true)"
+          echo "$said"
+          echo "$said" | grep -q "unknown FORGE_ROLE 'nonsense'"
+
       - name: logs, whatever happened
         if: always()
-        run: docker logs forge-image 2>&1 | tail -30 || true
+        run: |
+          docker logs forge-image 2>&1 | tail -30 || true
+          docker logs forge-worker 2>&1 | tail -30 || true

@@ -23,8 +23,12 @@ message, and never typed by an assistant.
 | the bytes | **Storage account → a blob container** | Container Apps has an ephemeral filesystem. Without this, every run's evidence disappears on the next deploy |
 | the secrets | **Key Vault** | Already spoken: a credential reference of the form `azure:https://<vault>.vault.azure.net/#<secret>` resolves through `DefaultAzureCredential` |
 
-A fifth, **Azure Cache for Redis**, is optional and becomes necessary the moment
-there is more than one replica — see *Before more than one person* below.
+| the queue and sign-outs | **Azure Cache for Redis** | Needed the moment there is a second replica, and needed by the worker at all — see below |
+
+One image, two roles. `FORGE_ROLE=web` (the default) migrates and serves;
+`FORGE_ROLE=worker` waits for the schema and drains the run queue. Deploy them
+as two container apps from the same image, and give the worker **no ingress**:
+it answers nobody.
 
 ---
 
@@ -84,7 +88,7 @@ it is a credential, and a deployment should not use it.
 | `LAB_AZURE_BLOB_CONTAINER` | e.g. `forge` | without it, evidence is written to a disk that disappears |
 | `LAB_AZURE_STORAGE_ACCOUNT_URL` | `https://<account>.blob.core.windows.net` | |
 | `LAB_AZURE_BLOB_PREFIX` | optional | one account shared between `qa` and `prod` |
-| `REDIS_URL` | `rediss://…` | see below |
+| `REDIS_URL` | `rediss://…` | sign-outs shared between replicas, and the run queue the worker drains |
 | `LAB_SMTP_HOST` and friends | Communication Services speaks SMTP | sends the invitation token; without it the token is shown once on screen |
 | `LAB_GOOGLE_CLIENT_ID` / `_SECRET` | | register the callback at `https://<your-domain>/api/auth/google/callback` |
 
@@ -93,23 +97,40 @@ plain environment variables.
 
 ---
 
-## Before more than one person
+## Redis, and what it is actually for
 
-The image says two things on start, and both are true:
+Two different things, and only one of them is about scale.
 
-> **binding to 0.0.0.0 exposes the corpus, the request budget and any
-> credentials in this process's environment beyond this machine**
+**Sign-outs.** The image says so on start, and it is worth reading:
 
-Correct, and it is what the ingress is for. Nothing else should be able to reach
-the container.
-
-> **sign-outs are held in this process's memory. A restart forgets every one of
+> sign-outs are held in this process's memory. A restart forgets every one of
 > them, and a second process behind the same address never sees them. Set
-> `REDIS_URL` before serving anybody but yourself.**
+> `REDIS_URL` before serving anybody but yourself.
 
-Also correct, and it is the one thing to fix before a second replica: without it,
-signing out on one replica leaves the session live on the other. Set a scale rule
-of **min 1, max 1** until Redis is configured, then raise it.
+Without it, signing out on one replica leaves the session live on the other.
+Keep **min 1, max 1** until `REDIS_URL` is set, then raise it. With Redis
+configured the process says `sign-outs   redis at <host>` instead, which is how
+you know it took.
+
+**The queue.** `FORGE_ROLE=worker` runs `bench queue work`, which claims runs
+with a conditional UPDATE — so two workers against one queue is safe, the
+loser's statement matches no row and it moves on — and puts back runs stranded
+by a worker that died. Without `REDIS_URL` the queue is in-process, which for a
+separate worker container means a queue nobody else can see: set it.
+
+**One honest caveat.** *No HTTP route enqueues yet.* The workbench executes a
+sync inline and returns the result, which is what the interface expects;
+changing that is a product decision with a screen attached. So a worker
+deployed today drains what `bench queue enqueue` — or a scheduler — puts there,
+and idles otherwise. It is here because the plan is real and the container costs
+nothing while it waits, not because there is a backlog for it.
+
+The other warning on start is also true:
+
+> binding to 0.0.0.0 exposes the corpus, the request budget and any credentials
+> in this process's environment beyond this machine
+
+Correct, and it is what the ingress is for. Nothing else should reach the port.
 
 ---
 
@@ -142,6 +163,26 @@ not an HTTP route:
 az containerapp exec -g forge -n forge-api --command "bench db owner you@example.com"
 ```
 
+The worker, when you want it — same image, no ingress, and it does not migrate:
+
+```bash
+az containerapp create -g forge -n forge-worker --environment forge-env \
+  --image forgeregistry.azurecr.io/forge-api:<tag> \
+  --registry-server forgeregistry.azurecr.io \
+  --ingress disabled --min-replicas 1 --max-replicas 1 --system-assigned \
+  --secrets db-url="postgresql+psycopg://…" redis-url="rediss://…" \
+  --env-vars FORGE_ROLE=worker \
+             LAB_DATABASE_URL=secretref:db-url \
+             REDIS_URL=secretref:redis-url \
+             LAB_AZURE_BLOB_CONTAINER=forge \
+             LAB_AZURE_STORAGE_ACCOUNT_URL=https://<account>.blob.core.windows.net
+```
+
+It waits for the schema rather than migrating: two processes racing for one
+migration lock is a deployment failure with a confusing message, so the web
+role does it and the worker asks `bench db revision --quiet` until the answer
+is yes.
+
 `bench db tenant create <slug> --owner …` provisions a customer from the same
 place, and the Console does it from the browser.
 
@@ -155,9 +196,10 @@ does not push anywhere: that needs a registry and a subscription, which are
 yours. When `qa` exists, a push-and-roll step is added to that job and nothing
 above it changes.
 
-**No worker.** Proposal 0013 named `bench worker` as a second entrypoint. Nothing
-is enqueued today — runs and syncs are synchronous — so the image has one process
-and the plan will get its second when there is work for it.
+**No autoscaling on the worker.** It claims one run at a time and the claim is
+safe against a second worker, so scaling it is a matter of raising the replica
+count. Whether that helps depends on what is queued, and nothing is queued from
+the interface yet.
 
 **No autoscaling advice.** Read the run history first. A request budget is per
 API and per run, and the interesting limit is almost never CPU.

@@ -287,3 +287,28 @@ def test_a_second_database_at_a_path_already_settled_gets_its_schema_too(tmp_pat
     assert inspect(again).has_table("app_setting"), (
         "the memo answered for a database that no longer exists"
     )
+
+
+def test_revision_answers_where_a_database_is_and_whether_that_is_head(tmp_path: Path):
+    """`bench db revision` is a question, not a change.
+
+    The worker container asks it with `--quiet` before claiming a run: a worker
+    that started against a half-migrated database would take work it cannot
+    execute. Only the web role migrates, so this had to be askable without
+    being able to answer by migrating.
+    """
+    url = f"sqlite:///{(tmp_path / 'w.sqlite3').resolve()}"
+
+    empty = _db("revision", "--url", url)
+    assert empty.exit_code == 1, empty.output
+    assert "empty" in empty.output
+    assert _db("revision", "--quiet", "--url", url).exit_code == 1
+
+    assert _db("upgrade", "--url", url).exit_code == 0
+
+    at_head = _db("revision", "--url", url)
+    assert at_head.exit_code == 0, at_head.output
+    assert "the schema is where the code expects it" in at_head.output
+    assert _db("revision", "--quiet", "--url", url).exit_code == 0
+    # Quiet means quiet: the exit code is the whole answer.
+    assert _db("revision", "--quiet", "--url", url).output.strip() == ""
