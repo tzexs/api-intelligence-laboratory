@@ -726,6 +726,7 @@ class Workbench:
                 "parameters": dict(endpoint.runtime.parameters),
                 "headers": dict(endpoint.runtime.headers),
                 "experiments": dict(endpoint.runtime.experiments),
+                "reads_despite_method": endpoint.runtime.reads_despite_method,
                 "notes": endpoint.runtime.notes,
             },
             "bench_defaults": {
@@ -5767,6 +5768,75 @@ class Workbench:
         merged = self._write_disabled(api_dir, disabled)
         self._keep_api_files(api_id, api_dir)
         return merged
+
+    def declare_reads_despite_method(
+        self, api_id: str, endpoint_id: str, reason: str | None, user: Any = None
+    ) -> dict[str, Any]:
+        """Record, or withdraw, an operator's claim that this POST is a search.
+
+        The narrow exception of 0015 §7 question 3. It buys one endpoint's POST
+        and nothing else: the definition refuses the claim on any other method,
+        so the field cannot be reached from a DELETE, and the API-level ban on
+        write methods against production is untouched.
+
+        Written into the endpoint's own file, through the same read-edit-reload
+        path every other definition edit takes -- the corpus loader is the
+        validator, so a claim the model refuses leaves the file as it was.
+        """
+        api, endpoint = self.endpoint(api_id, endpoint_id)
+        said = (reason or "").strip()
+        if said and endpoint.operation.method.upper() != "POST":
+            raise WorkbenchError(
+                f"{endpoint_id} is a {endpoint.operation.method.upper()}. Only a POST "
+                f"may be claimed to read — a search that does not fit in a query "
+                f"string. Every other non-read method stays refused."
+            )
+        if said and len(said) < 12:
+            # Not a length rule for its own sake: a reason nobody can review is
+            # the failure this field exists to avoid, and "ok" is not a reason.
+            raise WorkbenchError(
+                "say why this POST reads, in a sentence somebody reviewing this "
+                "later could weigh. Nothing here can check the claim, which is "
+                "exactly why it is written down."
+            )
+
+        api_dir = self._api_files(api_id)
+        path = api_dir / "endpoints" / f"{endpoint_id}.yaml"
+        if not path.exists():
+            raise WorkbenchError(f"{api_id} has no endpoint file for {endpoint_id!r}")
+        original = path.read_text("utf-8")
+        raw = yaml.safe_load(original)
+        if not isinstance(raw, dict):
+            raise WorkbenchError(f"{api_id}/{endpoint_id}.yaml did not parse to a mapping")
+        runtime = dict(raw.get("runtime") or {})
+        if said:
+            runtime["reads_despite_method"] = said
+        else:
+            runtime.pop("reads_despite_method", None)
+        raw["runtime"] = runtime
+        path.write_text(
+            yaml.safe_dump(raw, sort_keys=False, allow_unicode=True), encoding="utf-8"
+        )
+        try:
+            self._keep_api_files(api_id, api_dir)
+            _, reloaded = self.endpoint(api_id, endpoint_id)
+        except Exception as exc:
+            path.write_text(original, encoding="utf-8")
+            self._keep_api_files(api_id, api_dir)
+            raise WorkbenchError(f"the claim was not recorded: {exc}") from exc
+
+        from lab.db.audit import UPDATED, record_change, resolve_user_id  # noqa: PLC0415
+
+        with self._records().session() as session:
+            actor_key = self._holder_key(user)
+            record_change(
+                session, workspace_id=self._records().workspace_id,
+                object_type="endpoint", action=UPDATED,
+                actor_user_id=resolve_user_id(session, actor_key), actor_key=actor_key,
+                object_key=f"{api_id}/{endpoint_id}",
+                after={"reads_despite_method": reloaded.runtime.reads_despite_method},
+            )
+        return self.endpoint_detail(api_id, endpoint_id)
 
     def _write_disabled(self, api_dir: Path, disabled: tuple[str, ...]) -> tuple[str, ...]:
         path = api_dir / bench_mod.BENCH_CONFIG_FILENAME

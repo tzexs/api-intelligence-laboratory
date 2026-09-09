@@ -118,6 +118,8 @@ def _runtime_to_dict(runtime: EndpointRuntime) -> dict[str, Any]:
     out["accept"] = runtime.accept
     if runtime.experiments:
         out["experiments"] = dict(runtime.experiments)
+    if runtime.reads_despite_method:
+        out["reads_despite_method"] = " ".join(runtime.reads_despite_method.split())
     if runtime.notes:
         # Collapsed to one line: a block scalar written by hand round-trips
         # through the dumper with a trailing blank, so an unchanged file would

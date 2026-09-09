@@ -106,6 +106,7 @@ class LabClient:
         json_body: object | None = None,
         credential: CredentialState = CredentialState.VALID,
         experiment_id: str | None = None,
+        reads_despite_method: str | None = None,
     ) -> Interaction:
         """Send one request, with every safety control applied.
 
@@ -144,7 +145,7 @@ class LabClient:
             auth_scheme = "header:Authorization"
 
         # Fails closed: unlisted host, disallowed method, or exhausted budget.
-        self.budget.check(method, url)
+        self.budget.check(method, url, reads_despite_method=reads_despite_method)
 
         host = urlsplit(url).hostname or ""
         attempt = 0
@@ -206,7 +207,7 @@ class LabClient:
                         attempt=attempt,
                     )
                     try:
-                        self.budget.check(method, url)
+                        self.budget.check(method, url, reads_despite_method=reads_despite_method)
                     except BudgetExhausted:
                         return interaction
                     self.limiter.wait(delay, host, f"server asked to retry after {delay}s")

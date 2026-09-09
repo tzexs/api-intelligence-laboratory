@@ -90,6 +90,10 @@ RULES: tuple[Rule, ...] = (
     # The sanity check of 0016 §4.2: six requests are still requests.
     _rule(W, "apis/*/test", _C.EXECUTE),
     _rule(W, "apis/*/endpoints/*/preview", _C.PLAN),
+    # Saying a POST reads widens, by one endpoint, what may be sent. Named
+    # here rather than left to the catch-all, because "who may do this" is
+    # the first question anybody asks of an exception to the method rule.
+    _rule(W, "apis/*/endpoints/*/reads-despite-method", _C.EDIT),
     # Resolving a plan is the preview over several requests, and sends nothing.
     _rule(W, "projects/*/ingestion-plans/*/resolve", _C.PLAN),
     _rule(W, "projects/*/plans/*/run", _C.EXECUTE),

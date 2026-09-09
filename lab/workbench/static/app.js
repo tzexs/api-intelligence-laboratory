@@ -8747,6 +8747,53 @@ function headerEditor() {
 
 /* ── state tab ─────────────────────────────────────────────── */
 
+/** Say that this endpoint's POST is a search — or withdraw it.
+ *
+ *  Forge API sends only read methods to an API. A POST that *reads* is the one
+ *  case the rule cannot express, and nothing here can check the claim, so what
+ *  is stored is a person's sentence rather than a checkbox: it buys this one
+ *  endpoint's POST, it is recorded with their name against it, and a reviewer
+ *  later reads the reason and decides whether they were right. */
+function readsDespiteMethodForm(d) {
+  const said = d.runtime.reads_despite_method;
+  const box = el('div', {});
+  const error = el('div', {});
+  const field = el('textarea', {
+    rows: '2', id: 'rdm-reason', style: 'width:100%',
+    placeholder: 'Why does this POST read? e.g. the search filter does not fit in a '
+      + 'query string; it returns a page and writes nothing.',
+  }, said || '');
+  const save = async (reason) => {
+    error.replaceChildren();
+    try {
+      S.detail = await api(
+        `/api/apis/${S.apiId}/endpoints/${S.endpointId}/reads-despite-method`,
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason }) });
+      S.tab = 'state';
+      renderWorkspace();
+      toast(reason ? 'Recorded. This endpoint\'s POST may now be sent.'
+        : 'Withdrawn. This endpoint\'s POST is refused again.');
+    } catch (e) {
+      error.replaceChildren(el('div', { class: 'banner warn' },
+        el('b', {}, 'Not recorded'), String(e.message)));
+    }
+  };
+  box.append(
+    el('div', { class: 'field-note' },
+      'Only a POST can be claimed to read, and only this endpoint. Every other '
+      + 'non-read method stays refused, and so does POST on every other endpoint.'),
+    field,
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: () => save($('#rdm-reason').value) },
+        said ? 'Update the reason' : 'This POST reads — record it'),
+      said
+        ? el('button', { class: 'btn ghost', onclick: () => save(null) }, 'Withdraw')
+        : null),
+    error);
+  return box;
+}
+
 function stateTab(d) {
   const nodes = [
     el('p', { class: 'muted' },
@@ -8760,10 +8807,23 @@ function stateTab(d) {
     d.state.diagnosis
       ? el('div', { class: 'card', style: 'margin-bottom:var(--s4)' },
         el('h4', {}, 'Why this cannot be sent'),
-        diagnosisList([d.state.diagnosis], ''))
+        diagnosisList([d.state.diagnosis], ''),
+        // The one blocker with a control beside it. A POST may be a search,
+        // and only a person can say so — see Proposal 0015 §7 question 3.
+        d.state.block_reason === 'method_not_allowed'
+          && d.operation.method.toUpperCase() === 'POST'
+          ? readsDespiteMethodForm(d)
+          : null)
       : null,
+    // `replaceChildren` is native and writes a null out as the word, so this
+    // list holds elements only -- unlike `el`, which drops them.
+    ...(d.runtime.reads_despite_method && d.state.block_reason !== 'method_not_allowed'
+      ? [el('div', { class: 'card', style: 'margin-bottom:var(--s4)' },
+        el('h4', {}, 'This POST is sent because somebody said it reads'),
+        readsDespiteMethodForm(d))]
+      : []),
     ladder(d.state),
-  ];
+  ].filter(Boolean);
 
   if (d.dependencies.length) {
     nodes.push(el('h3', {}, 'Unresolved dependencies'));

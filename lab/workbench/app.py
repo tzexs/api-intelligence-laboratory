@@ -199,6 +199,12 @@ class InvitePayload(BaseModel):
     days: int = Field(default=14, ge=1, le=90)
 
 
+class ReadsDespiteMethodPayload(BaseModel):
+    """Why this POST reads. ``None`` withdraws the claim."""
+
+    reason: str | None = None
+
+
 class SanityCheckPayload(BaseModel):
     """How big a batch, and on whose behalf. Nothing about what to send."""
 
@@ -2134,6 +2140,21 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.sanity_check(
             api_id, size=payload.size, target=payload.target,
             project=payload.project, auth_profile=payload.auth_profile,
+        )
+
+    @app.put("/api/apis/{api_id}/endpoints/{endpoint_id}/reads-despite-method")
+    def declare_reads_despite_method(
+        api_id: str, endpoint_id: str, payload: ReadsDespiteMethodPayload, request: Request
+    ) -> dict[str, Any]:
+        """Record that this endpoint's POST is a search, in the operator's words.
+
+        The narrow exception of Proposal 0015 §7 question 3. One endpoint's
+        POST, a written reason, and nothing else: the definition refuses the
+        claim on any other method, and the ban on write methods against a
+        production API is untouched. Send a null reason to withdraw it.
+        """
+        return workbench.declare_reads_despite_method(
+            api_id, endpoint_id, payload.reason, user=signed_in(request)
         )
 
     @app.post("/api/apis/{api_id}/endpoints/{endpoint_id}/preview")

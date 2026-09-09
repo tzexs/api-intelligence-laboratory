@@ -85,6 +85,10 @@ class RequestPlan:
     #: Where each supplied value came from, so a surprising request can be
     #: explained without re-deriving the precedence rules by hand.
     provenance: dict[str, str] = field(default_factory=dict)
+    #: The operator's stated reason that this POST reads, when there is one.
+    #: Carried rather than re-read at send time so that what was checked and
+    #: what was sent cannot be two different decisions.
+    reads_despite_method: str | None = None
     blocked: BlockReason | None = None
     detail: str | None = None
     #: What the blocker is *about*: the parameter names, the path variables, the
@@ -125,6 +129,7 @@ class RequestPlan:
             blocked=self.blocked,
             detail=self.detail,
             subjects=self.subjects,
+            reads_despite_method=self.reads_despite_method,
             target=self.target,
             server_source=self.server_source,
         )
@@ -161,6 +166,7 @@ class RequestPlan:
             blocked=blocked,
             detail=detail,
             subjects=subjects,
+            reads_despite_method=self.reads_despite_method,
             target=self.target,
             server_source=self.server_source,
         )
@@ -595,7 +601,16 @@ def plan(
             target=target_id,
             server_source=server_source,
         )
-    if endpoint.operation.method not in spec.allowed_methods():
+    # A POST an operator has written down as a read -- a search. Narrow by
+    # construction: the model refuses the claim on any other method, so this
+    # can never widen past one endpoint's POST. The reason travels onto the
+    # plan so the evidence says on whose assertion the request went out.
+    reads_despite_method = (
+        endpoint.runtime.reads_despite_method
+        if endpoint.operation.method.upper() == "POST"
+        else None
+    )
+    if endpoint.operation.method not in spec.allowed_methods() and not reads_despite_method:
         return RequestPlan(
             endpoint_id=endpoint.id,
             method=endpoint.operation.method,
@@ -677,6 +692,7 @@ def plan(
         body=endpoint.runtime.body,
         credential=credential,
         provenance=provenance,
+        reads_despite_method=reads_despite_method,
         target=target_id,
         server_source=server_source,
     )

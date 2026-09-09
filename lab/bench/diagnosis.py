@@ -190,14 +190,14 @@ WORDING: dict[str, _Wording] = {
             "GET, HEAD and OPTIONS are sent to any API; anything else only to one "
             "whose environment is a sandbox or a simulator, which declares it in "
             "api.yaml. Against a production API it is refused outright — that is the "
-            "rule that keeps Forge API from changing somebody's data. If this "
-            "endpoint reads rather than writes — a POST that is really a search — "
-            "Forge API cannot express that yet, and this is the endpoint to name "
-            "when asking for it."
+            "rule that keeps Forge API from changing somebody's data, and nothing on "
+            "this screen relaxes it."
         ),
-        # Not the operator. Against a production API this is refused at load
+        # Not the operator: against a production API this is refused at load
         # time, so "who can fix this: you" would sit beside a sentence saying
-        # nobody can -- and the people who could are the ones who run Forge API.
+        # nobody can. A POST is the one exception, and it has its own wording
+        # below -- with the operator back as its audience, because there they
+        # really can act.
         audience=Audience.PLATFORM,
         subject_noun="methods",
     ),
@@ -257,6 +257,32 @@ class Diagnosis:
         }
 
 
+#: The one reason whose next action depends on *which* subject it names.
+#:
+#: Every other row in the table is one sentence for one state. A refused method
+#: is two: a DELETE against a production API is refused at load time and nobody
+#: on this screen can change that, while a POST may be a *search* -- and since
+#: Proposal 0015 §7 question 3 an operator can say so on the endpoint, in a
+#: reason somebody else can later weigh. Two different next actions and two
+#: different people, which is the distinction this whole module exists to keep,
+#: so it is worth the one special case rather than a sentence that hedges
+#: between them.
+_READS_DESPITE_METHOD = _Wording(
+    bare="Forge API sends only read methods to this API, and POST is not one.",
+    named="Forge API sends only read methods to this API, and {subjects} is not one.",
+    fix=(
+        "If this POST writes, that is the end of it: Forge API does not send write "
+        "methods to a production API. If it *reads* — a search whose filter does not "
+        "fit in a query string — say so on this endpoint, in a sentence explaining "
+        "why. Nothing here can check that claim, which is why it is recorded with "
+        "your name against it and why it buys this one endpoint's POST and no other "
+        "method."
+    ),
+    audience=Audience.OPERATOR,
+    subject_noun="methods",
+)
+
+
 def explain(reason: str, subjects: tuple[str, ...] | list[str] = ()) -> Diagnosis:
     """The sentence for ``reason``, naming ``subjects`` when there are any.
 
@@ -267,6 +293,10 @@ def explain(reason: str, subjects: tuple[str, ...] | list[str] = ()) -> Diagnosi
     """
     named = name_list(subjects)
     wording = WORDING.get(str(reason))
+    if str(reason) == "method_not_allowed" and "POST" in {
+        str(s).upper() for s in subjects
+    }:
+        wording = _READS_DESPITE_METHOD
     if wording is None:
         return Diagnosis(
             reason=str(reason),

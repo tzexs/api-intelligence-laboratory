@@ -134,6 +134,7 @@ class Bench:
                 json_body=plan.body,
                 credential=plan.credential,
                 experiment_id=observation.experiment,
+                reads_despite_method=plan.reads_despite_method,
             )
         except BudgetExhausted as exc:
             observation.note(f"stopped early: {exc}")
