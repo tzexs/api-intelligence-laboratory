@@ -150,3 +150,55 @@ def test_a_failed_run_is_counted_apart_from_a_successful_one(
     activity = client.get("/api/home").json()["activity"]
     assert activity[-1]["ok"] >= 2
     assert activity[-1]["failed"] >= 1
+
+
+# ---------------------------------------------------------------------------
+# What "needs attention" means — Proposal 0016 §7.1
+# ---------------------------------------------------------------------------
+
+
+def _bare_api(root: Path, api_id: str, name: str) -> None:
+    """An API in the corpus with no endpoints imported: the Store's shape."""
+    d = root / "corpus" / api_id
+    (d / "endpoints").mkdir(parents=True, exist_ok=True)
+    (d / "api.yaml").write_text(
+        f"id: {api_id}\nprovider: P\nname: {name}\ntier: A\n"
+        f"base_url: https://api.demo.invalid\n"
+        f"allowed_hosts: [api.demo.invalid]\n"
+        f"auth: {{mode: none, required: false}}\n",
+        encoding="utf-8")
+
+
+def test_taking_an_api_from_the_store_is_not_outstanding_work(
+    client: TestClient, root: Path
+):
+    """Ten APIs picked up to look at later are inventory, not ten warnings.
+
+    The attention list walked every API in the workspace, so a person browsing
+    the Store accumulated a warning per API about work they had never asked
+    for — and a list that is mostly noise stops being read at all.
+    """
+    for i in range(3):
+        _bare_api(root, f"spare{i}", f"Spare {i}")
+
+    body = client.get("/api/home").json()
+    assert not [a for a in body["attention"] if "endpoints" in a["title"]]
+    # Still counted. Inventory is where inventory belongs.
+    assert body["counts"]["apis"] == 3
+
+
+def test_an_api_a_project_actually_uses_is_still_flagged(
+    client: TestClient, root: Path
+):
+    """The other half: scoping the list must not empty it."""
+    _bare_api(root, "spare0", "Spare Nought")
+    _bare_api(root, "chosen", "The Chosen One")
+
+    project = client.post("/api/projects", json={"name": "Real work"}).json()
+    client.post(f"/api/projects/{project['id']}/apis", json={"api_id": "chosen"})
+
+    flagged = [a for a in client.get("/api/home").json()["attention"]
+               if "endpoints" in a["title"]]
+    assert [a["api_id"] for a in flagged] == ["chosen"]
+    # And it says who is waiting on it, because that is what makes it work.
+    assert "Real work" in flagged[0]["detail"]

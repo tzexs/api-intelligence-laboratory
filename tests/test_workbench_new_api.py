@@ -682,3 +682,92 @@ def test_sending_no_selection_still_enables_everything(
 
     assert body["disabled_count"] == 0
     assert _record(root, body["api_id"]).bench is None
+
+
+# ---------------------------------------------------------------------------
+# Saying what is wrong before the API exists — Proposal 0016 §8
+# ---------------------------------------------------------------------------
+
+
+def _check(client: TestClient, draft: dict, *, selected_endpoints=None, **overrides):
+    p = draft["proposal"]
+    config = {
+        "api_id": p["api_id"]["value"],
+        "name": p["name"]["value"],
+        "provider": p["provider"]["value"],
+        "base_url": p["base_url"]["value"],
+        "server": p["base_url"]["value"],
+        "tier": p["tier"]["value"],
+        "allowed_hosts": p["allowed_hosts"]["value"],
+        "auth_mode": p["auth"]["mode"]["value"],
+        "auth_secret_ref": p["auth"]["secret_ref"]["value"],
+        "auth_header_name": p["auth"]["header_name"]["value"],
+        "auth_query_param": p["auth"]["query_param"]["value"],
+        "auth_required": p["auth"]["required"]["value"],
+        "max_requests": 20,
+        "min_interval_seconds": 1.0,
+        **overrides,
+    }
+    response = client.post(
+        f"/api/apis/analyze/{draft['draft_id']}/check",
+        json={"config": config, "selected_endpoints": selected_endpoints},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_the_check_says_what_the_api_screen_would_say_a_second_later(
+    client: TestClient, root: Path, specs
+):
+    """`city` is required and the document gives no value for it. Said before Create."""
+    draft = _analyze(client)
+    check = _check(client, draft)
+
+    assert check["sentence"] == "With this configuration, 1 of 1 endpoints will not be sendable."
+    (said,) = check["surface"]["blocked_diagnosis"]
+    assert said["reason"] == "missing_required_parameter"
+    assert "city" in said["sentence"]
+    assert said["audience_label"] == "you"
+    assert check["findings"] == []
+    # Checking is reading: nothing was written, and the draft is still usable.
+    assert list((root / "corpus").iterdir()) == []
+    created = _create(client, draft, project=None).json()
+    assert created["diagnosis"]["sentence"] == check["sentence"]
+
+
+def test_a_base_url_outside_the_approved_hosts_is_said_before_not_after(
+    client: TestClient, specs
+):
+    draft = _analyze(client)
+    check = _check(client, draft, base_url="https://elsewhere.example.invalid/v1",
+                   server="https://elsewhere.example.invalid/v1")
+    (finding,) = [f for f in check["findings"] if f["reason"] == "base_url_not_allowed"]
+    assert finding["tone"] == "blocked"
+    assert "elsewhere.example.invalid" in finding["sentence"]
+    assert "api.example.invalid" in finding["sentence"]
+    # Nothing was staged: a configuration that cannot send has no funnel worth computing.
+    assert check["surface"] is None
+    assert check["sentence"].startswith("This configuration cannot be created")
+
+
+def test_a_credential_nothing_is_stored_at_is_a_warning_with_a_next_step(
+    client: TestClient, specs
+):
+    draft = _analyze(client, url=f"{SPEC_HOST}/keyed.json")
+    assert draft["proposal"]["auth"]["mode"]["value"] == "api_key_header"
+    check = _check(client, draft)
+    (finding,) = [f for f in check["findings"] if f["reason"] == "credential_absent"]
+    assert finding["tone"] == "warn"
+    assert "missing_credentials" in finding["sentence"]
+    assert "add the key afterwards" in finding["fix"]
+    # A warning does not stop the funnel from being computed.
+    assert check["surface"] is not None
+
+
+def test_the_check_answers_for_the_selection_not_the_whole_document(
+    client: TestClient, specs
+):
+    draft = _analyze(client)
+    narrowed = _check(client, draft, selected_endpoints=[])
+    assert narrowed["surface"]["imported"] == 0
+    assert narrowed["sentence"].startswith("No endpoints would be created")

@@ -182,6 +182,30 @@ class CreateApiPayload(BaseModel):
     selected_endpoints: list[str] | None = None
 
 
+class InvitePayload(BaseModel):
+    """An address and what it becomes. No password: they choose one on arrival."""
+
+    email: str
+    role: str = "member"
+    days: int = Field(default=14, ge=1, le=90)
+
+
+class SanityCheckPayload(BaseModel):
+    """How big a batch, and on whose behalf. Nothing about what to send."""
+
+    size: int = Field(default=6, ge=1, le=12)
+    target: str | None = None
+    project: str | None = None
+    auth_profile: str | None = None
+
+
+class CheckDraftPayload(BaseModel):
+    """The configuration under review, as it stands. Nothing is written."""
+
+    config: dict[str, Any] = Field(default_factory=dict)
+    selected_endpoints: list[str] | None = None
+
+
 class ManualApiPayload(BaseModel):
     """An API described by a person. No document, and no field for a secret."""
 
@@ -541,6 +565,40 @@ class PlanPayload(BaseModel):
     )
     destination_table: str | None = None
     description: str | None = None
+    notes: str | None = None
+
+
+class BindingPayload(BaseModel):
+    """This parameter, from that field of an earlier step's output."""
+
+    into: str
+    from_step: str
+    path: str
+    note: str | None = None
+
+
+class StepPayload(BaseModel):
+    """One step as the browser posts it: what it runs, by key, and nothing about it."""
+
+    id: str
+    kind: str
+    runs: str
+    for_each: str | None = None
+    bindings: list[BindingPayload] = Field(default_factory=list)
+    note: str | None = None
+
+
+class IngestionPlanPayload(BaseModel):
+    """An ingestion plan as the browser posts it: ordered steps, by reference.
+
+    Every step names a saved request, a dataset or a connection the project
+    already has. No configuration of any of them travels here, for the reason
+    none travels in a sync: the thing named owns it.
+    """
+
+    name: str
+    description: str | None = None
+    steps: list[StepPayload] = Field(default_factory=list)
     notes: str | None = None
 
 
@@ -1450,6 +1508,25 @@ def create_app(root: Path | None = None) -> FastAPI:
         require_admin(request)
         return workbench.create_user(payload.model_dump())
 
+    @app.get("/api/users/seats")
+    def seats(request: Request) -> dict[str, Any]:
+        """Who holds a seat in this organisation, and the invitations still open."""
+        require_admin(request)
+        return workbench.seats()
+
+    @app.post("/api/users/invite")
+    def invite_member(request: Request, payload: InvitePayload) -> dict[str, Any]:
+        """Invite somebody into this workspace, if a seat is left (Proposal 0017 §2).
+
+        Returns the token once. It is not mailed and not stored: the person
+        who invited hands it over, as `bench db tenant create` has always
+        asked its operator to.
+        """
+        require_admin(request)
+        return workbench.invite_member(
+            payload.email, payload.role, user=signed_in(request), days=payload.days
+        )
+
     @app.put("/api/users/{user_id}")
     def update_user(request: Request, user_id: str, payload: UserPayload):
         require_admin(request)
@@ -1811,6 +1888,20 @@ def create_app(root: Path | None = None) -> FastAPI:
             )
         return workbench.analyse_upload(await request.body(), name=name)
 
+    @app.post("/api/apis/analyze/{draft_id}/check")
+    def check_draft(draft_id: str, payload: CheckDraftPayload) -> dict[str, Any]:
+        """What this configuration would leave unsendable. Creates nothing, sends nothing.
+
+        Proposal 0016 §8. The same import Create would run, into a scratch
+        directory that is discarded, read by the same funnel the API screen
+        uses -- so the review screen can say, before the button, what the API
+        screen would say a second after it.
+        """
+        return workbench.check_draft(
+            draft_id, config=payload.config,
+            selected_endpoints=payload.selected_endpoints,
+        )
+
     @app.post("/api/apis/analyze/{draft_id}/discard")
     def discard_draft(draft_id: str) -> dict[str, Any]:
         return workbench.discard_draft(draft_id)
@@ -1930,6 +2021,21 @@ def create_app(root: Path | None = None) -> FastAPI:
         }
 
     # -- actions -----------------------------------------------------------
+
+    @app.post("/api/apis/{api_id}/test")
+    def sanity_check(api_id: str, payload: SanityCheckPayload | None = None) -> dict[str, Any]:
+        """Send a small batch and read the pattern across it (Proposal 0016 §4.2).
+
+        A POST that spends budget: at most a handful of requests, each one
+        through the planner, the allowlist, the budget and the recorder like
+        any other. What comes back is a conclusion with its evidence under it
+        -- never a green tick.
+        """
+        payload = payload or SanityCheckPayload()
+        return workbench.sanity_check(
+            api_id, size=payload.size, target=payload.target,
+            project=payload.project, auth_profile=payload.auth_profile,
+        )
 
     @app.post("/api/apis/{api_id}/endpoints/{endpoint_id}/preview")
     def preview(api_id: str, endpoint_id: str, payload: RunPayload) -> dict[str, Any]:
@@ -2284,6 +2390,45 @@ def create_app(root: Path | None = None) -> FastAPI:
         """
         return workbench.run_plan(
             project_id, plan_id, mode=(payload.mode if payload else "append"))
+
+    # -- ingestion plans (Proposal 0015, stage 1) --------------------------
+    #
+    # No run route, on purpose. 0015 §6 makes execution its own stage and its
+    # own proposal; until then a plan can be written and read and nothing else.
+
+    @app.get("/api/projects/{project_id}/ingestion-plans/{plan_id}")
+    def get_ingestion_plan(project_id: str, plan_id: str) -> dict[str, Any]:
+        return workbench.ingestion_plan(project_id, plan_id)
+
+    @app.post("/api/projects/{project_id}/ingestion-plans")
+    def create_ingestion_plan(
+        project_id: str, payload: IngestionPlanPayload, request: Request
+    ) -> dict[str, Any]:
+        """Create a plan. Every step's target has to exist already."""
+        return workbench.create_ingestion_plan(
+            project_id, payload.model_dump(), user=signed_in(request)
+        )
+
+    @app.post("/api/projects/{project_id}/ingestion-plans/{plan_id}/resolve")
+    def resolve_ingestion_plan(project_id: str, plan_id: str) -> dict[str, Any]:
+        """What the plan would send, step by step. Sends nothing (0015 stage 4)."""
+        return workbench.resolve_ingestion_plan(project_id, plan_id)
+
+    @app.put("/api/projects/{project_id}/ingestion-plans/{plan_id}")
+    def update_ingestion_plan(
+        project_id: str, plan_id: str, payload: IngestionPlanPayload, request: Request
+    ) -> dict[str, Any]:
+        return workbench.update_ingestion_plan(
+            project_id, plan_id, payload.model_dump(), user=signed_in(request)
+        )
+
+    @app.delete("/api/projects/{project_id}/ingestion-plans/{plan_id}")
+    def delete_ingestion_plan(
+        project_id: str, plan_id: str, request: Request
+    ) -> dict[str, Any]:
+        return workbench.delete_ingestion_plan(
+            project_id, plan_id, user=signed_in(request)
+        )
 
     @app.get("/api/projects/{project_id}/runs")
     def project_runs(project_id: str, limit: int = 50) -> dict[str, Any]:

@@ -40,6 +40,7 @@ from lab.connections import registry as connections_mod
 from lab.datasets import registry as datasets_mod
 from lab.db.records import Records
 from lab.profiles import registry as profiles_mod
+from lab.projects import ingestion as ingestion_mod
 from lab.projects import registry as projects_mod
 from lab.secrets import registry as secrets_mod
 
@@ -162,6 +163,10 @@ def export_workspace(
             len(projects_mod.load_requests(records, project_id).requests),
         )
         report.record("plans", len(projects_mod.load_plans(records, project_id).plans))
+        report.record(
+            "ingestion plans",
+            len(ingestion_mod.load_ingestion_plans(records, project_id).plans),
+        )
 
     for record in apis_mod.load_apis(records).apis:
         # The same writer the runner uses, in its export wording and with no

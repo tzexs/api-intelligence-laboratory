@@ -38,8 +38,10 @@ from lab.apis import materialise as materialise_mod
 from lab.apis import registry as apis_mod
 from lab.bench import evidence as evidence_mod
 from lab.bench import registry as bench_mod
+from lab.bench import sanity as sanity_mod
 from lab.bench.constraints import applicable_constraints
 from lab.bench.constraints import check as check_constraints
+from lab.bench.diagnosis import explain
 from lab.bench.evidence import RunOrigin
 from lab.bench.experiments import EXPERIMENTS
 from lab.bench.model import (
@@ -111,6 +113,7 @@ from lab.library.model import PERSONAL, PUBLISHED, REJECTED, SUBMITTED, LibraryE
 from lab.library.registry import LibraryError
 from lab.profiles import AuthProfile, ProfileError
 from lab.profiles import registry as profiles_mod
+from lab.projects import ingestion as ingestion_mod
 from lab.projects import registry as projects_mod
 from lab.projects.model import (
     PROJECT_STATUSES,
@@ -1283,6 +1286,82 @@ class Workbench:
 
         return self.run_detail(api_id, outcome.run_dir.name, outcome=outcome)
 
+    # -- the sanity check (Proposal 0016 §4.2) ------------------------------
+
+    def sanity_check(
+        self,
+        api_id: str,
+        *,
+        size: int = sanity_mod.SAMPLE_SIZE,
+        target: str | None = None,
+        project: str | None = None,
+        auth_profile: str | None = None,
+    ) -> dict[str, Any]:
+        """Send a small batch and say what the pattern across it means.
+
+        Everything that sends goes through ``run_endpoints`` -- the planner,
+        the allowlist, the budget, the redactor and the recorder, exactly as a
+        run from the endpoint screen. The only things this adds are the choice
+        of sample and the reading of the result, and neither of those sends.
+        """
+        self._refuse_if_paused(project)
+        api = self.api(api_id)
+        request = RunRequest(
+            parameters={}, headers={}, experiments=["basic"], target=target,
+            project=project, auth_profile=auth_profile,
+        )
+        target_spec = self._target(api, request.target)
+        profile, profile_auth, auth_required = self._resolve_profile(request, target_spec)
+        auth = profile_auth or api.spec.auth.to_config()
+
+        sample = sanity_mod.choose_sample(api, size=size, auth=auth)
+        if not sample:
+            # Nothing constructible: the verdict is the block reasons, in the
+            # same words as everywhere else, and no request is spent.
+            surface = api_surface(self.root, api)
+            verdict = sanity_mod.Verdict(
+                kind="nothing_sent", tone="bad",
+                sentence=(
+                    "Nothing was sent: no endpoint of this API can be built into a "
+                    "request as it is configured."
+                ),
+                fix="The block reasons below say what is missing and whom to ask.",
+                audience=sanity_mod.Audience.OPERATOR,
+                blocked_diagnosis=tuple(surface["blocked_diagnosis"]),
+            )
+            return {
+                "api_id": api_id, "run_id": None, "sample_size": 0,
+                "requests_spent": 0, "verdict": verdict.to_json(), "evidence": [],
+            }
+
+        try:
+            outcome = run_endpoints(
+                api=api,
+                endpoints=sample,
+                experiment_ids=["basic"],
+                target=target_spec,
+                origin=RunOrigin(kind="sanity_check", project=project),
+                auth=profile_auth,
+                auth_required=auth_required,
+                auth_label=profile.id if profile else None,
+                evidence_store=self._evidence(),
+            )
+        except EvaluationCorpusGuard as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+        evidence = sanity_mod.evidence_from(
+            outcome.observations, evidence_mod.read_interactions(outcome.run_dir), api
+        )
+        verdict = sanity_mod.read_pattern(api, evidence)
+        return {
+            "api_id": api_id,
+            "run_id": outcome.run_dir.name,
+            "sample_size": len(sample),
+            "requests_spent": outcome.requests_spent,
+            "verdict": verdict.to_json(),
+            "evidence": [e.to_json() for e in evidence],
+        }
+
     # -- evidence ----------------------------------------------------------
 
     def runs(
@@ -1477,6 +1556,7 @@ class Workbench:
         experiments_run: dict[str, int] = {}
         outcomes: dict[str, int] = {}
         blocked_reasons: dict[str, int] = {}
+        blocked_endpoints: dict[str, list[str]] = {}
         request_count = 0
 
         for run_dir in run_dirs:
@@ -1491,6 +1571,9 @@ class Workbench:
                 outcomes[status] = outcomes.get(status, 0) + 1
                 if reason := observation.get("blocked_reason"):
                     blocked_reasons[reason] = blocked_reasons.get(reason, 0) + 1
+                    seen = blocked_endpoints.setdefault(reason, [])
+                    if endpoint_id and endpoint_id not in seen:
+                        seen.append(endpoint_id)
 
                 findings = observation.get("findings") or {}
                 if (http := findings.get("status")) is not None:
@@ -1514,6 +1597,20 @@ class Workbench:
             "experiments_run": dict(sorted(experiments_run.items())),
             "observation_outcomes": dict(sorted(outcomes.items())),
             "blocked_reasons": dict(sorted(blocked_reasons.items())),
+            # The same wording as the API screen, against the endpoints that
+            # actually stopped. An observation records the reason and not what it
+            # was about, so these sentences name no parameter -- the endpoint page
+            # does, because the planner is still there to ask.
+            "blocked_diagnosis": [
+                {
+                    **explain(reason).to_json(),
+                    "count": count,
+                    "endpoints": blocked_endpoints.get(reason, []),
+                }
+                for reason, count in sorted(
+                    blocked_reasons.items(), key=lambda kv: (-kv[1], kv[0])
+                )
+            ],
             "credential": self._credential(api),
             # Declared behaviour, counted across endpoints, with the basis kept.
             # A count of what documents claim -- not a conclusion about the API.
@@ -1663,6 +1760,7 @@ class Workbench:
         project = self.project(project_id)
         loaded = projects_mod.load_requests(self._records(), project_id)
         plans = projects_mod.load_plans(self._records(), project_id)
+        ingestion = ingestion_mod.load_ingestion_plans(self._records(), project_id)
         all_profiles = profiles_mod.load_profiles(self._records())
         cache: dict[str, Any] = {}
         members = [self._member(m.api, cache) for m in project.members]
@@ -1697,6 +1795,12 @@ class Workbench:
             ],
             "plans": [self._plan(project_id, p, project) for p in plans.plans],
             "plan_errors": list(plans.errors),
+            # Proposal 0015: the graph, beside the one-call syncs. Stage 1 is
+            # rows and this listing; the panel that draws them is stage 2.
+            "ingestion_plans": [
+                self._ingestion_plan(project_id, p, project) for p in ingestion.plans
+            ],
+            "ingestion_plan_errors": list(ingestion.errors),
             # A file a hand edit broke is named rather than hidden, so the one
             # thing to repair is visible from the screen you would repair it on.
             "saved_request_errors": list(loaded.errors),
@@ -2634,6 +2738,281 @@ class Workbench:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
 
+    # -- ingestion plans (Proposal 0015, stage 1) ----------------------------
+
+    def _ingestion_plan(
+        self, project_id: str, plan: ingestion_mod.Plan, project: Project
+    ) -> dict[str, Any]:
+        """One plan, every step's target resolved to a state.
+
+        Same rule as a sync's two references: nothing is copied in, and a
+        target deleted after the plan was made is a state to render -- the
+        picture of 0015 §4 shows a line ending in nothing -- not a reason to
+        delete somebody's plan.
+        """
+        steps = []
+        for step in plan.steps:
+            runs: dict[str, Any] = {"kind": step.kind, "key": step.runs}
+            if step.kind == ingestion_mod.REQUEST:
+                try:
+                    request = projects_mod.load_request(self._records(), project_id, step.runs)
+                    runs |= {
+                        "state": "ok", "name": request.name,
+                        "api_id": request.api_id, "endpoint_id": request.endpoint_id,
+                    }
+                except ProjectError:
+                    runs |= {
+                        "state": "missing",
+                        "detail": f"no saved request {step.runs!r} in this project",
+                    }
+            elif step.kind == ingestion_mod.DATASET:
+                if ingestion_mod.dataset_exists(self._records(), step.runs):
+                    runs["state"] = "ok"
+                else:
+                    runs |= {"state": "missing", "detail": f"no dataset {step.runs!r}"}
+            elif project.has_destination(step.runs):
+                runs["state"] = "ok"
+            else:
+                runs |= {
+                    "state": "not_in_project",
+                    "detail": f"{step.runs!r} is not one of this project's destinations",
+                }
+            steps.append({
+                "id": step.id,
+                "runs": runs,
+                "for_each": step.for_each,
+                "loops": step.loops,
+                "bindings": [b.model_dump(mode="python") for b in step.bindings],
+                "note": step.note,
+            })
+        return {
+            "id": plan.id,
+            "name": plan.name,
+            "description": plan.description,
+            "notes": plan.notes,
+            "steps": steps,
+            "created_at": plan.created_at.isoformat(),
+            "updated_at": plan.updated_at.isoformat(),
+        }
+
+    def ingestion_plan(self, project_id: str, plan_id: str) -> dict[str, Any]:
+        project = self.project(project_id)
+        try:
+            plan = ingestion_mod.load_ingestion_plan(self._records(), project_id, plan_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._ingestion_plan(project_id, plan, project)
+
+    def create_ingestion_plan(
+        self, project_id: str, config: dict[str, Any], user: Any = None
+    ) -> dict[str, Any]:
+        project = self.project(project_id)
+        plan = self._to_ingestion_plan("pending", config)
+        self._check_write_steps(project, plan)
+        try:
+            created = ingestion_mod.create_ingestion_plan(
+                self._records(), project_id, plan, actor_key=self._holder_key(user)
+            )
+        except (ProjectError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._ingestion_plan(project_id, created, project)
+
+    def update_ingestion_plan(
+        self, project_id: str, plan_id: str, config: dict[str, Any], user: Any = None
+    ) -> dict[str, Any]:
+        project = self.project(project_id)
+        try:
+            existing = ingestion_mod.load_ingestion_plan(self._records(), project_id, plan_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        plan = self._to_ingestion_plan(existing.id, config, created_at=existing.created_at)
+        self._check_write_steps(project, plan)
+        try:
+            updated = ingestion_mod.update_ingestion_plan(
+                self._records(), project_id, plan, actor_key=self._holder_key(user)
+            )
+        except (ProjectError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._ingestion_plan(project_id, updated, project)
+
+    def delete_ingestion_plan(
+        self, project_id: str, plan_id: str, user: Any = None
+    ) -> dict[str, Any]:
+        try:
+            ingestion_mod.delete_ingestion_plan(
+                self._records(), project_id, plan_id, actor_key=self._holder_key(user)
+            )
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self.project_detail(project_id)
+
+    def resolve_ingestion_plan(self, project_id: str, plan_id: str) -> dict[str, Any]:
+        """What a plan would send, step by step, without sending it (0015 stage 4).
+
+        The existing preview, over a plan rather than a request. A bound
+        parameter is filled with a placeholder naming the step and the field it
+        comes from, so the URL shows *where* a value lands before any value
+        exists; a binding that points at a field the earlier step's document
+        does not declare is said out loud, because that is the failure this
+        whole feature invites and it should be visible before a request is.
+
+        Nothing is counted that cannot be: how many records a loop will follow
+        is unknown until the step before it runs, and the only true number is
+        the budget it will run into.
+        """
+        self.project(project_id)  # refuse an unknown project before anything else
+        try:
+            plan = ingestion_mod.load_ingestion_plan(self._records(), project_id, plan_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+        cache: dict[str, Any] = {}
+        # Each request step's endpoint, once resolved, for the steps after it
+        # to check their bindings against.
+        endpoints_by_step: dict[str, Any] = {}
+        steps: list[dict[str, Any]] = []
+        problems: list[str] = []
+
+        for position, step in enumerate(plan.steps):
+            out: dict[str, Any] = {
+                "id": step.id, "kind": step.kind, "runs": step.runs,
+                "for_each": None, "bindings": [], "preview": None, "note": step.note,
+            }
+            source = endpoints_by_step.get(plan.steps[position - 1].id) if position else None
+
+            if step.for_each is not None:
+                declared = _declares_path(source, step.for_each) if source else None
+                out["for_each"] = {
+                    "path": step.for_each,
+                    "of_step": plan.steps[position - 1].id,
+                    # `None` when the earlier step is not a request, or did not
+                    # resolve: nothing to check against, which is not "wrong".
+                    "documented": declared,
+                }
+                if declared is False:
+                    problems.append(
+                        f"step {step.id!r} loops over {step.for_each}, which the document "
+                        f"of step {plan.steps[position - 1].id!r} does not declare"
+                    )
+
+            if step.kind != ingestion_mod.REQUEST:
+                out["preview"] = {
+                    "state": "not_resolved",
+                    "detail": (
+                        "a dataset step runs a query and a write step loads records; "
+                        "neither builds a request to show, and running either is stage 5"
+                    ),
+                }
+                steps.append(out)
+                continue
+
+            try:
+                request = projects_mod.load_request(self._records(), project_id, step.runs)
+                api = self._cached_api(request.api_id, cache)
+                endpoint = api.endpoint(request.endpoint_id)
+            except (ProjectError, WorkbenchError, BenchError) as exc:
+                out["preview"] = {"state": "missing", "detail": str(exc)}
+                problems.append(f"step {step.id!r} cannot be resolved: {exc}")
+                steps.append(out)
+                continue
+            endpoints_by_step[step.id] = endpoint
+
+            parameter_names = {p.name for p in endpoint.parameters} | set(endpoint.path_variables)
+            overrides = dict(request.parameters)
+            for binding in step.bindings:
+                from_endpoint = endpoints_by_step.get(binding.from_step)
+                documented = _declares_path(from_endpoint, binding.path) if from_endpoint else None
+                known = binding.into in parameter_names
+                out["bindings"].append({
+                    "into": binding.into, "from_step": binding.from_step, "path": binding.path,
+                    "parameter_known": known, "documented": documented,
+                })
+                if not known:
+                    problems.append(
+                        f"step {step.id!r} binds {binding.into!r}, which is not a parameter "
+                        f"of {endpoint.ref}"
+                    )
+                if documented is False:
+                    problems.append(
+                        f"step {step.id!r} reads {binding.path} from step "
+                        f"{binding.from_step!r}, whose document does not declare that field"
+                    )
+                # The placeholder is the value: the URL then shows where it
+                # lands, and the planner stops refusing for want of it.
+                overrides[binding.into] = f"{{{binding.from_step}:{binding.path}}}"
+
+            preview = self.preview(request.api_id, request.endpoint_id, RunRequest(
+                parameters=overrides, headers=dict(request.headers), accept=request.accept,
+                start=request.date_window.start, end=request.date_window.end,
+                target=request.target_id, project=project_id, saved_request=request.id,
+                auth_profile=request.auth_profile_id,
+            ))
+            out["preview"] = {
+                "state": "blocked" if preview["blocked"] else "ok",
+                "method": preview["method"], "url": preview["url"],
+                "full_url": preview["full_url"], "query": preview["query"],
+                "blocked": preview["blocked"], "diagnosis": preview.get("diagnosis"),
+                "api_id": request.api_id, "endpoint_id": request.endpoint_id,
+            }
+            if preview["blocked"]:
+                said = preview.get("diagnosis") or {}
+                problems.append(
+                    f"step {step.id!r} would not send: {said.get('sentence') or preview['blocked']}"
+                )
+            steps.append(out)
+
+        budget = None
+        for step in steps:
+            api_id = (step.get("preview") or {}).get("api_id")
+            if api_id and api_id in cache:
+                budget = cache[api_id].spec.budget.max_requests
+                break
+        return {
+            "plan_id": plan.id,
+            "name": plan.name,
+            "steps": steps,
+            "problems": problems,
+            "sendable": not problems,
+            "loops": [s["id"] for s in steps if s["for_each"]],
+            "budget_note": (
+                f"a looping step runs once per record, and a run stops at the API's "
+                f"budget of {budget} requests -- so at most {max(0, budget - 1)} records "
+                f"can be followed in one run"
+                if budget is not None and any(s["for_each"] for s in steps) else None
+            ),
+        }
+
+    def _check_write_steps(self, project: Project, plan: ingestion_mod.Plan) -> None:
+        """A write step may only name a destination its project has associated.
+
+        The rule ``_check_destination_choice`` applies to a sync, step by step.
+        """
+        for step in plan.steps:
+            if step.kind == ingestion_mod.WRITE:
+                self._check_destination_choice(project, step.runs)
+
+    @staticmethod
+    def _to_ingestion_plan(
+        plan_id: str, config: dict[str, Any], created_at: Any = None
+    ) -> ingestion_mod.Plan:
+        """The browser's payload as a plan, or the model's own reason it is not one."""
+        name = str(config.get("name") or "").strip()
+        if not name:
+            raise WorkbenchError("an ingestion plan needs a name")
+        fields: dict[str, Any] = {
+            "id": plan_id,
+            "name": name,
+            "description": config.get("description") or None,
+            "notes": config.get("notes") or None,
+            "steps": tuple(config.get("steps") or ()),
+        }
+        if created_at is not None:
+            fields["created_at"] = created_at
+        try:
+            return ingestion_mod.Plan(**fields)
+        except ValueError as exc:
+            raise WorkbenchError(_plain_validation_message(exc)) from exc
+
     def _check_destination_choice(self, project: Project, destination_id: str | None) -> None:
         """A plan may only choose a destination its project has associated.
 
@@ -3127,30 +3506,7 @@ class Workbench:
                 "hosts this API may contact at runtime are confirmed."
             )
 
-        hosts = tuple(
-            h.strip() for h in (config.get("allowed_hosts") or []) if str(h).strip()
-        )
-        try:
-            api_config = ApiConfig(
-                api_id=api_slug(str(config.get("api_id") or draft.proposal.api_id.value)),
-                name=str(config.get("name") or draft.proposal.name.value),
-                provider=str(config.get("provider") or draft.proposal.provider.value),
-                base_url=str(config.get("base_url") or "").strip(),
-                allowed_hosts=hosts,
-                tier=str(config.get("tier") or draft.proposal.tier.value),
-                auth_mode=str(config.get("auth_mode") or "none"),
-                auth_secret_ref=(config.get("auth_secret_ref") or None),
-                auth_header_name=(config.get("auth_header_name") or None),
-                auth_query_param=(config.get("auth_query_param") or None),
-                auth_required=bool(config.get("auth_required", False)),
-                max_requests=int(config.get("max_requests") or 20),
-                min_interval_seconds=float(config.get("min_interval_seconds") or 1.0),
-                api_version=draft.analysis.api_version,
-                notes=(config.get("notes") or None),
-            )
-        except (TypeError, ValueError) as exc:
-            raise WorkbenchError(f"the configuration is not usable: {exc}") from exc
-
+        api_config = self._api_config_from_draft(draft, config)
         server = config.get("server") or api_config.base_url
         try:
             result = self._stage_api(lambda stage: create_api(
@@ -3188,7 +3544,254 @@ class Workbench:
             "project": added_to,
             "disabled_count": len(disabled),
             "api": self._catalog_entry(self.api(result.api_id)),
+            # What the API screen would say a second from now, said here. The
+            # person has just pressed Create; the next thing they want to know
+            # is what will not send, and why, and they should not have to go
+            # and look for it (Proposal 0016 §8.2).
+            "diagnosis": self._surface_diagnosis(self.surface(result.api_id)),
         }
+
+    @staticmethod
+    def _api_config_from_draft(draft: SpecDraft, config: dict[str, Any]) -> ApiConfig:
+        """A reviewed proposal as the configuration it means. One reading, two callers."""
+        hosts = tuple(
+            h.strip() for h in (config.get("allowed_hosts") or []) if str(h).strip()
+        )
+        try:
+            return ApiConfig(
+                api_id=api_slug(str(config.get("api_id") or draft.proposal.api_id.value)),
+                name=str(config.get("name") or draft.proposal.name.value),
+                provider=str(config.get("provider") or draft.proposal.provider.value),
+                base_url=str(config.get("base_url") or "").strip(),
+                allowed_hosts=hosts,
+                tier=str(config.get("tier") or draft.proposal.tier.value),
+                auth_mode=str(config.get("auth_mode") or "none"),
+                auth_secret_ref=(config.get("auth_secret_ref") or None),
+                auth_header_name=(config.get("auth_header_name") or None),
+                auth_query_param=(config.get("auth_query_param") or None),
+                auth_required=bool(config.get("auth_required", False)),
+                max_requests=int(config.get("max_requests") or 20),
+                min_interval_seconds=float(config.get("min_interval_seconds") or 1.0),
+                api_version=draft.analysis.api_version,
+                notes=(config.get("notes") or None),
+            )
+        except (TypeError, ValueError) as exc:
+            raise WorkbenchError(f"the configuration is not usable: {exc}") from exc
+
+    # -- saying what is wrong before the API exists (Proposal 0016 §8) ------
+
+    def check_draft(
+        self,
+        draft_id: str,
+        *,
+        config: dict[str, Any],
+        selected_endpoints: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """What this configuration would leave unsendable, before Create is pressed.
+
+        Two halves, and neither sends a request.
+
+        The **surface** is §8.2: the same import Create would run, into a
+        scratch directory that is thrown away, and the same funnel the API
+        screen computes over it -- so the sentences on the review screen and
+        the sentences on the API screen a second later are one computation.
+
+        The **findings** are §8.3: inconsistencies between the fields on the
+        review screen, decidable from the screen alone, each of which would
+        otherwise become a block reason after creation instead of a sentence
+        before it.
+
+        The hosts need not be approved to check. Checking is reading; approving
+        is the person's act, and it stays theirs.
+        """
+        import tempfile  # noqa: PLC0415
+
+        self._prune_drafts()
+        draft = self.drafts.get(draft_id)
+        if draft is None:
+            raise WorkbenchError(
+                "this draft has expired or was already used. Analyse the specification "
+                "again — nothing was created."
+            )
+        api_config = self._api_config_from_draft(draft, config)
+        server = config.get("server") or api_config.base_url
+        findings = self._consistency_findings(api_config, draft)
+
+        surface: dict[str, Any] | None = None
+        blocked_by_config = any(f["tone"] == "blocked" for f in findings)
+        if not blocked_by_config:
+            with tempfile.TemporaryDirectory(prefix="forge-api-check-") as scratch:
+                stage = Path(scratch)
+                try:
+                    create_api(
+                        root=stage, config=api_config, spec_bytes=draft.data,
+                        spec_uri=draft.uri, media_type=draft.media_type, server=server,
+                    )
+                    staged = load_bench_api(stage, api_config.api_id)
+                except (DiscoveryError, BenchError) as exc:
+                    raise WorkbenchError(str(exc)) from exc
+                surface = self._surface_diagnosis(api_surface(
+                    stage, staged,
+                    only=set(selected_endpoints) if selected_endpoints is not None else None,
+                ))
+
+        return {
+            "draft_id": draft_id,
+            "findings": findings,
+            "surface": surface,
+            "sentence": (
+                "This configuration cannot be created as it is; see below."
+                if blocked_by_config
+                else (surface or {}).get("sentence", "")
+            ),
+        }
+
+    @staticmethod
+    def _surface_diagnosis(surface: dict[str, Any]) -> dict[str, Any]:
+        """The part of a funnel a person about to press Create needs, with a sentence."""
+        total = surface["imported"]
+        blocked = surface["blocked"]
+        if not total:
+            sentence = "No endpoints would be created, so nothing can be said about sending."
+        elif not blocked:
+            sentence = (
+                f"With this configuration, every one of the {total} endpoints can be "
+                f"sent. Whether the provider answers is the test's question, not this one."
+            )
+        else:
+            sentence = (
+                f"With this configuration, {blocked} of {total} endpoints will not be "
+                f"sendable."
+            )
+        return {
+            "sentence": sentence,
+            "imported": total,
+            "constructible": surface["constructible"],
+            "blocked": blocked,
+            "blocked_diagnosis": surface["blocked_diagnosis"],
+        }
+
+    @staticmethod
+    def _consistency_findings(
+        api_config: ApiConfig, draft: SpecDraft | None
+    ) -> list[dict[str, Any]]:
+        """§8.3: the fields on the review screen, read against each other.
+
+        Every finding is the shape ``lab.bench.diagnosis`` renders -- a
+        sentence, a fix, who can fix it -- and every one is a flag. None of
+        them repairs anything: the person edits the field, Forge API does not.
+        """
+        from urllib.parse import urlsplit  # noqa: PLC0415
+
+        from lab.bench.diagnosis import AUDIENCE_LABEL, Audience  # noqa: PLC0415
+        from lab.discover.analysis import SUPPORT_SUPPORTED  # noqa: PLC0415
+
+        def finding(reason: str, tone: str, sentence: str, fix: str,
+                    audience: Audience = Audience.OPERATOR) -> dict[str, Any]:
+            return {
+                "reason": reason, "tone": tone, "sentence": sentence, "fix": fix,
+                "audience": str(audience), "audience_label": AUDIENCE_LABEL[audience],
+                "subjects": [],
+            }
+
+        out: list[dict[str, Any]] = []
+        parts = urlsplit(api_config.base_url) if api_config.base_url else None
+        base_host = (parts.netloc or "").lower() if parts else ""
+
+        # -- the base URL itself --------------------------------------------
+        if not api_config.base_url:
+            out.append(finding(
+                "base_url_missing", "blocked",
+                "There is no base URL, so every endpoint would block with no address "
+                "to send to.",
+                "Supply the root of the API. The document did not say where it lives, "
+                "so this is a question for whoever publishes it.",
+                Audience.PROVIDER,
+            ))
+        elif parts is not None and (parts.scheme not in ("http", "https") or not base_host):
+            out.append(finding(
+                "base_url_malformed", "blocked",
+                f"The base URL {api_config.base_url!r} has no scheme or no host, so the "
+                f"planner would refuse every endpoint with no_server.",
+                "Write it in full: https://host/path.",
+            ))
+
+        # -- the base URL against the allowed hosts ------------------------
+        hosts = {h.lower() for h in api_config.allowed_hosts}
+        if base_host and hosts and base_host not in hosts:
+            out.append(finding(
+                "base_url_not_allowed", "blocked",
+                f"The base URL points at {base_host}, which is not among the hosts you "
+                f"are approving ({', '.join(sorted(hosts))}). Every endpoint would block "
+                f"with host_not_allowed.",
+                "Either is fine; both cannot be. Add the host to the allowed list, or "
+                "point the base URL at one of them.",
+            ))
+        if base_host and not hosts:
+            out.append(finding(
+                "no_allowed_hosts", "blocked",
+                "No host is allowed, so no request could be sent anywhere.",
+                f"Approve {base_host} if that is where the API answers.",
+            ))
+
+        # -- the document's own host as the base URL -----------------------
+        if draft is not None and draft.uri and base_host and not draft.analysis.servers:
+            spec_host = (urlsplit(draft.uri).netloc or "").lower()
+            if spec_host and spec_host == base_host:
+                out.append(finding(
+                    "base_url_from_document_host", "warn",
+                    f"The document declares no servers, and the base URL is {base_host} — "
+                    f"the host the document itself was fetched from. If that host serves "
+                    f"documentation rather than the API, every request will 404.",
+                    "Check the provider's documentation for the API's root. This is "
+                    "flagged, not refused: some providers do serve both from one host.",
+                    Audience.PROVIDER,
+                ))
+
+        # -- authentication -------------------------------------------------
+        if api_config.auth_mode != str(AuthMode.NONE):
+            auth = AuthConfig(
+                mode=AuthMode(api_config.auth_mode),
+                secret_ref=api_config.auth_secret_ref,
+                header_name=api_config.auth_header_name or "Authorization",
+                query_param=api_config.auth_query_param or "api_key",
+            )
+            state = auth.credential()
+            if state.status is SecretStatus.ABSENT:
+                out.append(finding(
+                    "credential_absent", "warn",
+                    f"This API will require a credential, and nothing is stored at "
+                    f"{auth.ref or 'the reference it names'}. Until one is, every "
+                    f"endpoint will block with missing_credentials.",
+                    "You can create the API now and add the key afterwards; nothing "
+                    "sends until then. If you do not hold the key, this is a request to "
+                    "whoever owns the account with the provider.",
+                ))
+            elif state.status is SecretStatus.UNRESOLVED:
+                out.append(finding(
+                    "credential_unresolved", "warn",
+                    f"Whether a credential exists at {auth.ref or 'the reference'} could "
+                    f"not be determined — the credential store did not answer. That is "
+                    f"unknown, not absent.",
+                    "Ask whoever runs the secret store why it cannot be reached. Do not "
+                    "add a key on the strength of this message: one may already be there.",
+                    Audience.PLATFORM,
+                ))
+        elif draft is not None and draft.analysis.schemes and not any(
+            s.support == SUPPORT_SUPPORTED for s in draft.analysis.schemes
+        ):
+            names = ", ".join(f"{s.name} ({s.type})" for s in draft.analysis.schemes)
+            out.append(finding(
+                "scheme_unsupported", "warn",
+                f"The document declares authentication this build cannot present "
+                f"({names}), so requests will be sent without a credential.",
+                "A 401 or 403 on every endpoint in the test is then the expected "
+                "result, not a bug. Whoever holds the account may be able to issue a "
+                "token this build can carry as a header.",
+                Audience.ACCOUNT,
+            ))
+
+        return out
 
     # -- home ---------------------------------------------------------------
 
@@ -3358,6 +3961,13 @@ class Workbench:
         screens until you open the exact row it lives on, and each is a run that
         will fail later rather than a mistake that is caught now.
 
+        And it is scoped to what somebody actually committed to. An API sitting
+        in the workspace that no project references is inventory, not an
+        outstanding task, and flagging it turns the middle question back into a
+        dashboard: a list nobody reads because most of it was never anybody's
+        work. Credentials, connections and project load errors are not scoped
+        this way, because each of those is already something somebody set up.
+
         Nothing here is a new fact. Every item is read through the same call the
         area that owns it uses -- ``projects``, ``catalog``, ``secrets``,
         destinations, profiles -- so this screen cannot develop its own opinion
@@ -3389,6 +3999,17 @@ class Workbench:
             )
 
         # -- the corpus ------------------------------------------------------
+        #
+        # Counted over every API in the workspace; *flagged* only for the ones a
+        # project references. Taking ten APIs from the Store to look at later is
+        # not ten pieces of outstanding work, and a screen that says it is teaches
+        # people to stop reading it. What nobody put in a project is inventory,
+        # and the Inventory strip below is where inventory is counted.
+        referenced: dict[str, list[str]] = {}
+        for project in projects:
+            for member in project.get("apis", []):
+                referenced.setdefault(member["api_id"], []).append(project["name"])
+
         endpoint_total = 0
         run_total = 0
         apis: list[dict[str, Any]] = []
@@ -3396,7 +4017,9 @@ class Workbench:
             try:
                 api = self._cached_api(api_id, cache)
             except WorkbenchError as exc:
-                flag("blocked", f"{api_id} does not load", str(exc), "apis", api_id=api_id)
+                if api_id in referenced:
+                    flag("blocked", f"{api_id} does not load", str(exc),
+                         "apis", api_id=api_id)
                 apis.append({"id": api_id, "error": str(exc)})
                 continue
             runs = evidence_mod.run_dirs(self.root, api_id)
@@ -3411,10 +4034,11 @@ class Workbench:
                 "run_count": len(runs),
                 "auth": credential,
             })
-            if not api.endpoints:
+            if not api.endpoints and (users := referenced.get(api_id)):
                 flag("warn", f"{api.spec.name} has no endpoints",
-                     "the specification has not been imported yet, so nothing in "
-                     "this API can be called", "apis", api_id=api_id)
+                     f"the specification has not been imported yet, so nothing in "
+                     f"this API can be called. Referenced by: {', '.join(users)}.",
+                     "apis", api_id=api_id)
 
         # -- credentials -----------------------------------------------------
         #
@@ -3571,6 +4195,74 @@ class Workbench:
             ],
             "roles": sorted(ROLES),
             "errors": list(loaded.errors),
+        }
+
+    # -- seats and invitations (Proposal 0017 §2) --------------------------
+
+    def _organisation_of_workspace(self, session: Any) -> tuple[int, int]:
+        """This request's workspace and the organisation it belongs to."""
+        from lab.db.models import Workspace  # noqa: PLC0415
+
+        workspace_id = self._records().workspace_id
+        workspace = session.get(Workspace, workspace_id)
+        if workspace is None or workspace.organisation_id is None:
+            raise WorkbenchError("this workspace belongs to no organisation, so it has no seats")
+        return workspace.organisation_id, workspace_id
+
+    def seats(self) -> dict[str, Any]:
+        """Who holds a seat here, and the invitations still open."""
+        from sqlalchemy import select  # noqa: PLC0415
+
+        from lab.access import tenants  # noqa: PLC0415
+        from lab.db.models import Invitation  # noqa: PLC0415
+
+        with self._records().session() as session:
+            organisation_id, _ = self._organisation_of_workspace(session)
+            seating = tenants.seats(session, organisation_id)
+            pending = [
+                {
+                    "email": i.email, "role": i.role,
+                    "expires_at": i.expires_at.isoformat(),
+                    "created_at": i.created_at.isoformat(),
+                }
+                for i in session.execute(
+                    select(Invitation)
+                    .filter_by(organisation_id=organisation_id, accepted_at=None)
+                    .order_by(Invitation.created_at)
+                ).scalars()
+            ]
+        return {**seating.to_json(), "invitations": pending}
+
+    def invite_member(
+        self, email: str, role: str, *, user: Any = None, days: int = 14
+    ) -> dict[str, Any]:
+        """A seat spoken for, or a sentence saying there is none.
+
+        The token comes back to the caller once, as `tenant create` prints it,
+        and is not stored: whoever invited hands it over. Sending it is the
+        mail step of Proposal 0016 §7.3, not this.
+        """
+        from lab.access import tenants  # noqa: PLC0415
+
+        with self._records().session() as session:
+            organisation_id, workspace_id = self._organisation_of_workspace(session)
+            try:
+                invited = tenants.invite(
+                    session, organisation_id=organisation_id, workspace_id=workspace_id,
+                    email=email, role=role,
+                    invited_by_id=_db_user_id(user), actor=self._holder_key(user), days=days,
+                )
+            except tenants.TenantError as exc:
+                raise WorkbenchError(str(exc)) from exc
+            seating = tenants.seats(session, organisation_id).to_json()
+        return {
+            "email": invited.email,
+            "role": invited.role,
+            "expires_at": invited.expires_at.isoformat(),
+            # Once. It is a bearer credential for one seat; hand it to that person.
+            "token": invited.token,
+            "accept_path": f"/api/invitations/{invited.token}",
+            "seats": seating,
         }
 
     def create_user(self, config: dict[str, Any]) -> dict[str, Any]:
@@ -5249,6 +5941,50 @@ def _credential_placement(auth: AuthConfig) -> dict[str, Any]:
             "rendered": "no credential is attached to this request"}
 
 
+def _db_user_id(user: Any) -> int | None:
+    """The `app_user` row id behind a signed-in account, when it has one.
+
+    Accounts made through sign-up carry ``db:<id>``; a file-declared account
+    has no row, and the invitation then records nobody -- which is true.
+    """
+    key = getattr(user, "id", None)
+    if isinstance(key, str) and key.startswith("db:") and key[3:].isdigit():
+        return int(key[3:])
+    return None
+
+
+def _declares_path(endpoint: Any, path: str) -> bool:
+    """Whether a documented 2xx response of ``endpoint`` declares ``path``.
+
+    A document is allowed to be incomplete, so a ``False`` here is a warning
+    and never a refusal: the field may well be in the real response. It is
+    said because a binding to a field nobody documented is the likeliest
+    typo, and the cheapest one to catch before a request is spent.
+    """
+    for response in getattr(endpoint, "responses", ()):
+        if str(response.status).startswith("2") and path in response.schema_paths:
+            return True
+    return False
+
+
+def _plain_validation_message(exc: ValueError) -> str:
+    """The validator's own sentence, out of pydantic's report of it.
+
+    A ``ValidationError`` wraps every ``ValueError`` a validator raised in a
+    location, a type and a URL. The person reading the screen wants the
+    sentence; the rest is for whoever is debugging the model.
+    """
+    errors = getattr(exc, "errors", None)
+    if errors is None:
+        return str(exc)
+    messages = []
+    for error in errors():
+        message = str(error.get("msg", ""))
+        # pydantic prefixes a validator's ValueError with "Value error, ".
+        messages.append(message.removeprefix("Value error, "))
+    return "; ".join(m for m in messages if m) or str(exc)
+
+
 def _plan_json(
     plan: Any, api: BenchApi, target: Any = None, *,
     auth: AuthConfig | None = None, profile: Any = None,
@@ -5294,6 +6030,10 @@ def _plan_json(
         "credential_placement": _credential_placement(auth),
         "blocked": str(plan.blocked) if plan.blocked else None,
         "detail": plan.detail,
+        # `detail` is written for somebody who knows this codebase; `diagnosis`
+        # is written for somebody who has to go and ask another team. The
+        # preview is exactly where the second reader is standing.
+        "diagnosis": diag.to_json() if (diag := plan.diagnose()) else None,
         "credential": {
             **credential,
             # A credential whose state is `unresolved` will not be attached --

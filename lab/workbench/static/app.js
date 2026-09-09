@@ -631,6 +631,55 @@ const bytes = (n) =>
   n === null || n === undefined ? 'unknown'
     : n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`;
 
+/** A block reason in words: what is wrong, what to do, and whom to ask.
+ *
+ * The sentences come from the server — `lab/bench/diagnosis.py` — and not from
+ * here, deliberately. The API screen, the endpoint screen and the run report
+ * all show this, and a reader who meets three wordings for one state learns
+ * only that the instrument is guessing. This file decides how it looks; it
+ * does not get an opinion about what it says.
+ *
+ * `count` and `endpoints` are optional: a single blocked endpoint already knows
+ * which endpoint it is.
+ */
+function diagnosisRow(d) {
+  const subjects = d.subjects || [];
+  const endpoints = d.endpoints || [];
+  // The sentence names up to four subjects itself, so this repeats them only
+  // when the sentence had to stop and count. Endpoints it never names, and one
+  // reason can hold 116 of them — so a short list sits inline and a long one
+  // folds. Folded, not dropped: the person who has to go and ask needs the
+  // whole list, and should not have to run anything to get it.
+  //
+  // Both are labelled either way. "get__remit · get__remit_messageId" makes a
+  // reader work out which of the two is the endpoint they have to run.
+  const lists = [
+    subjects.length > 4 ? [d.subject_noun, subjects] : null,
+    endpoints.length ? ['endpoints', endpoints] : null,
+  ].filter(Boolean);
+  const long = lists.some(([, v]) => v.length > 6);
+
+  return el('div', { class: 'diag-row' },
+    d.count === undefined ? null : el('div', { class: 'diag-n' }, String(d.count)),
+    el('div', { class: 'diag-text' },
+      el('div', { class: 'diag-say' }, d.sentence),
+      el('div', { class: 'diag-fix' }, d.fix),
+      el('div', { class: 'diag-who' }, 'Who can fix this: ', el('b', {}, d.audience_label)),
+      !lists.length ? null
+        : long
+          ? el('details', { class: 'diag-all' },
+            el('summary', {}, lists.map(([k, v]) => `all ${v.length} ${k}`).join(' · ')),
+            ...lists.map(([k, v]) => el('div', { class: 'diag-where' }, `${k}: ${v.join(', ')}`)))
+          : el('div', { class: 'diag-where' },
+            lists.map(([k, v]) => `${k}: ${v.join(', ')}`).join(' · ')),
+      el('div', { class: 'diag-where dim' }, d.reason)));
+}
+
+function diagnosisList(rows, empty) {
+  if (!rows || !rows.length) return el('p', { class: 'muted' }, empty);
+  return el('div', { class: 'diag-list' }, ...rows.map(diagnosisRow));
+}
+
 /* ── API catalog ───────────────────────────────────────────── */
 
 /* ── projects ──────────────────────────────────────────────────
@@ -1068,27 +1117,40 @@ function runChart(days) {
       el('div', { class: 'chart-empty' }, 'Nothing has run in the last 30 days'));
   }
   const peak = Math.max(1, ...days.map((d) => d.ok + d.failed));
+  // The one piece of interactivity the owner asked for (0016 §7.2): a click
+  // on a bar says its number, in the axis line, and stays said until another
+  // bar is clicked. The title attribute still answers a hover; this answers a
+  // finger, where there is no hover.
+  const readout = el('span', {}, `peak ${peak}`);
+  const columns = days.map((d) => {
+    const total = d.ok + d.failed;
+    const label = total
+      ? `${d.date}: ${d.ok} succeeded, ${d.failed} failed`
+      : `${d.date}: nothing ran`;
+    const col = el('button', {
+      class: 'chart-col', title: label, type: 'button', 'aria-label': label,
+      onclick: () => {
+        for (const c of columns) c.classList.toggle('on', c === col);
+        readout.textContent = label;
+      },
+    },
+      el('div', {
+        class: 'chart-bar',
+        style: `height:${total ? Math.max(4, (total / peak) * 100) : 2}%`,
+      },
+        d.failed
+          ? el('div', {
+            class: 'chart-bad',
+            style: `height:${(d.failed / total) * 100}%`,
+          })
+          : null));
+    return col;
+  });
   return el('div', { class: 'chart' },
-    el('div', { class: 'chart-bars' }, ...days.map((d) => {
-      const total = d.ok + d.failed;
-      const label = total
-        ? `${d.date}: ${d.ok} succeeded, ${d.failed} failed`
-        : `${d.date}: nothing ran`;
-      return el('div', { class: 'chart-col', title: label },
-        el('div', {
-          class: 'chart-bar',
-          style: `height:${total ? Math.max(4, (total / peak) * 100) : 2}%`,
-        },
-          d.failed
-            ? el('div', {
-              class: 'chart-bad',
-              style: `height:${(d.failed / total) * 100}%`,
-            })
-            : null));
-    })),
+    el('div', { class: 'chart-bars' }, ...columns),
     el('div', { class: 'chart-axis' },
       el('span', {}, days[0].date),
-      el('span', {}, `peak ${peak}`),
+      readout,
       el('span', {}, days[days.length - 1].date)));
 }
 
@@ -4058,6 +4120,111 @@ const TAB_COUNTS = {
   plans: (p) => (p.plans || []).length,
 };
 
+/** One ingestion plan as a column of steps, top to bottom, in the order they run.
+ *
+ *  What the picture has to make obvious, and a form never does (0015 §4):
+ *  where a value comes from, how many times a step runs, and where it stops.
+ *  A binding is a line between two cards labelled with the field it carries;
+ *  a target that no longer exists is a line ending in nothing. */
+function ingestionPanel(plan) {
+  const kindLabel = { request: 'request', dataset: 'dataset', write: 'write to' };
+  const cards = plan.steps.map((step, i) => {
+    const runs = step.runs;
+    const target = runs.state === 'ok'
+      ? el('span', { class: 'mono' }, runs.name || runs.key,
+        runs.endpoint_id ? el('span', { class: 'dim' }, ` · ${runs.endpoint_id}`) : null)
+      : el('span', { class: 'unknown-val', title: runs.detail || '' },
+        `${runs.key} — ${runs.state.replace(/_/g, ' ')}`);
+    return el('div', { class: 'ip-step' + (runs.state === 'ok' ? '' : ' broken') },
+      el('div', { class: 'ip-num' }, String(i + 1)),
+      el('div', { class: 'ip-body' },
+        el('div', { class: 'ip-title' },
+          el('span', { class: 'ip-kind' }, kindLabel[runs.kind] || runs.kind),
+          ' ', target),
+        el('div', { class: 'ip-runs' },
+          step.loops
+            ? ['runs ', el('b', {}, 'once per record'), ' in ',
+              el('code', {}, step.for_each), ' of step ', String(i)]
+            : ['runs ', el('b', {}, 'once')]),
+        step.bindings.length
+          ? el('div', { class: 'ip-bindings' }, ...step.bindings.map((b) => {
+            const from = plan.steps.findIndex((s) => s.id === b.from_step) + 1;
+            return el('div', { class: 'ip-binding' },
+              el('code', {}, b.into), ' ← ', el('code', {}, b.path),
+              el('span', { class: 'dim' }, ` from step ${from} (${b.from_step})`),
+              b.note ? el('div', { class: 'field-note' }, b.note) : null);
+          }))
+          : null,
+        step.note ? el('div', { class: 'field-note' }, step.note) : null));
+  });
+  const column = [];
+  cards.forEach((card, i) => {
+    if (i) column.push(el('div', { class: 'ip-link' + (plan.steps[i].loops ? ' loop' : '') }));
+    column.push(card);
+  });
+  const box = el('div', {});
+  return el('div', { class: 'card ip-plan' },
+    el('h4', {}, plan.name),
+    plan.description ? el('p', { class: 'muted' }, plan.description) : null,
+    el('div', { class: 'ip-column' }, ...column),
+    el('div', { class: 'field-note' },
+      `${plan.steps.length} step(s) · `
+      + `${plan.steps.reduce((n, s) => n + s.bindings.length, 0)} binding(s) · `
+      + `${plan.steps.filter((s) => s.loops).length} loop(s) · not executable`),
+    // Stage 4: the preview over the plan. What each step would send, with a
+    // bound value shown as where it comes from, and every binding checked
+    // against the earlier step's document -- before a request is spent.
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn', onclick: () => resolvePlan(plan.id, box) },
+        'Resolve — what would be sent'),
+      el('span', { class: 'muted' }, 'Sends nothing.')),
+    box);
+}
+
+async function resolvePlan(planId, box) {
+  box.replaceChildren(el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Resolving…'));
+  try {
+    const r = await post(`/api/projects/${S.projectId}/ingestion-plans/${planId}/resolve`, {});
+    box.replaceChildren(resolutionCard(r));
+  } catch (e) {
+    box.replaceChildren(el('div', { class: 'banner blocked' }, String(e.message)));
+  }
+}
+
+function resolutionCard(r) {
+  const card = el('div', { class: 'card' },
+    el('h4', {}, r.sendable ? 'Every step resolves' : 'Not everything resolves'));
+  for (const problem of r.problems) {
+    card.append(el('div', { class: 'banner warn' }, problem));
+  }
+  for (const step of r.steps) {
+    const p = step.preview || {};
+    card.append(el('div', { class: 'ip-resolved' },
+      el('div', { class: 'ip-title' }, el('span', { class: 'ip-kind' }, step.kind), ' ', step.id),
+      p.state === 'ok' || p.state === 'blocked'
+        ? el('div', { class: 'mono', style: 'word-break:break-all' },
+          `${p.method} ${p.full_url}`)
+        : el('div', { class: 'dim' }, p.detail || 'not resolved'),
+      p.state === 'blocked' && p.diagnosis
+        ? diagnosisList([p.diagnosis], '')
+        : null,
+      step.for_each
+        ? el('div', { class: 'field-note' },
+          `loops over ${step.for_each.path} of step ${step.for_each.of_step} — `,
+          step.for_each.documented === true ? 'declared by its document'
+            : step.for_each.documented === false ? 'NOT declared by its document'
+              : 'nothing to check it against')
+        : null,
+      ...step.bindings.map((b) => el('div', { class: 'field-note' },
+        el('code', {}, b.into), ' ← ', el('code', {}, b.path), ` from ${b.from_step} — `,
+        b.parameter_known ? '' : 'no such parameter; ',
+        b.documented === true ? 'field declared' : b.documented === false
+          ? 'field NOT declared' : 'nothing to check against'))));
+  }
+  if (r.budget_note) card.append(el('p', { class: 'muted' }, r.budget_note));
+  return card;
+}
+
 function showProjectOverview() {
   const p = S.project;
   $('#welcome').hidden = true;
@@ -4069,6 +4236,7 @@ function showProjectOverview() {
   // a project to see was the thing furthest from the top.
   const sections = {
     activity: [], source: [], saved: [], profiles: [], destinations: [], plans: [],
+    ingestion: [],
   };
   let nodes = sections.source;
 
@@ -4391,6 +4559,26 @@ function showProjectOverview() {
         '+ Create Sync')));
   }
 
+  // -- ingestion plans (Proposal 0015, stage 2: the picture, read-only) --
+  nodes = sections.ingestion;
+  nodes.push(el('p', { class: 'muted' },
+    'A plan is an ordered list of steps. Each step runs something this project already '
+    + 'holds; a later step may run once per record of the one before it; a line between '
+    + 'two steps carries one field of the earlier output into a parameter of the later. '
+    + 'Nothing here is sent — the panel draws what the plan says.'));
+  for (const plan of p.ingestion_plans || []) nodes.push(ingestionPanel(plan));
+  for (const err of p.ingestion_plan_errors || []) {
+    nodes.push(el('div', { class: 'banner warn' },
+      el('b', {}, 'An ingestion plan could not be read'), err));
+  }
+  if (!(p.ingestion_plans || []).length) {
+    nodes.push(el('div', { class: 'empty' },
+      el('div', { class: 'empty-title' }, 'No ingestion plan yet'),
+      el('p', {}, 'Editing in the panel is the next stage. Until then a plan is created '
+        + 'over the API — see docs/proposals/0015 — or seeded with '),
+      el('code', {}, 'bench db example-plan')));
+  }
+
   // -- activity -----------------------------------------------------------
   nodes = sections.activity;
   nodes.push(el('div', { id: 'project-activity' },
@@ -4403,6 +4591,7 @@ function showProjectOverview() {
     ['profiles', 'Authentication Profiles'],
     ['destinations', 'Destination Connections'],
     ['plans', 'Syncs'],
+    ['ingestion', 'Ingestion Plan'],
   ];
   const active = sections[S.projectTab] ? S.projectTab : 'activity';
 
@@ -7010,7 +7199,9 @@ function reviewCard(draft) {
     el('input', { type: 'checkbox', id: 'cfg-approve' }),
     ' I have read the hosts above and approve them for runtime execution'));
 
+  card.append(el('div', { id: 'check-box' }));
   card.append(el('div', { class: 'actions' },
+    el('button', { class: 'btn', onclick: doCheckDraft }, 'Check before creating'),
     el('button', { class: 'btn primary', onclick: doCreateApi }, 'Create API'),
     el('button', {
       class: 'btn ghost',
@@ -7023,13 +7214,12 @@ function reviewCard(draft) {
   return card;
 }
 
-async function doCreateApi() {
-  const draft = S.draft;
-  if (!draft) { toast('Analyze a specification first.'); return; }
+/** The review form as a configuration. One reading, so the check and Create
+ *  cannot disagree about what the person is confirming. */
+function reviewConfig(draft) {
   const value = (id) => ($(`#${id}`) ? $(`#${id}`).value.trim() : '');
-
   const server = $('#cfg-server') ? $('#cfg-server').value : value('cfg-base-url');
-  const config = {
+  return {
     api_id: value('cfg-api-id'),
     name: value('cfg-name'),
     provider: draft.proposal.provider.value,
@@ -7044,8 +7234,59 @@ async function doCreateApi() {
     auth_required: draft.proposal.auth.required.value,
     max_requests: Number(value('cfg-max-requests')),
     min_interval_seconds: Number(value('cfg-interval')),
-    approved_hosts: $('#cfg-approve').checked,
+    approved_hosts: $('#cfg-approve') ? $('#cfg-approve').checked : false,
   };
+}
+
+/** What this configuration would leave unsendable — said before the button.
+ *
+ *  Proposal 0016 §8. The server runs the same import Create would, into a
+ *  scratch directory it throws away, and reads it with the same funnel the API
+ *  screen uses. Nothing is created and nothing is sent; the person presses
+ *  Create knowing, instead of finding out on the next screen. */
+async function doCheckDraft() {
+  const draft = S.draft;
+  if (!draft) { toast('Analyze a specification first.'); return; }
+  const box = $('#check-box');
+  box.replaceChildren(el('p', { class: 'muted' },
+    el('span', { class: 'spinner' }), ' Importing into a scratch directory and reading it…'));
+  try {
+    const result = await post(`/api/apis/analyze/${draft.draft_id}/check`, {
+      config: reviewConfig(draft),
+      selected_endpoints: S.draftSelection ? [...S.draftSelection] : null,
+    });
+    box.replaceChildren(checkCard(result));
+  } catch (e) {
+    box.replaceChildren(el('div', { class: 'banner blocked' }, String(e.message)));
+  }
+}
+
+function checkCard(result) {
+  const card = el('div', { class: 'card' },
+    el('h4', {}, 'Before you create it'),
+    el('p', {}, result.sentence));
+  // The fields read against each other. Each is a flag on something the
+  // person can still edit above; none of them is repaired for them.
+  if (result.findings.length) {
+    card.append(diagnosisList(result.findings, ''));
+  }
+  // The funnel over the staged import: what the API screen would show.
+  if (result.surface && result.surface.blocked) {
+    card.append(
+      el('h4', { style: 'margin-top:var(--s5)' }, 'What is missing, and who can supply it'),
+      diagnosisList(result.surface.blocked_diagnosis, 'nothing blocked'));
+  }
+  card.append(el('p', { class: 'muted' },
+    'Nothing was created and nothing was sent. Edit the fields above and check again, '
+    + 'or create it as it is — a blocked endpoint stays in the corpus and its '
+    + 'documentation stays investigable.'));
+  return card;
+}
+
+async function doCreateApi() {
+  const draft = S.draft;
+  if (!draft) { toast('Analyze a specification first.'); return; }
+  const config = reviewConfig(draft);
 
   const box = $('#analyze-box');
   const busy = el('p', { class: 'muted' },
@@ -7079,6 +7320,15 @@ async function doCreateApi() {
           created.spec_uri
             || 'uploaded document, stored content-addressed in the corpus'),
         el('dt', {}, 'artifact'), el('dd', {}, created.artifact_id)),
+      // What will not send, and whom to ask, on the screen the person is
+      // already looking at — not on the one they would have to go and find.
+      created.diagnosis
+        ? el('div', { style: 'margin:var(--s4) 0' },
+          el('p', {}, created.diagnosis.sentence),
+          created.diagnosis.blocked
+            ? diagnosisList(created.diagnosis.blocked_diagnosis, '')
+            : null)
+        : null,
       el('p', { class: 'muted' },
         'It is now an API like any other: the same loader reads it, the same planner '
         + 'builds its requests and the same evidence tree records them.'),
@@ -7295,8 +7545,10 @@ function surfaceCard(s) {
     funnelRow('imported', s.imported, 'endpoint definitions on disk'),
     funnelRow('constructible', s.constructible, 'the planner can build a full request'),
     funnelRow('blocked', s.blocked,
-      Object.entries(s.blocked_by_reason).map(([k, v]) => `${k} ${v}`).join(' · ')
-      || 'nothing blocked', s.blocked ? 'warn' : null),
+      s.blocked
+        ? `${s.blocked_diagnosis.length} reason(s), written out below with who can `
+          + 'lift each one'
+        : 'nothing blocked', s.blocked ? 'warn' : null),
     funnelRow('requested', s.requested, `${s.never_requested} never tried`),
     funnelRow('http success', s.http_success, 'some request returned 2xx'),
     funnelRow('returned data', s.returned_data, 'a 2xx payload held record candidates',
@@ -7323,6 +7575,15 @@ function surfaceCard(s) {
       || 'The provider documents more than the corpus holds. This is not "the endpoint '
       + 'does not work" — it is "we never fetched the specification".'));
   }
+  // The part the funnel could never say. A count tells somebody that endpoints
+  // are stuck; this tells them which parameter, on which endpoint, and whom to
+  // ask — which is the only version of this screen they can act on.
+  if (s.blocked) {
+    card.append(
+      el('h4', { style: 'margin-top:var(--s5)' }, 'What is missing, and who can supply it'),
+      diagnosisList(s.blocked_diagnosis, 'nothing blocked'));
+  }
+
   const cred = credState(s.credential);
   if (cred.flag) {
     card.append(el('div', { class: `banner ${cred.tone}` },
@@ -7337,6 +7598,61 @@ function surfaceCard(s) {
             + 'refuse — check the observed statuses rather than this flag.',
       el('br', {}), el('span', { class: 'dim' }, s.credential.credential.detail)));
   }
+  return card;
+}
+
+/** Diagnose by the pattern, not by one request.
+ *
+ *  A wrong base URL and a wrong parameter both look like a failed request;
+ *  one endpoint cannot tell them apart and six can. The server picks the
+ *  sample, sends it through the same planner, budget and recorder as any
+ *  run, and states a conclusion with the evidence under it. */
+async function doSanityCheck() {
+  const box = $('#sanity-box');
+  box.replaceChildren(el('div', { class: 'card' },
+    el('p', { class: 'muted' }, el('span', { class: 'spinner' }),
+      ' Sending a small batch and reading the pattern…')));
+  try {
+    const result = await post(`/api/apis/${S.apiId}/test`, { project: S.projectId || null });
+    box.replaceChildren(sanityCard(result));
+  } catch (e) {
+    box.replaceChildren(el('div', { class: 'banner blocked' },
+      el('b', {}, 'The test could not run'), String(e.message)));
+  }
+}
+
+function sanityCard(r) {
+  const v = r.verdict;
+  const tone = { bad: 'blocked', warn: 'warn', ok: 'ok', unknown: 'info' }[v.tone] || 'info';
+  const card = el('div', { class: 'card' },
+    el('h4', {}, 'What the pattern says'),
+    el('div', { class: `banner ${tone}` },
+      el('b', {}, v.sentence),
+      v.fix,
+      el('div', { class: 'field-note' },
+        'Who can fix this: ', el('b', { style: 'display:inline' }, v.audience_label),
+        ` · ${r.requests_spent} request(s) sent`,
+        r.run_id ? [' · run ', el('code', {}, r.run_id)] : null,
+        v.evidence_note ? ` · ${v.evidence_note}` : '')));
+  // A verdict that rests on block reasons rather than on responses shows them
+  // in the same words as everywhere else.
+  if (v.blocked_diagnosis && v.blocked_diagnosis.length) {
+    card.append(diagnosisList(v.blocked_diagnosis, ''));
+  }
+  if (r.evidence.length) {
+    card.append(el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'endpoint'), el('th', {}, 'status'),
+        el('th', {}, 'answered with'), el('th', {}, 'note'))),
+      el('tbody', {}, r.evidence.map((e) => el('tr', {},
+        el('td', { class: 'mono' }, `${e.method} ${e.path}`),
+        el('td', { class: 'mono' }, e.status === null ? '—' : String(e.status)),
+        el('td', { class: 'dim' }, e.answered_with || '—'),
+        el('td', { class: 'dim' }, e.note || ''))))));
+  }
+  card.append(el('p', { class: 'muted' },
+    'A conclusion drawn from the pattern across a small sample, with the responses '
+    + 'recorded as evidence. It is not a green tick: it says what the sample can say.'));
   return card;
 }
 
@@ -7357,6 +7673,18 @@ async function showApiOverview() {
         `${a.provider} · tier ${a.tier} · ${a.environment} · ${a.base_url}`)),
 
     a.notes ? el('div', { class: 'banner info' }, a.notes) : null,
+
+    // Proposal 0016 §4.2. Primary when something is stuck or nothing has ever
+    // been tried, because that is when "is the base URL even right" is the
+    // question; quiet otherwise.
+    el('div', { class: 'actions', style: 'margin:var(--s3) 0' },
+      el('button', {
+        class: 'btn' + ((surface.blocked || !surface.requested) ? ' primary' : ''),
+        onclick: doSanityCheck,
+      }, 'Test this API'),
+      el('span', { class: 'muted' },
+        'Sends a handful of requests within the budget and reads the pattern across them.')),
+    el('div', { id: 'sanity-box' }),
 
     surfaceCard(surface),
 
@@ -7416,7 +7744,7 @@ async function showApiOverview() {
         countTable(o.observation_outcomes, 'no experiments run yet')),
       el('div', { class: 'card' },
         el('h4', {}, 'Blocked reasons'),
-        countTable(o.blocked_reasons, 'nothing blocked'))),
+        diagnosisList(o.blocked_diagnosis, 'nothing blocked'))),
 
     el('h3', {}, 'Declared behaviour across endpoints'),
     el('p', { class: 'muted' },
@@ -8092,6 +8420,14 @@ function stateTab(d) {
       el('strong', {}, 'unknown'),
       ' means nobody has checked — it is never rendered as "no". '
       + '"We did not look" and "it does not work" are different research states.'),
+    // Above the ladder, not inside it. The ladder answers eleven questions and
+    // this answers the one somebody opened the tab with: what is stopping this,
+    // and who can lift it.
+    d.state.diagnosis
+      ? el('div', { class: 'card', style: 'margin-bottom:var(--s4)' },
+        el('h4', {}, 'Why this cannot be sent'),
+        diagnosisList([d.state.diagnosis], ''))
+      : null,
     ladder(d.state),
   ];
 
@@ -8365,8 +8701,17 @@ function previewCard(p) {
     el('h4', {}, p.executable ? 'Request that would be sent' : 'Request could not be built'));
 
   if (!p.executable) {
+    // The sentence first, the slug last. Two readers stand here: the person who
+    // has to go and ask another team, and the engineer who has to edit a file.
+    // `diagnosis` is for the first and `detail` names the file for the second,
+    // so both stay and neither is made to read the other's language.
+    const d = p.diagnosis;
     card.append(el('div', { class: 'banner blocked' },
-      el('b', {}, `BLOCKED — ${p.blocked}`), p.detail));
+      el('b', {}, d ? d.sentence : `BLOCKED — ${p.blocked}`),
+      d ? el('div', {}, d.fix) : null,
+      d ? el('div', { class: 'field-note' },
+        'Who can fix this: ', el('b', { style: 'display:inline' }, d.audience_label)) : null,
+      el('div', { class: 'field-note' }, `${p.blocked} · ${p.detail || ''}`)));
   }
 
   // Advisory. Sending anyway is a valid experiment — a constraint recorded from

@@ -1105,65 +1105,34 @@ def tenant_create(
     never asked for has no identity behind it and no password anybody chose;
     the invitation is what lets them arrive as themselves.
     """
-    import hashlib
-    import secrets as secrets_mod
-    from datetime import UTC, datetime, timedelta
-
-    from sqlalchemy import select
-
-    from lab.db.audit import CREATED, record_change
+    from lab.access import tenants
     from lab.db.engine import session_scope
-    from lab.db.models import OWNER, Invitation, Organisation, Workspace
 
     base = _root(root)
     engine = _database(base, url)
-    address = owner.strip().lower()
     actor = (by or "").strip().lower() or _shell_user()
 
+    # One workspace to start. A customer who later wants prod and sandbox
+    # separated gets a second one; the isolation boundary is already the
+    # workspace, so that costs nothing structural. The provisioning itself is
+    # `lab.access.tenants.provision`, shared with `payment mark-paid`, so the
+    # two triggers cannot make two different tenants.
     with session_scope(engine) as session:
-        if session.execute(
-            select(Organisation).filter_by(slug=slug)
-        ).scalar_one_or_none() is not None:
-            typer.secho(f"organisation {slug!r} already exists", fg=typer.colors.RED)
-            raise typer.Exit(1)
+        try:
+            made = tenants.provision(
+                session, slug=slug, name=name, owner=owner, actor=actor, days=days
+            )
+        except tenants.TenantError as exc:
+            typer.secho(str(exc), fg=typer.colors.RED)
+            raise typer.Exit(1) from exc
 
-        org = Organisation(name=name or slug.replace("-", " ").title(), slug=slug)
-        session.add(org)
-        session.flush()
-        # One workspace to start. A customer who later wants prod and sandbox
-        # separated gets a second one; the isolation boundary is already the
-        # workspace, so that costs nothing structural.
-        workspace = Workspace(
-            organisation_id=org.id, name=org.name, slug=f"{slug}-default"
-        )
-        session.add(workspace)
-        session.flush()
+    _say_provisioned(slug, made, days=days, actor=actor)
 
-        token = secrets_mod.token_urlsafe(32)
-        session.add(Invitation(
-            organisation_id=org.id,
-            workspace_id=workspace.id,
-            email=address,
-            role=OWNER,
-            token_hash=hashlib.sha256(token.encode("utf-8")).digest(),
-            expires_at=datetime.now(UTC) + timedelta(days=days),
-        ))
 
-        record_change(
-            session, workspace_id=workspace.id, object_type="organisation",
-            object_id=org.id, object_key=slug, action=CREATED, actor_key=actor,
-            # Not the address. `classify` hashes an email as free text, which is
-            # the right policy and the wrong field: a column called
-            # `owner_invited` holding an unreadable digest looks like it answers
-            # "who" and does not. The `invitation` row is where the address
-            # lives, in the clear, and it outlives acceptance — so the change log
-            # records what changed structurally and points at it.
-            after={"slug": slug, "name": org.name, "invited_role": OWNER},
-        )
-
+def _say_provisioned(slug: str, made, *, days: int, actor: str) -> None:
     typer.secho(f"tenant {slug} created", bold=True)
-    typer.echo(f"  workspace   {workspace.slug}")
-    typer.echo(f"  owner       {address}, invited for {days} day(s)")
+    typer.echo(f"  workspace   {made.workspace_slug}")
+    typer.echo(f"  owner       {made.owner_email}, invited for {days} day(s)")
     typer.echo(f"  provisioned by {actor}, recorded in change_event")
     typer.secho(
         "  you are NOT a member of it. Use `bench db staff-grant` to look "
@@ -1172,7 +1141,116 @@ def tenant_create(
     )
     typer.echo("")
     typer.secho("  invitation token (send it, do not store it):", bold=True)
-    typer.echo(f"  {token}")
+    typer.echo(f"  {made.token}")
+
+
+payment = typer.Typer(
+    help="What somebody paid for, and the provisioning it triggers (Proposal 0017 §2)."
+)
+db.add_typer(payment, name="payment")
+
+#: The one plan there is: one workspace, an owner and two more people, for
+#: fifty cents. A price table is a later decision; this is what a tester buys.
+TRIAL_PLAN = "trial"
+TRIAL_CENTS = 50
+TRIAL_SEATS = 3
+
+
+@payment.command("create")
+def payment_create(
+    slug: str = typer.Argument(..., help="The organisation being paid for."),
+    owner: str = typer.Option(..., "--owner", help="Who is paying, by email."),
+    seats: int = typer.Option(TRIAL_SEATS, "--seats", help="Owner included."),
+    amount_cents: int = typer.Option(TRIAL_CENTS, "--amount-cents"),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Record a payment as pending. What a checkout session will do, by hand."""
+    from lab.db.engine import session_scope
+    from lab.db.models import Payment
+
+    engine = _database(_root(root), url)
+    with session_scope(engine) as session:
+        row = Payment(
+            organisation_slug=slug, owner_email=owner.strip().lower(),
+            plan_key=TRIAL_PLAN, amount_cents=amount_cents, seat_limit=seats,
+        )
+        session.add(row)
+        session.flush()
+        typer.secho(f"payment {row.id} pending", bold=True)
+    typer.echo(f"  {slug}, {owner.strip().lower()}, {amount_cents} cents, {seats} seat(s)")
+    typer.echo(f"  next: bench db payment mark-paid {slug}")
+
+
+@payment.command("mark-paid")
+def payment_mark_paid(
+    slug: str = typer.Argument(..., help="The organisation that was paid for."),
+    by: str = typer.Option(None, "--by", help="Who confirmed it. Recorded."),
+    days: int = typer.Option(14, "--days"),
+    root: str = RootOpt,
+    url: str = typer.Option(None, "--url"),
+) -> None:
+    """Do what the webhook will: mark the payment paid, and provision the tenant.
+
+    The same `provision` as `tenant create`, with the seat limit the payment
+    bought. When a real provider's webhook lands, it calls this function's
+    body and nothing else changes -- which is why the fake trigger exists.
+    """
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from lab.access import tenants
+    from lab.db.engine import session_scope
+    from lab.db.models import PAYMENT_PAID, PAYMENT_PENDING, Payment
+
+    engine = _database(_root(root), url)
+    actor = (by or "").strip().lower() or _shell_user()
+    with session_scope(engine) as session:
+        row = session.execute(
+            select(Payment).filter_by(organisation_slug=slug, status=PAYMENT_PENDING)
+            .order_by(Payment.id.desc())
+        ).scalars().first()
+        if row is None:
+            typer.secho(f"no pending payment for {slug!r}", fg=typer.colors.RED)
+            typer.echo(f"  bench db payment create {slug} --owner someone@example.com")
+            raise typer.Exit(1)
+        try:
+            made = tenants.provision(
+                session, slug=slug, owner=row.owner_email, actor=actor, days=days,
+                seat_limit=row.seat_limit,
+            )
+        except tenants.TenantError as exc:
+            typer.secho(str(exc), fg=typer.colors.RED)
+            raise typer.Exit(1) from exc
+        row.status = PAYMENT_PAID
+        row.paid_at = datetime.now(UTC)
+        row.organisation_id = made.organisation_id
+        seats = row.seat_limit
+    typer.secho(f"payment for {slug} marked paid by {actor}", bold=True)
+    typer.echo(f"  seats       {seats} (owner + {seats - 1})")
+    _say_provisioned(slug, made, days=days, actor=actor)
+
+
+@payment.command("list")
+def payment_list(root: str = RootOpt, url: str = typer.Option(None, "--url")) -> None:
+    """Every payment, pending and paid."""
+    from sqlalchemy import select
+
+    from lab.db.engine import session_scope
+    from lab.db.models import Payment
+
+    engine = _database(_root(root), url)
+    with session_scope(engine) as session:
+        rows = session.execute(select(Payment).order_by(Payment.id)).scalars().all()
+        if not rows:
+            typer.echo("no payments yet")
+            return
+        typer.secho(f"{'id':<6}{'organisation':<24}{'owner':<32}{'cents':<8}{'seats':<7}status",
+                    bold=True)
+        for r in rows:
+            typer.echo(f"{r.id:<6}{r.organisation_slug:<24}{r.owner_email:<32}"
+                       f"{r.amount_cents:<8}{r.seat_limit:<7}{r.status}")
 
 
 @tenant.command("list")
@@ -1313,6 +1391,94 @@ def db_owner(
                 "  ! no workspaces yet — run `bench db sync` and then this again",
                 fg=typer.colors.YELLOW,
             )
+
+
+@db.command("example-plan")
+def example_plan(
+    root: str = RootOpt,
+    project_name: str = typer.Option("Civil lawsuits (example)", "--project"),
+) -> None:
+    """Seed the CasePortal example of Proposal 0017 §4: a search that feeds a detail.
+
+    Creates a project, two saved requests and one ingestion plan in the local
+    workspace -- the "first API feeds the second" chain, with the endpoints
+    named exactly as ``corpus/case_portal/`` imports them. It is an example of
+    the plan's shape, not a run: nothing is sent.
+
+    The API itself is not created here. If ``case_portal`` is not in this
+    workspace yet, the references dangle -- a state the project screen renders
+    -- until it is added through Add API from
+    https://api.cnscaseportal.com/swagger/Public/swagger.json.
+    """
+    from lab.db.records import Records
+    from lab.projects import ingestion
+    from lab.projects import registry as projects_mod
+    from lab.projects.model import SavedRequest
+
+    base = _root(root)
+    records = Records.local(base)
+    try:
+        project = projects_mod.create_project(records, project_name)
+    except projects_mod.ProjectError as exc:
+        # A project refuses a duplicate id where a sync suffixes one. Said in
+        # a sentence with the way out, rather than as a traceback.
+        typer.secho(f"  {exc}", fg=typer.colors.RED)
+        typer.echo("  already seeded? open #/p/... or pass --project with another name")
+        raise typer.Exit(code=1) from exc
+    if (base / "corpus" / "case_portal" / "api.yaml").exists():
+        projects_mod.add_member(records, project.id, "case_portal")
+    else:
+        typer.secho(
+            "  case_portal is not in this workspace: the plan's references will show as "
+            "missing until it is added (Add API → From a document → "
+            "https://api.cnscaseportal.com/swagger/Public/swagger.json)",
+            fg=typer.colors.YELLOW,
+        )
+
+    search = projects_mod.create_request(records, project.id, SavedRequest(
+        id="pending", name="Search civil litigation",
+        description="Step 1: one page of the search. The response carries "
+                    "responseData[].civilLawsuitId, which step 2 loops over.",
+        api_id="case_portal", endpoint_id="post__api_1_search_civil_litigation",
+        parameters={"Page": 1, "PageSize": 20, "SortBy": "FiledAt", "SortOrder": "desc"},
+    ))
+    detail = projects_mod.create_request(records, project.id, SavedRequest(
+        id="pending", name="Civil lawsuit detail",
+        description="Step 2: one case, by the id the search returned. The same id "
+                    "also serves /docket-entries, /complaint-file and /trackers.",
+        api_id="case_portal", endpoint_id="get__api_1_civil_lawsuit_civilLawsuitId",
+    ))
+    plan = ingestion.create_ingestion_plan(records, project.id, ingestion.Plan(
+        id="pending", name="Lawsuits and their details",
+        description="Search once; fetch the detail of every case the page returned. "
+                    "The search is itself paginated (meta.totalCount says when to "
+                    "stop), and this plan loops the records of one page only.",
+        steps=(
+            ingestion.Step(id="search", kind="request", runs=search.id,
+                           note="runs once; pagination is a loop of its own"),
+            ingestion.Step(
+                id="detail", kind="request", runs=detail.id,
+                for_each="$.responseData[]",
+                bindings=(ingestion.Binding(
+                    into="civilLawsuitId", from_step="search",
+                    path="$.responseData[].civilLawsuitId",
+                    note="the path is in the search's documented response",
+                ),),
+            ),
+        ),
+    ))
+    typer.secho(f"project     {project.id}", bold=True)
+    typer.echo(f"requests    {search.id}, {detail.id}")
+    typer.echo(f"plan        {plan.id}  ({len(plan.steps)} steps, "
+               f"{sum(len(s.bindings) for s in plan.steps)} binding)")
+    typer.echo(f"open        #/p/{project.id}")
+    # Found by resolving the example the first time: the search is a POST that
+    # reads, and an API's policy refuses writes until a person permits them.
+    typer.echo(
+        "note        the search is a POST; case_portal permits GET/HEAD/OPTIONS by "
+        "default, so Resolve will say step 1 would not send until POST is allowed "
+        "on the API screen"
+    )
 
 
 @db.command("staff-grant")

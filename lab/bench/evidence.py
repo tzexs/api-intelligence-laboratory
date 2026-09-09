@@ -41,7 +41,12 @@ EVIDENCE_DIRNAME = "evidence"
 
 #: How a run came to be issued. A closed set, so "cli" and "automation" cannot
 #: drift into synonyms for each other.
-ORIGIN_KINDS: frozenset[str] = frozenset({"ad_hoc", "saved_request", "cli", "automation"})
+#: ``sanity_check`` is the small, budgeted batch of Proposal 0016 §4.2 -- a
+#: person pressed "Test this API". Its runs are read for a pattern, and the
+#: manifest should say that is why they exist.
+ORIGIN_KINDS: frozenset[str] = frozenset(
+    {"ad_hoc", "saved_request", "cli", "automation", "sanity_check"}
+)
 
 
 @dataclass(frozen=True)

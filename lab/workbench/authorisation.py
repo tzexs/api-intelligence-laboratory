@@ -85,7 +85,11 @@ RULES: tuple[Rule, ...] = (
 
     # -- the acts that reach somebody else's system ------------------------
     _rule(W, "apis/*/endpoints/*/execute", _C.EXECUTE),
+    # The sanity check of 0016 §4.2: six requests are still requests.
+    _rule(W, "apis/*/test", _C.EXECUTE),
     _rule(W, "apis/*/endpoints/*/preview", _C.PLAN),
+    # Resolving a plan is the preview over several requests, and sends nothing.
+    _rule(W, "projects/*/ingestion-plans/*/resolve", _C.PLAN),
     _rule(W, "projects/*/plans/*/run", _C.EXECUTE),
     _rule(W, "datasets/preview", _C.EXECUTE),
     _rule(W, "datasets/*/preview", _C.EXECUTE),

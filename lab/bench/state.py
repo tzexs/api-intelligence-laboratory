@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from lab.bench import evidence as evidence_mod
+from lab.bench.diagnosis import explain
 from lab.bench.model import EndpointDefinition
 from lab.bench.plan import BlockReason, credential_view, plan
 from lab.bench.registry import BenchApi
@@ -96,6 +97,9 @@ class EndpointState:
     ref: str
     rungs: list[Rung] = field(default_factory=list)
     block_reason: str | None = None
+    #: What the blocker is about -- the parameter, the variable, the host. Read
+    #: off the plan rather than parsed back out of the detail sentence.
+    block_subjects: tuple[str, ...] = ()
     latest_run: str | None = None
     run_count: int = 0
 
@@ -133,6 +137,14 @@ class EndpointState:
             "ref": self.ref,
             "headline": self.headline,
             "block_reason": self.block_reason,
+            "block_subjects": list(self.block_subjects),
+            # The slug said out loud. A screen that shows `block_reason` alone is
+            # asking its reader to already know the vocabulary of this codebase.
+            "diagnosis": (
+                explain(self.block_reason, self.block_subjects).to_json()
+                if self.block_reason
+                else None
+            ),
             "latest_run": self.latest_run,
             "run_count": self.run_count,
             "rungs": [r.to_json() for r in self.rungs],
@@ -239,6 +251,7 @@ def endpoint_state(
         auth=api.spec.auth.to_config(),
     )
     state.block_reason = str(p.blocked) if p.blocked else None
+    state.block_subjects = p.subjects
     add(Rung(
         Stage.REQUEST_CONSTRUCTIBLE,
         Answer.YES if p.executable else Answer.NO,
@@ -335,8 +348,15 @@ def endpoint_state(
 # ---------------------------------------------------------------------------
 
 
-def api_surface(root: Path, api: BenchApi) -> dict[str, Any]:
+def api_surface(
+    root: Path, api: BenchApi, *, only: set[str] | None = None
+) -> dict[str, Any]:
     """The funnel Findings 0006 reports, computed live.
+
+    ``only`` narrows the funnel to a set of endpoint ids. It exists for the
+    review screen of Proposal 0016 §8, which runs this over a staged import
+    before the API is created and wants the answer for the operations the
+    person selected, not for the ones they were about to leave disabled.
 
     ``documented`` is the honest hard case. Forge API can only count what
     it acquired, so a provider publishing specifications we never fetched is
@@ -349,19 +369,33 @@ def api_surface(root: Path, api: BenchApi) -> dict[str, Any]:
     history = read_history(root, api.id)
 
     states = [
-        endpoint_state(api, e, history.get(e.id)) for e in api.endpoints
+        endpoint_state(api, e, history.get(e.id))
+        for e in api.endpoints
+        if only is None or e.id in only
     ]
 
     def count(stage: Stage, answer: Answer) -> int:
         return sum(1 for s in states if s.answer(stage) is answer)
 
+    # Two shapes of the same fact. The histogram is what a machine counts; the
+    # diagnosis is what a person reads, and it survives only because the subject
+    # and the endpoint travel up here with the reason. A count on its own tells
+    # somebody that 59 endpoints are stuck and nothing about which parameter, on
+    # which endpoint, or whom to ask -- which is the whole complaint.
     blocked_by_reason: dict[str, int] = {}
+    subjects_by_reason: dict[str, list[str]] = {}
+    endpoints_by_reason: dict[str, list[str]] = {}
     for s in states:
         if s.answer(Stage.REQUEST_BLOCKED) is Answer.YES and s.block_reason:
             blocked_by_reason[s.block_reason] = blocked_by_reason.get(s.block_reason, 0) + 1
+            known = subjects_by_reason.setdefault(s.block_reason, [])
+            known.extend(x for x in s.block_subjects if x not in known)
+            endpoints_by_reason.setdefault(s.block_reason, []).append(s.endpoint_id)
 
     expected = api.config.expected_documented
-    acquired_ops = len(api.endpoints)
+    # Over a selection, the funnel is the selection's: "1 of 318" would be
+    # true of the document and false of what the person is about to create.
+    acquired_ops = len(api.endpoints) if only is None else len(states)
 
     return {
         "api_id": api.id,
@@ -377,10 +411,25 @@ def api_surface(root: Path, api: BenchApi) -> dict[str, Any]:
         "acquisition_gap_note": api.config.acquisition_note,
         "acquired_artifacts": len(artifacts),
         "acquired": acquired_ops,
-        "imported": len(api.endpoints),
+        "imported": len(states),
         "constructible": count(Stage.REQUEST_CONSTRUCTIBLE, Answer.YES),
         "blocked": count(Stage.REQUEST_BLOCKED, Answer.YES),
         "blocked_by_reason": dict(sorted(blocked_by_reason.items())),
+        # Ordered by how much of the API each blocker accounts for, because the
+        # reason holding 59 endpoints is the one worth acting on first.
+        "blocked_diagnosis": [
+            {
+                **explain(reason, tuple(subjects_by_reason.get(reason, ()))).to_json(),
+                "count": count,
+                # Every endpoint, uncut, beside the full subject list `explain`
+                # already carries. The sentence names a handful; a reader who
+                # wants the rest should not have to run anything to get them.
+                "endpoints": endpoints_by_reason.get(reason, []),
+            }
+            for reason, count in sorted(
+                blocked_by_reason.items(), key=lambda kv: (-kv[1], kv[0])
+            )
+        ],
         "requested": count(Stage.REQUEST_SENT, Answer.YES),
         "never_requested": count(Stage.REQUEST_SENT, Answer.UNKNOWN),
         "http_success": count(Stage.HTTP_SUCCESS, Answer.YES),
