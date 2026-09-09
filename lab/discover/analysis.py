@@ -557,6 +557,50 @@ def propose(analysis: SpecAnalysis, *, api_id: str, name: str) -> ApiProposal:
 # ---------------------------------------------------------------------------
 
 
+def _fetch_failure(url: str, host: str, exc: httpx.HTTPError) -> str:
+    """A fetch that failed, said for the person who typed the URL.
+
+    ``[Errno 8] nodename nor servname provided, or not known`` is the operating
+    system talking, and the person reading it wanted to know whether they
+    misspelt the host. Each branch names the one thing to check; the original
+    text stays at the end, because sometimes it is the answer.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        if status == 404:
+            return (
+                f"{host} answers, but nothing is at {url} (404). The document is "
+                f"somewhere else on that host, or under another name -- check the "
+                f"provider's documentation for the exact path."
+            )
+        if status in (401, 403):
+            return (
+                f"{host} refuses to hand over the document ({status}). This "
+                f"specification is not public; whoever publishes the API has to "
+                f"provide it, or a copy of it can be uploaded here instead."
+            )
+        return f"{host} answered {status} for the document instead of the document itself."
+    if isinstance(exc, httpx.ConnectError):
+        text = str(exc)
+        if "nodename nor servname" in text or "Name or service not known" in text \
+                or "getaddrinfo" in text or "Errno 8" in text:
+            return (
+                f"the host {host!r} does not exist: the name does not resolve. Check "
+                f"the spelling of the URL, or whether this API is reachable from this "
+                f"machine at all. ({text})"
+            )
+        return (
+            f"{host} exists but refused the connection. The API may be down, or "
+            f"reachable only from inside its network. ({text})"
+        )
+    if isinstance(exc, httpx.TimeoutException):
+        return (
+            f"{host} did not answer within 30 seconds. Try again; if it keeps "
+            f"happening, the host is unreachable from here."
+        )
+    return f"could not fetch {url}: {exc}"
+
+
 def fetch_spec(url: str, *, client: httpx.Client | None = None) -> tuple[bytes, str]:
     """Retrieve a specification for analysis. Returns ``(bytes, media_type)``.
 
@@ -588,7 +632,7 @@ def fetch_spec(url: str, *, client: httpx.Client | None = None) -> tuple[bytes, 
         data = response.content
         media_type = response.headers.get("content-type", "application/json").split(";")[0]
     except httpx.HTTPError as exc:
-        raise DiscoveryError(f"could not fetch {url}: {exc}") from exc
+        raise DiscoveryError(_fetch_failure(url, parsed.hostname, exc)) from exc
     finally:
         if owned:
             client.close()

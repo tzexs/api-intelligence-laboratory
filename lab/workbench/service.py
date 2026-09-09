@@ -2846,6 +2846,21 @@ class Workbench:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
 
+    def seed_example_plan(self, project_id: str, user: Any = None) -> dict[str, Any]:
+        """The CasePortal chain, into this project, from a button (0017 §4)."""
+        project = self.project(project_id)
+        example = ingestion_mod.EXAMPLE_API
+        if self._api_exists(example) and not project.has(example):
+            projects_mod.add_member(
+                self._records(), project_id, ingestion_mod.EXAMPLE_API,
+                actor_key=self._holder_key(user),
+            )
+        try:
+            ingestion_mod.seed_case_portal(self._records(), project_id)
+        except (ProjectError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self.project_detail(project_id)
+
     def resolve_ingestion_plan(self, project_id: str, plan_id: str) -> dict[str, Any]:
         """What a plan would send, step by step, without sending it (0015 stage 4).
 
@@ -4045,7 +4060,20 @@ class Workbench:
         # Two states, two different next actions, and the whole reason the
         # tri-state exists: `absent` sends somebody to create a secret,
         # `unresolved` sends them to fix a credential, a network or an SDK.
+        def committed(row: dict[str, Any]) -> bool:
+            # A reference somebody declared or a profile somebody made is
+            # theirs. One that only an unused API names is inventory, like the
+            # API -- the Store put it here, and nobody has asked for it yet.
+            for u in row["used_by"]:
+                if u["kind"] in ("profile", "declared"):
+                    return True
+                if u["kind"] in ("api", "target") and u["name"].split(" · ")[0] in referenced:
+                    return True
+            return False
+
         for row in inventory["secrets"]:
+            if not committed(row):
+                continue
             used = ", ".join(f"{u['kind']} {u['name']}" for u in row["used_by"][:3])
             if row["status"] == str(SecretStatus.ABSENT):
                 flag("blocked", f"no credential at {row['ref']}",

@@ -1,12 +1,12 @@
 # Proposal 0015 — the ingestion plan is a graph
 
-*Status: stages 1, 2 and 4 of §6 implemented on 2026-09-09 — the rows, the
+*Status: stages 1 to 4 of §6 implemented on 2026-09-09 — the rows, the
 model and its three rules, the registry, the routes, the export; the read-only
 panel as an "Ingestion Plan" tab inside a project; and resolution, which shows
 what each step would send with a bound value drawn as where it comes from, and
 checks every binding and every `for_each` against the earlier step's documented
-response. Stage 3 (editing in the panel) and stage 5 (execution) are as
-designed below. `bench db example-plan` seeds the CasePortal chain of Proposal
+response. Stage 5 (execution) is as designed below. The CasePortal example is one
+click on the tab ("Add the CasePortal example") as well as `bench db example-plan`. `bench db example-plan` seeds the CasePortal chain of Proposal
 0017 §4 so the panel has something real to draw. This proposal takes the name "ingestion plan" back:
 what carried it is a sync, and is called one in the interface, and the name is
 free for the thing it was always reaching for. In code the sync still answers
@@ -155,7 +155,7 @@ the API owns that, and a copy would be a second answer that goes stale.
 |---|---|---|
 | 1 | **The model and its rows** — steps, bindings, ordering, `for_each` | The shape has to be settled before anything draws it. Shippable with no interface at all: the API screens can list what a plan holds |
 | 2 | **The panel, read-only** — *done 2026-09-09* | Draw an existing plan. A picture of something already true is the cheapest way to find out whether the picture is the right one |
-| 3 | **Editing in the panel** — add a step, bind a parameter, set a loop | The expensive half, and the one where the previous stage's mistakes are cheap to fix |
+| 3 | **Editing in the panel** — add a step, bind a parameter, set a loop — *done 2026-09-09, as a form*: steps in order, each pointing at a saved request, a dataset or a destination; a loop path; bindings typed as paths. The model's refusals reach the form in the model's own sentence. Drag-and-drop is not this stage; a form that cannot express a cycle was the cheaper way to keep the three rules | The expensive half, and the one where the previous stage's mistakes are cheap to fix |
 | 4 | **Resolution** — what a plan would actually send, without sending it — *done 2026-09-09*, `POST …/ingestion-plans/{id}/resolve` | The existing preview, over a plan rather than a request. This is where a binding that points at nothing becomes visible: a bound parameter is filled with `{step:$.path}`, and a path the earlier step's document does not declare is said, not refused |
 | 5 | **Execution** | Its own proposal, and it needs §5's budget question answered first |
 

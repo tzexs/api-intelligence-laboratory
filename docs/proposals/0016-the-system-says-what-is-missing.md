@@ -394,6 +394,16 @@ after creation instead of a sentence before it:
 The rule for all of them is §5's: flag with the evidence, never repair. The
 person edits the field; Forge API does not.
 
+### 8.3.1 And the fetch itself
+
+The first thing a person types is the document's URL, and the first error
+they saw was `[Errno 8] nodename nor servname provided, or not known` — the
+operating system talking. `lab.discover.analysis._fetch_failure` now says which
+of four things happened: the host does not exist (check the spelling), it
+exists and refused, it answered 404 (the document is elsewhere on that host),
+or it will not hand the document over (401/403 — not public; upload a copy).
+The original text stays at the end, because sometimes it is the answer.
+
 ### 8.4 The test, offered where the mistake was made
 
 §4.2's "Test this API" — a small, budgeted, allowlisted batch read for its

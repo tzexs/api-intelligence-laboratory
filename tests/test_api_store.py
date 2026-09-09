@@ -729,10 +729,13 @@ def test_the_review_queue_is_the_application_owners(client: TestClient, corpus: 
 def test_the_local_operator_is_the_owner_of_the_store_on_their_own_machine(client: TestClient):
     me = client.get("/api/auth/me").json()
     assert me["required"] is False
-    assert me["platform_capabilities"] == ["curate_store"]
+    # The Store, and -- since Proposal 0017 (a) -- the estate of the laptop
+    # itself, which is theirs to see and to provision on. Never a grant into a
+    # customer: `grant_access` is what somebody else records.
+    assert set(me["platform_capabilities"]) == {
+        "curate_store", "provision_tenant", "view_estate"}
     assert client.get("/api/library/review").status_code == 200
-    # And still not the estate's.
-    assert client.get("/api/platform/organisations").status_code == 401
+    assert client.get("/api/platform/organisations").status_code == 200
 
 
 def test_the_route_table_names_every_act_on_the_store():

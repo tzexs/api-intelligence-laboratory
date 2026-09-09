@@ -180,7 +180,8 @@ def test_a_broken_document_is_refused_readably(client: TestClient, specs):
 def test_an_unreachable_document_is_refused_readably(client: TestClient, specs):
     response = client.post("/api/apis/analyze", json={"url": f"{SPEC_HOST}/missing.json"})
     assert response.status_code == 400
-    assert "could not fetch" in response.json()["error"]
+    # Whatever went wrong, the sentence names the host somebody typed.
+    assert "specs.example.invalid" in response.json()["error"]
 
 
 # ---------------------------------------------------------------------------
@@ -771,3 +772,16 @@ def test_the_check_answers_for_the_selection_not_the_whole_document(
     narrowed = _check(client, draft, selected_endpoints=[])
     assert narrowed["surface"]["imported"] == 0
     assert narrowed["sentence"].startswith("No endpoints would be created")
+
+
+def test_a_host_that_does_not_resolve_is_said_as_such(client: TestClient):
+    """`[Errno 8] nodename nor servname provided` is the operating system talking."""
+    with respx.mock(assert_all_called=False) as router:
+        router.get("https://api.baratadehospital.invalid/swagger.json").mock(
+            side_effect=httpx.ConnectError(
+                "[Errno 8] nodename nor servname provided, or not known"))
+        response = client.post("/api/apis/analyze", json={
+            "url": "https://api.baratadehospital.invalid/swagger.json"})
+    assert response.status_code >= 400
+    assert "does not exist: the name does not resolve" in response.text
+    assert "Check the spelling" in response.text

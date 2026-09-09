@@ -1832,10 +1832,70 @@ async function showAccount(message = null, tone = 'info') {
 }
 
 /** Accounts and roles: who may sign in, and who may credential an API. */
+/** Who holds a seat, and inviting somebody into one (Proposal 0017 §2).
+ *
+ *  The token is shown once and never again: it is a bearer credential for
+ *  one seat, and whoever invited hands it over. Sending it is a later step. */
+function seatsCard(seats) {
+  const box = el('div', {});
+  const limitText = seats.limit === null
+    ? `${seats.taken} in use · no limit on this organisation`
+    : `${seats.taken} of ${seats.limit} in use · ${seats.remaining} left`;
+  const form = el('div', { class: 'grid' },
+    el('label', { for: 'inv-email' }, 'Email'),
+    el('div', {}, el('input', { type: 'email', id: 'inv-email', placeholder: 'ada@example.com' })),
+    el('label', { for: 'inv-role' }, 'Role'),
+    el('div', {}, el('select', { id: 'inv-role' },
+      ...['viewer', 'member', 'operator', 'admin'].map((r) =>
+        el('option', { value: r, selected: r === 'member' ? '' : null }, r)))));
+  const result = el('div', {});
+  const invite = async () => {
+    result.replaceChildren();
+    try {
+      const r = await post('/api/users/invite', {
+        email: $('#inv-email').value.trim(), role: $('#inv-role').value,
+      });
+      result.replaceChildren(el('div', { class: 'banner ok' },
+        el('b', {}, `${r.email} invited as ${r.role} — this token is shown once`),
+        el('div', { class: 'mono', style: 'word-break:break-all;margin:6px 0' }, r.token),
+        el('div', { class: 'field-note' },
+          'They accept at ', el('code', {}, `${location.origin}${r.accept_path}`),
+          ` · expires ${day(r.expires_at)} · seats now: ${r.seats.taken}`
+          + (r.seats.limit === null ? '' : ` of ${r.seats.limit}`))));
+      showAccess();
+    } catch (e) {
+      result.replaceChildren(el('div', { class: 'banner warn' },
+        el('b', {}, 'Not invited'), String(e.message)));
+    }
+  };
+  box.append(
+    el('h3', {}, 'Seats'),
+    el('p', { class: 'muted' }, limitText
+      + '. A member holds a seat; so does an invitation until it expires or is accepted.'),
+    seats.invitations.length
+      ? el('table', { class: 'rows' },
+        el('thead', {}, el('tr', {},
+          el('th', {}, 'invited'), el('th', {}, 'role'), el('th', {}, 'expires'))),
+        el('tbody', {}, seats.invitations.map((i) => el('tr', {},
+          el('td', { class: 'mono' }, i.email), el('td', {}, i.role),
+          el('td', { class: 'mono dim' }, day(i.expires_at))))))
+      : el('p', { class: 'muted' }, 'No invitation open.'),
+    el('h4', {}, 'Invite somebody'),
+    form,
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: invite }, 'Invite')),
+    result);
+  return box;
+}
+
 async function showAccess() {
   leaveForArea('workspace-access', '#/access');
 
   const data = await api('/api/users');
+  // Seats need an organisation behind the workspace; a laptop has one, and a
+  // deployment always does. Unavailable is rendered, not thrown.
+  let seats = null;
+  try { seats = await api('/api/users/seats'); } catch (e) { seats = { error: e.message }; }
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
@@ -1868,6 +1928,8 @@ async function showAccess() {
       + 'environment at request time, so a variable exported afterwards is not '
       + 'visible until you restart), or put it in the vault the reference names. '
       + 'The “can sign in” column below says which accounts are ready.'),
+    seats && !seats.error ? seatsCard(seats)
+      : el('p', { class: 'muted' }, `Seats: ${(seats || {}).error || 'unavailable'}`),
     el('h3', {}, `Accounts (${data.users.length})`),
     data.users.length
       ? el('table', { class: 'rows' },
@@ -3228,6 +3290,80 @@ function libraryCell(a) {
  * and it is the same way in for everybody including whoever built this.
  */
 
+function paymentsCard(data) {
+  const box = el('div', {});
+  const result = el('div', {});
+  const rows = data.payments || [];
+  const markPaid = async (p) => {
+    result.replaceChildren();
+    try {
+      const r = await post(`/api/platform/payments/${p.id}/mark-paid`, {});
+      S.consoleNotice = el('div', { class: 'banner ok' },
+        el('b', {}, `${r.organisation_slug} provisioned — workspace ${r.workspace}, `
+          + `${r.seat_limit} seat(s). The owner's token, shown once:`),
+        el('div', { class: 'mono', style: 'word-break:break-all;margin:6px 0' },
+          r.owner_invitation.token),
+        el('div', { class: 'field-note' },
+          `${r.owner_invitation.email} accepts at `,
+          el('code', {}, `${location.origin}${r.owner_invitation.accept_path}`),
+          ` · expires ${day(r.owner_invitation.expires_at)}. You are not a member of it.`));
+      showConsole();
+    } catch (e) {
+      result.replaceChildren(el('div', { class: 'banner warn' },
+        el('b', {}, 'Not marked paid'), String(e.message)));
+    }
+  };
+  const create = async () => {
+    result.replaceChildren();
+    try {
+      await post('/api/platform/payments', {
+        slug: $('#pay-slug').value.trim(), owner: $('#pay-owner').value.trim(),
+        seats: Number($('#pay-seats').value) || 3,
+        amount_cents: Number($('#pay-cents').value) || 0,
+      });
+      const fresh = await api('/api/platform/payments');
+      box.replaceChildren(paymentsCard(fresh));
+    } catch (e) {
+      result.replaceChildren(el('div', { class: 'banner warn' },
+        el('b', {}, 'Not recorded'), String(e.message)));
+    }
+  };
+  // `el` drops a null child; the native `append` would write the word.
+  box.append(el('div', {},
+    data.error ? el('div', { class: 'banner warn' }, data.error) : null,
+    rows.length
+      ? el('table', { class: 'rows' },
+        el('thead', {}, el('tr', {},
+          el('th', {}, 'organisation'), el('th', {}, 'owner'), el('th', { class: 'num' }, 'cents'),
+          el('th', { class: 'num' }, 'seats'), el('th', {}, 'status'), el('th', {}, ''))),
+        el('tbody', {}, rows.map((p) => el('tr', {},
+          el('td', { class: 'mono' }, p.organisation_slug),
+          el('td', { class: 'mono dim' }, p.owner_email),
+          el('td', { class: 'num' }, String(p.amount_cents)),
+          el('td', { class: 'num' }, String(p.seat_limit)),
+          el('td', {}, el('span', { class: `status ${p.status === 'paid' ? 'ok' : 'warn'}` },
+            p.status)),
+          el('td', {}, p.status === 'pending'
+            ? el('button', { class: 'btn', onclick: () => markPaid(p) }, 'Mark paid')
+            : el('span', { class: 'dim' }, day(p.paid_at)))))))
+      : el('p', { class: 'muted' }, 'No payment recorded.'),
+    el('h4', {}, 'Record a payment'),
+    el('div', { class: 'grid' },
+      el('label', { for: 'pay-slug' }, 'Organisation'),
+      el('div', {}, el('input', { type: 'text', id: 'pay-slug', placeholder: 'acme' })),
+      el('label', { for: 'pay-owner' }, 'Owner email'),
+      el('div', {}, el('input', { type: 'email', id: 'pay-owner', placeholder: 'ada@acme.com' })),
+      el('label', { for: 'pay-seats' }, 'Seats'),
+      el('div', {}, el('input', { type: 'number', id: 'pay-seats', value: '3', min: '1' }),
+        el('div', { class: 'field-note' }, 'Owner included. The trial plan is an owner and two more.')),
+      el('label', { for: 'pay-cents' }, 'Amount (cents)'),
+      el('div', {}, el('input', { type: 'number', id: 'pay-cents', value: '50', min: '0' }))),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: create }, 'Record as pending')),
+    data.keep || result));
+  return box;
+}
+
 async function showConsole() {
   leaveForArea('console', '#/console');
 
@@ -3236,12 +3372,13 @@ async function showConsole() {
   ws.replaceChildren(el('div', { class: 'workspace' },
     el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Reading the estate…')));
 
-  let estate; let access;
+  let estate; let access; let payments = { payments: [] };
   try {
     [estate, access] = await Promise.all([
       api('/api/platform/organisations'),
       api('/api/platform/access'),
     ]);
+    try { payments = await api('/api/platform/payments'); } catch (e) { payments = { payments: [], error: e.message }; }
   } catch (e) {
     ws.replaceChildren(el('div', { class: 'workspace' },
       el('div', { class: 'banner blocked' },
@@ -3292,6 +3429,15 @@ async function showConsole() {
         el('tbody', {}, ...organisations.map(customerRow)))
       : el('p', { class: 'muted' },
         'None yet. `bench db tenant create <slug> --owner <email>` provisions one.'),
+
+    S.consoleNotice ? (() => { const n = S.consoleNotice; S.consoleNotice = null; return n; })() : null,
+    el('h2', { class: 'section' }, 'Payments'),
+    el('p', { class: 'page-sub' },
+      'What somebody paid for, and the provisioning it triggers. Until there is a '
+      + 'public host for a provider\'s webhook, “mark paid” does by hand what the '
+      + 'webhook will: the same provisioning as a tenant made from the shell, with '
+      + 'the seats the plan bought.'),
+    paymentsCard(payments),
 
     el('h2', { class: 'section' }, 'Access into customers'),
     el('p', { class: 'page-sub' },
@@ -4177,8 +4323,181 @@ function ingestionPanel(plan) {
     el('div', { class: 'actions' },
       el('button', { class: 'btn', onclick: () => resolvePlan(plan.id, box) },
         'Resolve — what would be sent'),
-      el('span', { class: 'muted' }, 'Sends nothing.')),
+      el('span', { class: 'muted' }, 'Sends nothing.'),
+      el('span', { style: 'flex:1' }),
+      el('button', { class: 'btn ghost', onclick: () => showIngestionPlanForm(plan) }, 'Edit'),
+      el('button', {
+        class: 'btn ghost',
+        onclick: async () => {
+          if (!confirm(`Delete the plan "${plan.name}"? Its steps and bindings go with it.`)) return;
+          try {
+            S.project = await api(`/api/projects/${S.projectId}/ingestion-plans/${plan.id}`,
+              { method: 'DELETE' });
+            showProjectOverview();
+          } catch (e) { toast(String(e.message), { sticky: true }); }
+        },
+      }, 'Delete')),
     box);
+}
+
+/* ── the plan editor (Proposal 0015, stage 3) ─────────────────────
+ *
+ * A form, deliberately: steps in order, each one pointing at something the
+ * project already holds, with a loop path and bindings typed as paths. The
+ * three rules the model enforces are stated inline and refused by the server
+ * in the model's own sentence, which the form shows unchanged. */
+
+function showIngestionPlanForm(existing = null) {
+  $('#welcome').hidden = true;
+  const ws = $('#workspace');
+  ws.hidden = false;
+  const p = S.project;
+  const d = existing
+    ? {
+      name: existing.name, description: existing.description || '', notes: existing.notes || '',
+      steps: existing.steps.map((s) => ({
+        id: s.id, kind: s.runs.kind, runs: s.runs.key, for_each: s.for_each || '',
+        note: s.note || '',
+        bindings: s.bindings.map((b) => ({ ...b, note: b.note || '' })),
+      })),
+    }
+    : { name: '', description: '', notes: '', steps: [] };
+  S.ingestionDraft = d;
+
+  // What a step may run: this project's saved requests, the workspace's
+  // datasets, this project's destinations. Fetched once for the form.
+  const targets = { request: [], dataset: [], write: [] };
+  targets.request = (p.saved_requests || []).map((r) => ({
+    key: r.id, label: `${r.name} — ${r.api_id}/${r.endpoint_id}` }));
+  targets.write = (p.destinations || []).filter((x) => x.state !== 'missing').map((x) => ({
+    key: x.destination_id, label: `${x.name} (${x.type})` }));
+
+  const stepsBox = el('div', {});
+  const error = el('div', { id: 'ip-error' });
+
+  const stepCard = (step, i) => {
+    const earlier = d.steps.slice(0, i).map((s) => s.id);
+    const options = targets[step.kind] || [];
+    if (step.kind !== 'request' && !options.some((o) => o.key === step.runs)) {
+      // keep whatever was typed; the server says if it does not exist
+    }
+    const bindingRow = (b, j) => el('div', { class: 'grid', style: 'margin-left:24px' },
+      el('label', {}, `binding ${j + 1}`),
+      el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center' },
+        el('input', { type: 'text', value: b.into, placeholder: 'parameter (e.g. civilLawsuitId)',
+          style: 'width:180px', oninput: (e) => { b.into = e.target.value; } }),
+        '←',
+        el('select', { onchange: (e) => { b.from_step = e.target.value; } },
+          ...(earlier.length ? earlier : ['']).map((id) =>
+            el('option', { value: id, selected: id === b.from_step ? '' : null },
+              id || '— no earlier step —'))),
+        el('input', { type: 'text', value: b.path, placeholder: '$.responseData[].civilLawsuitId',
+          style: 'width:260px', oninput: (e) => { b.path = e.target.value; } }),
+        el('button', { class: 'btn ghost', onclick: () => { step.bindings.splice(j, 1); redraw(); } },
+          'remove')));
+    return el('div', { class: 'card', style: 'margin:8px 0' },
+      el('div', { class: 'grid' },
+        el('label', {}, `step ${i + 1}`),
+        el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center' },
+          el('input', { type: 'text', value: step.id, placeholder: 'id (a slug: search)',
+            style: 'width:140px', oninput: (e) => { step.id = e.target.value; } }),
+          el('select', { onchange: (e) => { step.kind = e.target.value; step.runs = ''; redraw(); } },
+            ...['request', 'dataset', 'write'].map((k) =>
+              el('option', { value: k, selected: k === step.kind ? '' : null }, k))),
+          step.kind === 'dataset'
+            ? el('input', { type: 'text', value: step.runs, placeholder: 'dataset id',
+              style: 'width:220px', oninput: (e) => { step.runs = e.target.value; } })
+            : el('select', { onchange: (e) => { step.runs = e.target.value; } },
+              el('option', { value: '', selected: step.runs ? null : '' }, '— choose —'),
+              ...options.map((o) => el('option',
+                { value: o.key, selected: o.key === step.runs ? '' : null }, o.label))),
+          el('button', { class: 'btn ghost', onclick: () => { d.steps.splice(i, 1); redraw(); } },
+            'remove step')),
+        el('label', {}, 'runs'),
+        el('div', { style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap' },
+          i === 0
+            ? el('span', { class: 'dim' }, 'once — the first step has nothing to loop over')
+            : [el('span', {}, 'once per record in '),
+              el('input', { type: 'text', value: step.for_each, placeholder: '$.responseData[]  (empty = once)',
+                style: 'width:260px', oninput: (e) => { step.for_each = e.target.value; } }),
+              el('span', { class: 'dim' }, ` of step ${i}`)]),
+        el('label', {}, 'note'),
+        el('div', {}, el('input', { type: 'text', value: step.note, placeholder: 'optional',
+          oninput: (e) => { step.note = e.target.value; } }))),
+      ...step.bindings.map(bindingRow),
+      i > 0
+        ? el('div', { class: 'actions' }, el('button', {
+          class: 'btn ghost',
+          onclick: () => { step.bindings.push({ into: '', from_step: earlier[earlier.length - 1] || '', path: '' }); redraw(); },
+        }, '+ binding — a parameter of this step from a field of an earlier one'))
+        : null);
+  };
+  const redraw = () => {
+    stepsBox.replaceChildren(...d.steps.map(stepCard),
+      el('div', { class: 'actions' }, el('button', {
+        class: 'btn',
+        onclick: () => {
+          d.steps.push({ id: `step-${d.steps.length + 1}`, kind: 'request', runs: '',
+            for_each: '', note: '', bindings: [] });
+          redraw();
+        },
+      }, '+ Add step')));
+  };
+  redraw();
+
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('div', { class: 'ws-head' },
+      el('div', { class: 'ws-title' }, existing ? `Edit “${existing.name}”` : 'New ingestion plan'),
+      el('div', { class: 'ws-sub' }, `in ${p.name} · an ordered list of steps; a binding reads from an earlier step only`)),
+    el('div', { class: 'grid' },
+      el('label', { for: 'ip-name' }, 'Name'),
+      el('div', {}, el('input', { type: 'text', id: 'ip-name', value: d.name,
+        placeholder: 'Lawsuits and their details', oninput: (e) => { d.name = e.target.value; } })),
+      el('label', { for: 'ip-desc' }, 'Description'),
+      el('div', {}, el('input', { type: 'text', id: 'ip-desc', value: d.description,
+        oninput: (e) => { d.description = e.target.value; } }))),
+    el('h3', {}, 'Steps'),
+    targets.request.length
+      ? null
+      : el('div', { class: 'banner warn' },
+        el('b', {}, 'This project has no saved requests'),
+        'A request step points at one. Save a request from an endpoint first.'),
+    stepsBox,
+    error,
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: () => saveIngestionPlan(existing) }, 'Save plan'),
+      el('button', { class: 'btn ghost', onclick: () => { S.projectTab = 'ingestion'; showProjectOverview(); } }, 'Cancel'))));
+}
+
+async function saveIngestionPlan(existing) {
+  const d = S.ingestionDraft;
+  const body = {
+    name: d.name, description: d.description || null, notes: d.notes || null,
+    steps: d.steps.map((s) => ({
+      id: s.id.trim(), kind: s.kind, runs: s.runs.trim(),
+      for_each: s.for_each && s.for_each.trim() ? s.for_each.trim() : null,
+      note: s.note || null,
+      bindings: s.bindings.map((b) => ({
+        into: b.into.trim(), from_step: b.from_step, path: b.path.trim(), note: b.note || null })),
+    })),
+  };
+  try {
+    if (existing) {
+      await api(`/api/projects/${S.projectId}/ingestion-plans/${existing.id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } else {
+      await post(`/api/projects/${S.projectId}/ingestion-plans`, body);
+    }
+    S.project = await api(`/api/projects/${S.projectId}`);
+    S.projectTab = 'ingestion';
+    showProjectOverview();
+    toast(`Plan "${d.name}" saved.`);
+  } catch (e) {
+    $('#ip-error').replaceChildren(
+      el('div', { class: 'banner warn' }, el('b', {}, 'Not saved'), String(e.message)));
+  }
 }
 
 async function resolvePlan(planId, box) {
@@ -4574,10 +4893,25 @@ function showProjectOverview() {
   if (!(p.ingestion_plans || []).length) {
     nodes.push(el('div', { class: 'empty' },
       el('div', { class: 'empty-title' }, 'No ingestion plan yet'),
-      el('p', {}, 'Editing in the panel is the next stage. Until then a plan is created '
-        + 'over the API — see docs/proposals/0015 — or seeded with '),
-      el('code', {}, 'bench db example-plan')));
+      el('p', {}, 'A plan needs saved requests to point at. Create one below, step by '
+        + 'step, or start from the CasePortal example — a search whose records feed a '
+        + 'detail request.')));
   }
+  nodes.push(el('div', { class: 'actions' },
+    el('button', {
+      class: 'btn' + ((p.ingestion_plans || []).length ? '' : ' primary'),
+      onclick: () => showIngestionPlanForm(),
+    }, '+ New ingestion plan'),
+    el('button', {
+      class: 'btn',
+      onclick: async () => {
+        try {
+          S.project = await post(`/api/projects/${S.projectId}/ingestion-plans/example`, {});
+          showProjectOverview();
+          toast('The CasePortal example is in this project. Resolve it to see what it would send.');
+        } catch (e) { toast(String(e.message), { sticky: true }); }
+      },
+    }, 'Add the CasePortal example')));
 
   // -- activity -----------------------------------------------------------
   nodes = sections.activity;

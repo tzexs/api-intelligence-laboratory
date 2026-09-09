@@ -504,7 +504,62 @@ def export_ingestion_plans(records: Records, root: Path, project_id: str) -> int
     return len(plans)
 
 
+# ---------------------------------------------------------------------------
+# The example: the CasePortal chain of Proposal 0017 §4
+# ---------------------------------------------------------------------------
+
+EXAMPLE_API = "case_portal"
+
+
+def seed_case_portal(records: Records, project_id: str) -> Plan:
+    """Two saved requests and one plan: search once, detail per record.
+
+    Seeds into an existing project, so the button on the Ingestion Plan tab
+    and ``bench db example-plan`` make the same thing. The API itself is not
+    created here; a reference that dangles is a state the screen renders.
+    """
+    from lab.projects.model import SavedRequest  # noqa: PLC0415
+    from lab.projects.registry import create_request  # noqa: PLC0415
+
+    search = create_request(records, project_id, SavedRequest(
+        id="pending", name="Search civil litigation",
+        description="Step 1: one page of the search. The response carries "
+                    "responseData[].civilLawsuitId, which step 2 loops over.",
+        api_id=EXAMPLE_API, endpoint_id="post__api_1_search_civil_litigation",
+        parameters={"Page": 1, "PageSize": 20, "SortBy": "FiledAt", "SortOrder": "desc"},
+    ))
+    detail = create_request(records, project_id, SavedRequest(
+        id="pending", name="Civil lawsuit detail",
+        description="Step 2: one case, by the id the search returned. The same id "
+                    "also serves /docket-entries, /complaint-file and /trackers.",
+        api_id=EXAMPLE_API, endpoint_id="get__api_1_civil_lawsuit_civilLawsuitId",
+    ))
+    return create_ingestion_plan(records, project_id, Plan(
+        id="pending", name="Lawsuits and their details",
+        description="Search once; fetch the detail of every case the page returned. "
+                    "The search is itself paginated (meta.totalCount says when to "
+                    "stop), and this plan loops the records of one page only. The "
+                    "search is a POST that reads: permit POST on the API screen "
+                    "before resolving.",
+        steps=(
+            Step(id="search", kind=REQUEST, runs=search.id,
+                 note="runs once; pagination is a loop of its own"),
+            Step(
+                id="detail", kind=REQUEST, runs=detail.id,
+                for_each="$.responseData[]",
+                bindings=(Binding(
+                    into="civilLawsuitId", from_step="search",
+                    path="$.responseData[].civilLawsuitId",
+                    note="the path is in the search's documented response",
+                ),),
+            ),
+        ),
+    ))
+
+
 __all__ = [
+    "EXAMPLE_API",
+    "seed_case_portal",
     "DATASET",
     "HEADER",
     "INGESTION_PLANS_DIRNAME",

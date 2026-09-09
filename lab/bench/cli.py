@@ -1413,7 +1413,6 @@ def example_plan(
     from lab.db.records import Records
     from lab.projects import ingestion
     from lab.projects import registry as projects_mod
-    from lab.projects.model import SavedRequest
 
     base = _root(root)
     records = Records.local(base)
@@ -1435,40 +1434,10 @@ def example_plan(
             fg=typer.colors.YELLOW,
         )
 
-    search = projects_mod.create_request(records, project.id, SavedRequest(
-        id="pending", name="Search civil litigation",
-        description="Step 1: one page of the search. The response carries "
-                    "responseData[].civilLawsuitId, which step 2 loops over.",
-        api_id="case_portal", endpoint_id="post__api_1_search_civil_litigation",
-        parameters={"Page": 1, "PageSize": 20, "SortBy": "FiledAt", "SortOrder": "desc"},
-    ))
-    detail = projects_mod.create_request(records, project.id, SavedRequest(
-        id="pending", name="Civil lawsuit detail",
-        description="Step 2: one case, by the id the search returned. The same id "
-                    "also serves /docket-entries, /complaint-file and /trackers.",
-        api_id="case_portal", endpoint_id="get__api_1_civil_lawsuit_civilLawsuitId",
-    ))
-    plan = ingestion.create_ingestion_plan(records, project.id, ingestion.Plan(
-        id="pending", name="Lawsuits and their details",
-        description="Search once; fetch the detail of every case the page returned. "
-                    "The search is itself paginated (meta.totalCount says when to "
-                    "stop), and this plan loops the records of one page only.",
-        steps=(
-            ingestion.Step(id="search", kind="request", runs=search.id,
-                           note="runs once; pagination is a loop of its own"),
-            ingestion.Step(
-                id="detail", kind="request", runs=detail.id,
-                for_each="$.responseData[]",
-                bindings=(ingestion.Binding(
-                    into="civilLawsuitId", from_step="search",
-                    path="$.responseData[].civilLawsuitId",
-                    note="the path is in the search's documented response",
-                ),),
-            ),
-        ),
-    ))
+    plan = ingestion.seed_case_portal(records, project.id)
+    search, detail = (plan.steps[0].runs, plan.steps[1].runs)
     typer.secho(f"project     {project.id}", bold=True)
-    typer.echo(f"requests    {search.id}, {detail.id}")
+    typer.echo(f"requests    {search}, {detail}")
     typer.echo(f"plan        {plan.id}  ({len(plan.steps)} steps, "
                f"{sum(len(s.bindings) for s in plan.steps)} binding)")
     typer.echo(f"open        #/p/{project.id}")
