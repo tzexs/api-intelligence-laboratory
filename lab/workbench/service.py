@@ -2846,6 +2846,142 @@ class Workbench:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
 
+    def resolve_ingestion_plan(self, project_id: str, plan_id: str) -> dict[str, Any]:
+        """What a plan would send, step by step, without sending it (0015 stage 4).
+
+        The existing preview, over a plan rather than a request. A bound
+        parameter is filled with a placeholder naming the step and the field it
+        comes from, so the URL shows *where* a value lands before any value
+        exists; a binding that points at a field the earlier step's document
+        does not declare is said out loud, because that is the failure this
+        whole feature invites and it should be visible before a request is.
+
+        Nothing is counted that cannot be: how many records a loop will follow
+        is unknown until the step before it runs, and the only true number is
+        the budget it will run into.
+        """
+        self.project(project_id)  # refuse an unknown project before anything else
+        try:
+            plan = ingestion_mod.load_ingestion_plan(self._records(), project_id, plan_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+        cache: dict[str, Any] = {}
+        # Each request step's endpoint, once resolved, for the steps after it
+        # to check their bindings against.
+        endpoints_by_step: dict[str, Any] = {}
+        steps: list[dict[str, Any]] = []
+        problems: list[str] = []
+
+        for position, step in enumerate(plan.steps):
+            out: dict[str, Any] = {
+                "id": step.id, "kind": step.kind, "runs": step.runs,
+                "for_each": None, "bindings": [], "preview": None, "note": step.note,
+            }
+            source = endpoints_by_step.get(plan.steps[position - 1].id) if position else None
+
+            if step.for_each is not None:
+                declared = _declares_path(source, step.for_each) if source else None
+                out["for_each"] = {
+                    "path": step.for_each,
+                    "of_step": plan.steps[position - 1].id,
+                    # `None` when the earlier step is not a request, or did not
+                    # resolve: nothing to check against, which is not "wrong".
+                    "documented": declared,
+                }
+                if declared is False:
+                    problems.append(
+                        f"step {step.id!r} loops over {step.for_each}, which the document "
+                        f"of step {plan.steps[position - 1].id!r} does not declare"
+                    )
+
+            if step.kind != ingestion_mod.REQUEST:
+                out["preview"] = {
+                    "state": "not_resolved",
+                    "detail": (
+                        "a dataset step runs a query and a write step loads records; "
+                        "neither builds a request to show, and running either is stage 5"
+                    ),
+                }
+                steps.append(out)
+                continue
+
+            try:
+                request = projects_mod.load_request(self._records(), project_id, step.runs)
+                api = self._cached_api(request.api_id, cache)
+                endpoint = api.endpoint(request.endpoint_id)
+            except (ProjectError, WorkbenchError, BenchError) as exc:
+                out["preview"] = {"state": "missing", "detail": str(exc)}
+                problems.append(f"step {step.id!r} cannot be resolved: {exc}")
+                steps.append(out)
+                continue
+            endpoints_by_step[step.id] = endpoint
+
+            parameter_names = {p.name for p in endpoint.parameters} | set(endpoint.path_variables)
+            overrides = dict(request.parameters)
+            for binding in step.bindings:
+                from_endpoint = endpoints_by_step.get(binding.from_step)
+                documented = _declares_path(from_endpoint, binding.path) if from_endpoint else None
+                known = binding.into in parameter_names
+                out["bindings"].append({
+                    "into": binding.into, "from_step": binding.from_step, "path": binding.path,
+                    "parameter_known": known, "documented": documented,
+                })
+                if not known:
+                    problems.append(
+                        f"step {step.id!r} binds {binding.into!r}, which is not a parameter "
+                        f"of {endpoint.ref}"
+                    )
+                if documented is False:
+                    problems.append(
+                        f"step {step.id!r} reads {binding.path} from step "
+                        f"{binding.from_step!r}, whose document does not declare that field"
+                    )
+                # The placeholder is the value: the URL then shows where it
+                # lands, and the planner stops refusing for want of it.
+                overrides[binding.into] = f"{{{binding.from_step}:{binding.path}}}"
+
+            preview = self.preview(request.api_id, request.endpoint_id, RunRequest(
+                parameters=overrides, headers=dict(request.headers), accept=request.accept,
+                start=request.date_window.start, end=request.date_window.end,
+                target=request.target_id, project=project_id, saved_request=request.id,
+                auth_profile=request.auth_profile_id,
+            ))
+            out["preview"] = {
+                "state": "blocked" if preview["blocked"] else "ok",
+                "method": preview["method"], "url": preview["url"],
+                "full_url": preview["full_url"], "query": preview["query"],
+                "blocked": preview["blocked"], "diagnosis": preview.get("diagnosis"),
+                "api_id": request.api_id, "endpoint_id": request.endpoint_id,
+            }
+            if preview["blocked"]:
+                said = preview.get("diagnosis") or {}
+                problems.append(
+                    f"step {step.id!r} would not send: {said.get('sentence') or preview['blocked']}"
+                )
+            steps.append(out)
+
+        budget = None
+        for step in steps:
+            api_id = (step.get("preview") or {}).get("api_id")
+            if api_id and api_id in cache:
+                budget = cache[api_id].spec.budget.max_requests
+                break
+        return {
+            "plan_id": plan.id,
+            "name": plan.name,
+            "steps": steps,
+            "problems": problems,
+            "sendable": not problems,
+            "loops": [s["id"] for s in steps if s["for_each"]],
+            "budget_note": (
+                f"a looping step runs once per record, and a run stops at the API's "
+                f"budget of {budget} requests -- so at most {max(0, budget - 1)} records "
+                f"can be followed in one run"
+                if budget is not None and any(s["for_each"] for s in steps) else None
+            ),
+        }
+
     def _check_write_steps(self, project: Project, plan: ingestion_mod.Plan) -> None:
         """A write step may only name a destination its project has associated.
 
@@ -4059,6 +4195,74 @@ class Workbench:
             ],
             "roles": sorted(ROLES),
             "errors": list(loaded.errors),
+        }
+
+    # -- seats and invitations (Proposal 0017 §2) --------------------------
+
+    def _organisation_of_workspace(self, session: Any) -> tuple[int, int]:
+        """This request's workspace and the organisation it belongs to."""
+        from lab.db.models import Workspace  # noqa: PLC0415
+
+        workspace_id = self._records().workspace_id
+        workspace = session.get(Workspace, workspace_id)
+        if workspace is None or workspace.organisation_id is None:
+            raise WorkbenchError("this workspace belongs to no organisation, so it has no seats")
+        return workspace.organisation_id, workspace_id
+
+    def seats(self) -> dict[str, Any]:
+        """Who holds a seat here, and the invitations still open."""
+        from sqlalchemy import select  # noqa: PLC0415
+
+        from lab.access import tenants  # noqa: PLC0415
+        from lab.db.models import Invitation  # noqa: PLC0415
+
+        with self._records().session() as session:
+            organisation_id, _ = self._organisation_of_workspace(session)
+            seating = tenants.seats(session, organisation_id)
+            pending = [
+                {
+                    "email": i.email, "role": i.role,
+                    "expires_at": i.expires_at.isoformat(),
+                    "created_at": i.created_at.isoformat(),
+                }
+                for i in session.execute(
+                    select(Invitation)
+                    .filter_by(organisation_id=organisation_id, accepted_at=None)
+                    .order_by(Invitation.created_at)
+                ).scalars()
+            ]
+        return {**seating.to_json(), "invitations": pending}
+
+    def invite_member(
+        self, email: str, role: str, *, user: Any = None, days: int = 14
+    ) -> dict[str, Any]:
+        """A seat spoken for, or a sentence saying there is none.
+
+        The token comes back to the caller once, as `tenant create` prints it,
+        and is not stored: whoever invited hands it over. Sending it is the
+        mail step of Proposal 0016 §7.3, not this.
+        """
+        from lab.access import tenants  # noqa: PLC0415
+
+        with self._records().session() as session:
+            organisation_id, workspace_id = self._organisation_of_workspace(session)
+            try:
+                invited = tenants.invite(
+                    session, organisation_id=organisation_id, workspace_id=workspace_id,
+                    email=email, role=role,
+                    invited_by_id=_db_user_id(user), actor=self._holder_key(user), days=days,
+                )
+            except tenants.TenantError as exc:
+                raise WorkbenchError(str(exc)) from exc
+            seating = tenants.seats(session, organisation_id).to_json()
+        return {
+            "email": invited.email,
+            "role": invited.role,
+            "expires_at": invited.expires_at.isoformat(),
+            # Once. It is a bearer credential for one seat; hand it to that person.
+            "token": invited.token,
+            "accept_path": f"/api/invitations/{invited.token}",
+            "seats": seating,
         }
 
     def create_user(self, config: dict[str, Any]) -> dict[str, Any]:
@@ -5735,6 +5939,32 @@ def _credential_placement(auth: AuthConfig) -> dict[str, Any]:
                     "rendered": f"{auth.header_name}: {auth.scheme} {REDACTED}"}
     return {"kind": None, "name": None,
             "rendered": "no credential is attached to this request"}
+
+
+def _db_user_id(user: Any) -> int | None:
+    """The `app_user` row id behind a signed-in account, when it has one.
+
+    Accounts made through sign-up carry ``db:<id>``; a file-declared account
+    has no row, and the invitation then records nobody -- which is true.
+    """
+    key = getattr(user, "id", None)
+    if isinstance(key, str) and key.startswith("db:") and key[3:].isdigit():
+        return int(key[3:])
+    return None
+
+
+def _declares_path(endpoint: Any, path: str) -> bool:
+    """Whether a documented 2xx response of ``endpoint`` declares ``path``.
+
+    A document is allowed to be incomplete, so a ``False`` here is a warning
+    and never a refusal: the field may well be in the real response. It is
+    said because a binding to a field nobody documented is the likeliest
+    typo, and the cheapest one to catch before a request is spent.
+    """
+    for response in getattr(endpoint, "responses", ()):
+        if str(response.status).startswith("2") and path in response.schema_paths:
+            return True
+    return False
 
 
 def _plain_validation_message(exc: ValueError) -> str:

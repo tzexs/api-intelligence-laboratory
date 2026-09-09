@@ -1,8 +1,13 @@
 # Proposal 0015 — the ingestion plan is a graph
 
-*Status: stage 1 of §6 implemented on 2026-09-09 — the rows, the model and its
-three rules, the registry, the routes, the export; no interface. Stages 2 to 5
-are as designed below. This proposal takes the name "ingestion plan" back:
+*Status: stages 1, 2 and 4 of §6 implemented on 2026-09-09 — the rows, the
+model and its three rules, the registry, the routes, the export; the read-only
+panel as an "Ingestion Plan" tab inside a project; and resolution, which shows
+what each step would send with a bound value drawn as where it comes from, and
+checks every binding and every `for_each` against the earlier step's documented
+response. Stage 3 (editing in the panel) and stage 5 (execution) are as
+designed below. `bench db example-plan` seeds the CasePortal chain of Proposal
+0017 §4 so the panel has something real to draw. This proposal takes the name "ingestion plan" back:
 what carried it is a sync, and is called one in the interface, and the name is
 free for the thing it was always reaching for. In code the sync still answers
 to `Plan` / `IngestionPlan` and `/plans`; the graph lives in
@@ -149,9 +154,9 @@ the API owns that, and a copy would be a second answer that goes stale.
 | # | what | why this order |
 |---|---|---|
 | 1 | **The model and its rows** — steps, bindings, ordering, `for_each` | The shape has to be settled before anything draws it. Shippable with no interface at all: the API screens can list what a plan holds |
-| 2 | **The panel, read-only** | Draw an existing plan. A picture of something already true is the cheapest way to find out whether the picture is the right one |
+| 2 | **The panel, read-only** — *done 2026-09-09* | Draw an existing plan. A picture of something already true is the cheapest way to find out whether the picture is the right one |
 | 3 | **Editing in the panel** — add a step, bind a parameter, set a loop | The expensive half, and the one where the previous stage's mistakes are cheap to fix |
-| 4 | **Resolution** — what a plan would actually send, without sending it | The existing preview, over a plan rather than a request. This is where a binding that points at nothing becomes visible |
+| 4 | **Resolution** — what a plan would actually send, without sending it — *done 2026-09-09*, `POST …/ingestion-plans/{id}/resolve` | The existing preview, over a plan rather than a request. This is where a binding that points at nothing becomes visible: a bound parameter is filled with `{step:$.path}`, and a path the earlier step's document does not declare is said, not refused |
 | 5 | **Execution** | Its own proposal, and it needs §5's budget question answered first |
 
 ---

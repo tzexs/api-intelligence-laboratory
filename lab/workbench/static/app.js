@@ -4120,6 +4120,111 @@ const TAB_COUNTS = {
   plans: (p) => (p.plans || []).length,
 };
 
+/** One ingestion plan as a column of steps, top to bottom, in the order they run.
+ *
+ *  What the picture has to make obvious, and a form never does (0015 §4):
+ *  where a value comes from, how many times a step runs, and where it stops.
+ *  A binding is a line between two cards labelled with the field it carries;
+ *  a target that no longer exists is a line ending in nothing. */
+function ingestionPanel(plan) {
+  const kindLabel = { request: 'request', dataset: 'dataset', write: 'write to' };
+  const cards = plan.steps.map((step, i) => {
+    const runs = step.runs;
+    const target = runs.state === 'ok'
+      ? el('span', { class: 'mono' }, runs.name || runs.key,
+        runs.endpoint_id ? el('span', { class: 'dim' }, ` · ${runs.endpoint_id}`) : null)
+      : el('span', { class: 'unknown-val', title: runs.detail || '' },
+        `${runs.key} — ${runs.state.replace(/_/g, ' ')}`);
+    return el('div', { class: 'ip-step' + (runs.state === 'ok' ? '' : ' broken') },
+      el('div', { class: 'ip-num' }, String(i + 1)),
+      el('div', { class: 'ip-body' },
+        el('div', { class: 'ip-title' },
+          el('span', { class: 'ip-kind' }, kindLabel[runs.kind] || runs.kind),
+          ' ', target),
+        el('div', { class: 'ip-runs' },
+          step.loops
+            ? ['runs ', el('b', {}, 'once per record'), ' in ',
+              el('code', {}, step.for_each), ' of step ', String(i)]
+            : ['runs ', el('b', {}, 'once')]),
+        step.bindings.length
+          ? el('div', { class: 'ip-bindings' }, ...step.bindings.map((b) => {
+            const from = plan.steps.findIndex((s) => s.id === b.from_step) + 1;
+            return el('div', { class: 'ip-binding' },
+              el('code', {}, b.into), ' ← ', el('code', {}, b.path),
+              el('span', { class: 'dim' }, ` from step ${from} (${b.from_step})`),
+              b.note ? el('div', { class: 'field-note' }, b.note) : null);
+          }))
+          : null,
+        step.note ? el('div', { class: 'field-note' }, step.note) : null));
+  });
+  const column = [];
+  cards.forEach((card, i) => {
+    if (i) column.push(el('div', { class: 'ip-link' + (plan.steps[i].loops ? ' loop' : '') }));
+    column.push(card);
+  });
+  const box = el('div', {});
+  return el('div', { class: 'card ip-plan' },
+    el('h4', {}, plan.name),
+    plan.description ? el('p', { class: 'muted' }, plan.description) : null,
+    el('div', { class: 'ip-column' }, ...column),
+    el('div', { class: 'field-note' },
+      `${plan.steps.length} step(s) · `
+      + `${plan.steps.reduce((n, s) => n + s.bindings.length, 0)} binding(s) · `
+      + `${plan.steps.filter((s) => s.loops).length} loop(s) · not executable`),
+    // Stage 4: the preview over the plan. What each step would send, with a
+    // bound value shown as where it comes from, and every binding checked
+    // against the earlier step's document -- before a request is spent.
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn', onclick: () => resolvePlan(plan.id, box) },
+        'Resolve — what would be sent'),
+      el('span', { class: 'muted' }, 'Sends nothing.')),
+    box);
+}
+
+async function resolvePlan(planId, box) {
+  box.replaceChildren(el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Resolving…'));
+  try {
+    const r = await post(`/api/projects/${S.projectId}/ingestion-plans/${planId}/resolve`, {});
+    box.replaceChildren(resolutionCard(r));
+  } catch (e) {
+    box.replaceChildren(el('div', { class: 'banner blocked' }, String(e.message)));
+  }
+}
+
+function resolutionCard(r) {
+  const card = el('div', { class: 'card' },
+    el('h4', {}, r.sendable ? 'Every step resolves' : 'Not everything resolves'));
+  for (const problem of r.problems) {
+    card.append(el('div', { class: 'banner warn' }, problem));
+  }
+  for (const step of r.steps) {
+    const p = step.preview || {};
+    card.append(el('div', { class: 'ip-resolved' },
+      el('div', { class: 'ip-title' }, el('span', { class: 'ip-kind' }, step.kind), ' ', step.id),
+      p.state === 'ok' || p.state === 'blocked'
+        ? el('div', { class: 'mono', style: 'word-break:break-all' },
+          `${p.method} ${p.full_url}`)
+        : el('div', { class: 'dim' }, p.detail || 'not resolved'),
+      p.state === 'blocked' && p.diagnosis
+        ? diagnosisList([p.diagnosis], '')
+        : null,
+      step.for_each
+        ? el('div', { class: 'field-note' },
+          `loops over ${step.for_each.path} of step ${step.for_each.of_step} — `,
+          step.for_each.documented === true ? 'declared by its document'
+            : step.for_each.documented === false ? 'NOT declared by its document'
+              : 'nothing to check it against')
+        : null,
+      ...step.bindings.map((b) => el('div', { class: 'field-note' },
+        el('code', {}, b.into), ' ← ', el('code', {}, b.path), ` from ${b.from_step} — `,
+        b.parameter_known ? '' : 'no such parameter; ',
+        b.documented === true ? 'field declared' : b.documented === false
+          ? 'field NOT declared' : 'nothing to check against'))));
+  }
+  if (r.budget_note) card.append(el('p', { class: 'muted' }, r.budget_note));
+  return card;
+}
+
 function showProjectOverview() {
   const p = S.project;
   $('#welcome').hidden = true;
@@ -4131,6 +4236,7 @@ function showProjectOverview() {
   // a project to see was the thing furthest from the top.
   const sections = {
     activity: [], source: [], saved: [], profiles: [], destinations: [], plans: [],
+    ingestion: [],
   };
   let nodes = sections.source;
 
@@ -4453,6 +4559,26 @@ function showProjectOverview() {
         '+ Create Sync')));
   }
 
+  // -- ingestion plans (Proposal 0015, stage 2: the picture, read-only) --
+  nodes = sections.ingestion;
+  nodes.push(el('p', { class: 'muted' },
+    'A plan is an ordered list of steps. Each step runs something this project already '
+    + 'holds; a later step may run once per record of the one before it; a line between '
+    + 'two steps carries one field of the earlier output into a parameter of the later. '
+    + 'Nothing here is sent — the panel draws what the plan says.'));
+  for (const plan of p.ingestion_plans || []) nodes.push(ingestionPanel(plan));
+  for (const err of p.ingestion_plan_errors || []) {
+    nodes.push(el('div', { class: 'banner warn' },
+      el('b', {}, 'An ingestion plan could not be read'), err));
+  }
+  if (!(p.ingestion_plans || []).length) {
+    nodes.push(el('div', { class: 'empty' },
+      el('div', { class: 'empty-title' }, 'No ingestion plan yet'),
+      el('p', {}, 'Editing in the panel is the next stage. Until then a plan is created '
+        + 'over the API — see docs/proposals/0015 — or seeded with '),
+      el('code', {}, 'bench db example-plan')));
+  }
+
   // -- activity -----------------------------------------------------------
   nodes = sections.activity;
   nodes.push(el('div', { id: 'project-activity' },
@@ -4465,6 +4591,7 @@ function showProjectOverview() {
     ['profiles', 'Authentication Profiles'],
     ['destinations', 'Destination Connections'],
     ['plans', 'Syncs'],
+    ['ingestion', 'Ingestion Plan'],
   ];
   const active = sections[S.projectTab] ? S.projectTab : 'activity';
 
@@ -7474,6 +7601,61 @@ function surfaceCard(s) {
   return card;
 }
 
+/** Diagnose by the pattern, not by one request.
+ *
+ *  A wrong base URL and a wrong parameter both look like a failed request;
+ *  one endpoint cannot tell them apart and six can. The server picks the
+ *  sample, sends it through the same planner, budget and recorder as any
+ *  run, and states a conclusion with the evidence under it. */
+async function doSanityCheck() {
+  const box = $('#sanity-box');
+  box.replaceChildren(el('div', { class: 'card' },
+    el('p', { class: 'muted' }, el('span', { class: 'spinner' }),
+      ' Sending a small batch and reading the pattern…')));
+  try {
+    const result = await post(`/api/apis/${S.apiId}/test`, { project: S.projectId || null });
+    box.replaceChildren(sanityCard(result));
+  } catch (e) {
+    box.replaceChildren(el('div', { class: 'banner blocked' },
+      el('b', {}, 'The test could not run'), String(e.message)));
+  }
+}
+
+function sanityCard(r) {
+  const v = r.verdict;
+  const tone = { bad: 'blocked', warn: 'warn', ok: 'ok', unknown: 'info' }[v.tone] || 'info';
+  const card = el('div', { class: 'card' },
+    el('h4', {}, 'What the pattern says'),
+    el('div', { class: `banner ${tone}` },
+      el('b', {}, v.sentence),
+      v.fix,
+      el('div', { class: 'field-note' },
+        'Who can fix this: ', el('b', { style: 'display:inline' }, v.audience_label),
+        ` · ${r.requests_spent} request(s) sent`,
+        r.run_id ? [' · run ', el('code', {}, r.run_id)] : null,
+        v.evidence_note ? ` · ${v.evidence_note}` : '')));
+  // A verdict that rests on block reasons rather than on responses shows them
+  // in the same words as everywhere else.
+  if (v.blocked_diagnosis && v.blocked_diagnosis.length) {
+    card.append(diagnosisList(v.blocked_diagnosis, ''));
+  }
+  if (r.evidence.length) {
+    card.append(el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'endpoint'), el('th', {}, 'status'),
+        el('th', {}, 'answered with'), el('th', {}, 'note'))),
+      el('tbody', {}, r.evidence.map((e) => el('tr', {},
+        el('td', { class: 'mono' }, `${e.method} ${e.path}`),
+        el('td', { class: 'mono' }, e.status === null ? '—' : String(e.status)),
+        el('td', { class: 'dim' }, e.answered_with || '—'),
+        el('td', { class: 'dim' }, e.note || ''))))));
+  }
+  card.append(el('p', { class: 'muted' },
+    'A conclusion drawn from the pattern across a small sample, with the responses '
+    + 'recorded as evidence. It is not a green tick: it says what the sample can say.'));
+  return card;
+}
+
 async function showApiOverview() {
   const [o, surface] = await Promise.all([
     api(`/api/apis/${S.apiId}/overview`),
@@ -7491,6 +7673,18 @@ async function showApiOverview() {
         `${a.provider} · tier ${a.tier} · ${a.environment} · ${a.base_url}`)),
 
     a.notes ? el('div', { class: 'banner info' }, a.notes) : null,
+
+    // Proposal 0016 §4.2. Primary when something is stuck or nothing has ever
+    // been tried, because that is when "is the base URL even right" is the
+    // question; quiet otherwise.
+    el('div', { class: 'actions', style: 'margin:var(--s3) 0' },
+      el('button', {
+        class: 'btn' + ((surface.blocked || !surface.requested) ? ' primary' : ''),
+        onclick: doSanityCheck,
+      }, 'Test this API'),
+      el('span', { class: 'muted' },
+        'Sends a handful of requests within the budget and reads the pattern across them.')),
+    el('div', { id: 'sanity-box' }),
 
     surfaceCard(surface),
 

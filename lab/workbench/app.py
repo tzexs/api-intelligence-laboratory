@@ -182,6 +182,14 @@ class CreateApiPayload(BaseModel):
     selected_endpoints: list[str] | None = None
 
 
+class InvitePayload(BaseModel):
+    """An address and what it becomes. No password: they choose one on arrival."""
+
+    email: str
+    role: str = "member"
+    days: int = Field(default=14, ge=1, le=90)
+
+
 class SanityCheckPayload(BaseModel):
     """How big a batch, and on whose behalf. Nothing about what to send."""
 
@@ -1500,6 +1508,25 @@ def create_app(root: Path | None = None) -> FastAPI:
         require_admin(request)
         return workbench.create_user(payload.model_dump())
 
+    @app.get("/api/users/seats")
+    def seats(request: Request) -> dict[str, Any]:
+        """Who holds a seat in this organisation, and the invitations still open."""
+        require_admin(request)
+        return workbench.seats()
+
+    @app.post("/api/users/invite")
+    def invite_member(request: Request, payload: InvitePayload) -> dict[str, Any]:
+        """Invite somebody into this workspace, if a seat is left (Proposal 0017 §2).
+
+        Returns the token once. It is not mailed and not stored: the person
+        who invited hands it over, as `bench db tenant create` has always
+        asked its operator to.
+        """
+        require_admin(request)
+        return workbench.invite_member(
+            payload.email, payload.role, user=signed_in(request), days=payload.days
+        )
+
     @app.put("/api/users/{user_id}")
     def update_user(request: Request, user_id: str, payload: UserPayload):
         require_admin(request)
@@ -2381,6 +2408,11 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.create_ingestion_plan(
             project_id, payload.model_dump(), user=signed_in(request)
         )
+
+    @app.post("/api/projects/{project_id}/ingestion-plans/{plan_id}/resolve")
+    def resolve_ingestion_plan(project_id: str, plan_id: str) -> dict[str, Any]:
+        """What the plan would send, step by step. Sends nothing (0015 stage 4)."""
+        return workbench.resolve_ingestion_plan(project_id, plan_id)
 
     @app.put("/api/projects/{project_id}/ingestion-plans/{plan_id}")
     def update_ingestion_plan(

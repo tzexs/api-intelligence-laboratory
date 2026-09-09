@@ -318,3 +318,126 @@ def test_a_write_step_may_only_name_a_destination_of_its_project(client: TestCli
     accepted = client.post("/api/projects/civil-lawsuits/ingestion-plans", json=payload)
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["steps"][2]["runs"]["state"] == "ok"
+
+
+# ---------------------------------------------------------------------------
+# The seeded example
+# ---------------------------------------------------------------------------
+
+
+def test_the_example_command_seeds_the_caseportal_chain(root: Path):
+    """`bench db example-plan`: the chain of Proposal 0017 §4, as rows, sending nothing."""
+    from typer.testing import CliRunner
+
+    from lab.bench.cli import app
+
+    (root / "corpus").mkdir(exist_ok=True)
+    result = CliRunner().invoke(app, ["db", "example-plan", "--root", str(root)])
+    assert result.exit_code == 0, result.output
+    assert "case_portal is not in this workspace" in result.output
+
+    records = Records.local(root)
+    plan = ingestion.load_ingestion_plan(
+        records, "civil-lawsuits-example", "lawsuits-and-their-details")
+    assert [s.id for s in plan.steps] == ["search", "detail"]
+    assert plan.step("detail").for_each == "$.responseData[]"
+    assert plan.step("detail").bindings[0].path == "$.responseData[].civilLawsuitId"
+    # A project refuses a duplicate id, and the command says so in a sentence.
+    again = CliRunner().invoke(app, ["db", "example-plan", "--root", str(root)])
+    assert again.exit_code == 1
+    assert "already exists" in again.output
+    assert "--project" in again.output
+
+
+# ---------------------------------------------------------------------------
+# Resolution: what the plan would send, without sending it (0015 stage 4)
+# ---------------------------------------------------------------------------
+
+DEMO = "https://api.demo.invalid"
+
+
+def _demo_api(root: Path) -> None:
+    """A search whose document declares `$.items[].id`, and a detail that takes it."""
+    d = root / "corpus" / "demo"
+    (d / "endpoints").mkdir(parents=True, exist_ok=True)
+    (d / "api.yaml").write_text(yaml.safe_dump({
+        "id": "demo", "provider": "D", "name": "Demo", "tier": "A",
+        "base_url": DEMO, "allowed_hosts": ["api.demo.invalid"],
+        "auth": {"mode": "none", "required": False},
+        "budget": {"max_requests": 25, "min_interval_seconds": 0.0},
+    }))
+    (d / "endpoints" / "get__things.yaml").write_text(yaml.safe_dump({
+        "id": "get__things",
+        "operation": {"method": "GET", "path": "/things", "server": DEMO},
+        "parameters": [], "declared": {}, "runtime": {},
+        "responses": [{"status": "200", "media_types": ["application/json"],
+                       "schema_paths": ["$.items", "$.items[]", "$.items[].id"]}],
+    }))
+    (d / "endpoints" / "get__thing_id.yaml").write_text(yaml.safe_dump({
+        "id": "get__thing_id",
+        "operation": {"method": "GET", "path": "/things/{id}", "server": DEMO},
+        "parameters": [{"name": "id", "in": "path", "required": True, "type": "integer"}],
+        "declared": {}, "runtime": {},
+    }))
+
+
+def _demo_plan(records: Records, *, path="$.items[].id", into="id") -> Plan:
+    projects_mod.create_project(records, "Things")
+    projects_mod.add_member(records, "things", "demo")
+    projects_mod.create_request(records, "things", SavedRequest(
+        id="pending", name="Search", api_id="demo", endpoint_id="get__things"))
+    projects_mod.create_request(records, "things", SavedRequest(
+        id="pending", name="Detail", api_id="demo", endpoint_id="get__thing_id"))
+    return ingestion.create_ingestion_plan(records, "things", Plan(
+        id="pending", name="Things and details", steps=(
+            Step(id="search", kind="request", runs="search"),
+            Step(id="detail", kind="request", runs="detail", for_each="$.items[]",
+                 bindings=(Binding(into=into, from_step="search", path=path),)),
+        )))
+
+
+def test_resolution_shows_where_a_bound_value_lands_before_any_value_exists(
+    client: TestClient, root: Path
+):
+    _demo_api(root)
+    plan = _demo_plan(Records.local(root))
+    body = client.post(f"/api/projects/things/ingestion-plans/{plan.id}/resolve").json()
+    assert body["sendable"] is True, body["problems"]
+
+    search, detail = body["steps"]
+    assert search["preview"]["state"] == "ok"
+    assert search["preview"]["url"] == f"{DEMO}/things"
+    # The placeholder is the value: the URL says where the field lands.
+    assert detail["preview"]["url"] == f"{DEMO}/things/{{search:$.items[].id}}"
+    assert detail["for_each"] == {"path": "$.items[]", "of_step": "search", "documented": True}
+    (binding,) = detail["bindings"]
+    assert binding["parameter_known"] is True
+    assert binding["documented"] is True
+    assert body["loops"] == ["detail"]
+    assert "at most 24 records" in body["budget_note"]
+    # Sends nothing: no run directory appears.
+    assert not (root / "evidence").exists()
+
+
+def test_a_binding_to_an_undocumented_field_is_said_not_refused(client: TestClient, root: Path):
+    """The likeliest typo, caught before a request is spent -- and only a warning."""
+    _demo_api(root)
+    plan = _demo_plan(Records.local(root), path="$.items[].idd")
+    body = client.post(f"/api/projects/things/ingestion-plans/{plan.id}/resolve").json()
+    assert body["sendable"] is False
+    (problem,) = body["problems"]
+    assert "does not declare that field" in problem
+    assert body["steps"][1]["bindings"][0]["documented"] is False
+    # The request itself still builds; the document, not the planner, is in doubt.
+    assert body["steps"][1]["preview"]["state"] == "ok"
+
+
+def test_a_binding_into_a_parameter_the_endpoint_lacks_is_named(client: TestClient, root: Path):
+    _demo_api(root)
+    plan = _demo_plan(Records.local(root), into="ghost")
+    body = client.post(f"/api/projects/things/ingestion-plans/{plan.id}/resolve").json()
+    assert any("'ghost', which is not a parameter of GET /things/{id}" in p
+               for p in body["problems"])
+    # And `id` is still unfilled, so the planner says so in the same words as anywhere.
+    assert body["steps"][1]["preview"]["blocked"] == "unresolved_path_variable"
+    assert "id" in body["steps"][1]["preview"]["diagnosis"]["sentence"]

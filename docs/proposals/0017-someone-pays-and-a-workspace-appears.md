@@ -167,6 +167,12 @@ of the same case. The pattern repeats across the API:
   (`mode: api_key_header`, `secret_ref: case_portal/api-key`). Either way the
   point stands: every step depends on a connection or profile that is already
   configured. The plan does not resolve credentials.
+- **The search is a POST that reads.** Resolving the seeded example the first
+  time said so: `case_portal` permits `GET/HEAD/OPTIONS`, as every API does
+  until a person widens it, so step 1 "would not send: this workspace's
+  policy refuses POST". The policy is right to ask; the answer, for a search
+  endpoint, is to permit `POST` on the API screen. The panel found this
+  before a request was spent, which is what stage 4 of 0015 is for.
 - **Two levels of repetition.** Step 1's pagination is itself a loop
   (`meta.totalCount` says when to stop), and each page then loops over its
   records. A plan has to say which of the two a `for_each` is.
@@ -197,11 +203,11 @@ become part of the platform without the platform's isolation.
 
 ---
 
-## 6. Candidate next steps — (b) chosen on 2026-09-09, and its stage 1 landed the same day
+## 6. Candidate next steps — (b) chosen on 2026-09-09; (b)'s stages 1, 2 and 4 and (a) landed the same night
 
 | | what | what it needs first |
 |---|---|---|
-| (a) | The `payment` row, `mark-paid`, the seat limit, and the member-invite path it checks | A decision on where the limit lives (§2.4), and the invite route that does not exist yet |
+| (a) | The `payment` row, `mark-paid`, the seat limit, and the member-invite path it checks — **done 2026-09-09** | Decided: the limit is `organisation.seat_limit` (NULL for every organisation that predates payments, meaning none); a `payment` row is a platform row keyed by the slug bought, because the organisation it buys does not exist until `paid`. `lab/access/tenants.py` is the one provisioning path, called by `tenant create` and by `payment mark-paid` alike, and it counts a live invitation as a seat spoken for. `POST /api/users/invite` is the member-invite route; the third invitation against three seats is refused in a sentence with the way out in it. The token is returned once and not mailed — §2's step 2 |
 | (b) | 0015 stage 1 — the step and binding rows — using §4.1 as the test case | Nothing. Fully specified, and the data is in the corpus |
 | (c) | The landing page — content, and the two buttons | The proposition and the price, which are the owner's words, not this repository's |
 

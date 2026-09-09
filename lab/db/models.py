@@ -159,6 +159,10 @@ class Organisation(Row):
     name: Mapped[str] = mapped_column(Text)
     slug: Mapped[str] = mapped_column(String(80), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    #: How many people may hold a seat -- members plus live invitations, across
+    #: the organisation's workspaces. NULL is no limit, which is every
+    #: organisation made before a payment could set one (Proposal 0017 §2).
+    seat_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     workspaces: Mapped[list[Workspace]] = relationship(back_populates="organisation")
     users: Mapped[list[AppUser]] = relationship(back_populates="organisation")
@@ -374,6 +378,51 @@ class WorkspaceMember(Row):
 # Definition — what an API is
 # ---------------------------------------------------------------------------
 
+
+
+#: A payment's two states. ``paid`` is the one that provisions; there is no
+#: ``failed`` because a provider that could not charge sends no webhook, and
+#: a row that says "failed" would be a claim nobody made.
+PAYMENT_PENDING = "pending"
+PAYMENT_PAID = "paid"
+
+
+class Payment(Row):
+    """Somebody paid for an organisation, and what that buys (Proposal 0017 §2).
+
+    A platform row, not a workspace one: the organisation it is for may not
+    exist yet -- provisioning is what ``paid`` triggers -- so it is keyed by
+    the slug that was bought and the address that bought it, with the
+    organisation's id filled in once there is one.
+
+    ``provider`` is ``manual`` while there is no public host for a webhook to
+    reach; ``bench db payment mark-paid`` does what the webhook will. When a
+    real provider lands, ``provider_ref`` holds its session id and nothing
+    else here changes -- that is the point of the row.
+    """
+
+    __tablename__ = "payment"
+
+    organisation_slug: Mapped[str] = mapped_column(String(80))
+    owner_email: Mapped[str] = mapped_column(String(320))
+    plan_key: Mapped[str] = mapped_column(String(40))
+    amount_cents: Mapped[int] = mapped_column(Integer)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    #: What the plan buys, copied here at purchase so a later price change
+    #: does not rewrite what somebody already paid for.
+    seat_limit: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16), default=PAYMENT_PENDING)
+    provider: Mapped[str] = mapped_column(String(40), default="manual")
+    provider_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    organisation_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("organisation.id", ondelete="SET NULL"), nullable=True
+    )
+
+    __table_args__ = (
+        CheckConstraint("status in ('pending', 'paid')", name="ck_payment_status"),
+    )
 
 class SecretRef(Attributed, Row):
     """A credential reference. Never a credential.

@@ -383,7 +383,9 @@ def read_pattern(api: BenchApi, evidence: list[Evidence]) -> Verdict:
             evidence_note=f"a sample of {n}; the other endpoints were not tried",
         )
 
-    breakdown = ", ".join(f"{s} ×{c}" for s, c in sorted(statuses.items(), key=lambda kv: str(kv[0])))
+    breakdown = ", ".join(
+        f"{s} ×{c}" for s, c in sorted(statuses.items(), key=lambda kv: str(kv[0]))
+    )
     return Verdict(
         kind="mixed", tone="unknown",
         sentence=f"No single pattern across the {n} requests ({breakdown}).",
