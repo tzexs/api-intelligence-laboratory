@@ -31,6 +31,13 @@ workbench = [
 snowflake = [
     "snowflake-connector-python>=3.12",
 ]
+# Azure Blob for documents and evidence. Separate from `s3` because they are two
+# implementations of one interface and no install needs both -- and because
+# `lab.platform.storage` refuses an installation that configures both at once.
+azure = [
+    "azure-storage-blob>=12.19",
+    "azure-identity>=1.17",
+]
 db = [
     "sqlalchemy>=2.0",
     # Migrations. `create_all` adds missing tables and silently ignores changed

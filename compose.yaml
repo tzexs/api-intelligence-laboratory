@@ -69,6 +69,26 @@ services:
   # S3, locally. `LAB_S3_BUCKET` plus these three variables is the same code
   # path a real bucket takes — boto3 does not know the difference, which is the
   # point of testing against it rather than against the filesystem fallback.
+  # Azure Blob, locally. Azure Blob has no S3 API, so MinIO cannot stand in for
+  # it: `AzureBlobStorage` is a second implementation and needs a second server
+  # to be exercised against. Azurite is Microsoft's own emulator, and the
+  # account below is the well-known development one it ships with — documented,
+  # public, and the same on every machine, which is why it can sit in this file
+  # where a real credential never could.
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:latest
+    command: ["azurite-blob", "--blobHost", "0.0.0.0", "--blobPort", "10000"]
+    ports:
+      - "51000:10000"
+    tmpfs:
+      - /data
+    healthcheck:
+      # Azurite has no shell tools; asking its own port to answer is the check.
+      test: ["CMD", "node", "-e", "require('net').connect(10000,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
   minio:
     image: minio/minio:latest
     command: ["server", "/data", "--console-address", ":9001"]

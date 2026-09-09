@@ -87,7 +87,7 @@ jobs:
       # compose.yaml rather than `services:` blocks. It is the repository's own
       # fixture, health checks included, and duplicating it in YAML here means
       # two definitions of the test environment that drift apart.
-      - name: PostgreSQL, Redis and MinIO
+      - name: PostgreSQL, Redis, MinIO and Azurite
         run: docker compose up -d --wait
 
       - name: the suite again, against the real thing
@@ -98,6 +98,11 @@ jobs:
           AWS_ACCESS_KEY_ID: forge
           AWS_SECRET_ACCESS_KEY: forge-secret
           AWS_DEFAULT_REGION: us-east-1
+          # Azure Blob has no S3 API, so MinIO cannot stand in for it: the
+          # Azure backend is a second implementation and this is the server
+          # that exercises it. Without this the suite skips it silently, which
+          # for the store that holds evidence is not good enough.
+          LAB_TEST_AZURITE_URL: http://localhost:51000
         run: uv run pytest -q
 
       # Three failures this catches that the suite does not. The suite asserts
@@ -120,3 +125,86 @@ jobs:
           uv run alembic downgrade base
           uv run alembic upgrade head
           uv run alembic check
+
+  # Proposal 0013 step 7. The image is what `qa` and `prod` run, so it is built
+  # on every change rather than the first time somebody deploys -- a Dockerfile
+  # that only builds on release day is a Dockerfile that breaks on release day.
+  #
+  # Deliberately not a deploy. Pushing this anywhere needs a registry and a
+  # cloud account, which the owner holds and this workflow does not; when `qa`
+  # exists, a push step is added here and nothing above it changes.
+  image:
+    name: the image builds and answers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: build
+        run: docker build -t forge-api:ci .
+
+      # Built is not the same as runnable. This starts it against a real
+      # PostgreSQL, lets the entrypoint migrate an empty database, and asks the
+      # one route that needs no session -- which is every step a deployment
+      # takes before it serves anybody.
+      - name: PostgreSQL
+        run: docker compose up -d --wait postgres
+
+      - name: it migrates an empty database and answers
+        run: |
+          docker compose exec -T postgres psql -U lab -d lab_test \
+            -c 'CREATE DATABASE forge_image OWNER lab'
+          network="$(docker inspect "$(docker compose ps -q postgres)" \
+            --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}')"
+          docker run -d --name forge-image --network "$network" -p 8767:8765 \
+            -e LAB_DATABASE_URL='postgresql+psycopg://lab:lab@postgres:5432/forge_image' \
+            forge-api:ci
+          for _ in $(seq 1 60); do
+            if curl -fsS localhost:8767/api/health >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          curl -fsS localhost:8767/api/health | tee /dev/stderr | grep -q '"status":"ok"'
+          # The schema the image carries reached head, rather than the
+          # entrypoint reporting success and serving an empty database.
+          docker compose exec -T postgres psql -U lab -d forge_image -tc \
+            "select count(*) from information_schema.tables where table_name = 'ingestion_plan'" \
+            | grep -q 1
+
+      # A container that quietly fell back to a SQLite file inside itself would
+      # lose a customer's workspace on the next deploy. It refuses instead, and
+      # says which variable is missing.
+      - name: what it says when it has no database
+        run: |
+          said="$(docker run --rm forge-api:ci 2>&1 || true)"
+          echo "$said"
+          echo "$said" | grep -q 'LAB_DATABASE_URL is not set'
+
+      # The second role, from the same image. It must wait for the schema
+      # rather than migrate, and it must stay up when there is nothing to do:
+      # a worker that exits a second after starting looks healthy doing it.
+      - name: the worker role waits, drains, and stays up
+        run: |
+          docker run -d --name forge-worker --network "$(docker inspect \
+            "$(docker compose ps -q postgres)" \
+            --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}')" \
+            -e FORGE_ROLE=worker \
+            -e LAB_DATABASE_URL='postgresql+psycopg://lab:lab@postgres:5432/forge_image' \
+            forge-api:ci
+          sleep 25
+          docker logs forge-worker
+          test "$(docker inspect forge-worker --format '{{.State.Status}}')" = running \
+            || { echo 'the worker exited; idle is not done'; exit 1; }
+          docker logs forge-worker 2>&1 | grep -q 'draining the run queue'
+
+      - name: an unknown role is refused by name
+        run: |
+          said="$(docker run --rm -e FORGE_ROLE=nonsense \
+            -e LAB_DATABASE_URL='postgresql+psycopg://lab:lab@postgres:5432/forge_image' \
+            forge-api:ci 2>&1 || true)"
+          echo "$said"
+          echo "$said" | grep -q "unknown FORGE_ROLE 'nonsense'"
+
+      - name: logs, whatever happened
+        if: always()
+        run: |
+          docker logs forge-image 2>&1 | tail -30 || true
+          docker logs forge-worker 2>&1 | tail -30 || true

@@ -1,0 +1,35 @@
+# The image carries the application and the corpus. Everything below is either
+# somebody's machine, somebody's data, or already in the image by another path.
+.git
+.github
+.claude
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+
+# Workspace objects are rows and files a person made; a deployment gets its own
+# from its own database (Proposal 0013). Baking a laptop's into the image would
+# ship one workspace's projects to every customer.
+evidence/
+runs/
+knowledge/
+projects/
+connections/
+datasets/
+profiles/
+secrets/
+uploads/
+library/
+reports/
+workbench.db
+workbench.db-*
+workbench.*.sqlite3
+.env.local
+.env
+
+# Documentation and tests are not what serves requests.
+docs/
+tests/
+site/
