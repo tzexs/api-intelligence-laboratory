@@ -132,6 +132,11 @@ def _plan_to_json(plan: RequestPlan, redactor: Redactor) -> dict[str, Any]:
         "provenance": dict(sorted(plan.provenance.items())),
         "target": plan.target,
         "server_source": plan.server_source,
+        # Why a POST went out at all, in the operator's words. Recorded
+        # because "a guess must never be indistinguishable from a fact": this
+        # is an assertion, and a run made on one has to say so.
+        "reads_despite_method": redactor.text(plan.reads_despite_method)
+        if plan.reads_despite_method else None,
         "blocked": str(plan.blocked) if plan.blocked else None,
         "detail": redactor.text(plan.detail) if plan.detail else None,
     }

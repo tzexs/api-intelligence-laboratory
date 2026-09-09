@@ -538,9 +538,10 @@ def seed_case_portal(records: Records, project_id: str) -> Plan:
         id="pending", name="Lawsuits and their details",
         description="Search once; fetch the detail of every case the page returned. "
                     "The search is itself paginated (meta.totalCount says when to "
-                    "stop), and this plan loops the records of one page only. The "
-                    "search is a POST that reads: permit POST on the API screen "
-                    "before resolving.",
+                    "stop), and this plan loops the records of one page only. "
+                    "Resolving this plan shows the shape of the whole pattern and one "
+                    "real limit: step 1 is a POST that reads, and Forge API sends only "
+                    "read methods to a production API.",
         steps=(
             Step(id="search", kind=REQUEST, runs=search.id,
                  note="runs once; pagination is a loop of its own"),

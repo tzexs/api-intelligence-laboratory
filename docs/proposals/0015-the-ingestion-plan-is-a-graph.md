@@ -177,7 +177,44 @@ the API owns that, and a copy would be a second answer that goes stale.
    separate and that a sync can be *promoted* into a plan when somebody needs a
    second step.
 
-3. **How does a loop meet the budget?** `budget.max_requests` is per API and
+3. **A POST that reads had nowhere to live, and it blocked the commonest
+   pattern.** *Answered and built on 2026-09-09; kept here because the
+   reasoning is the point.* Found by resolving the CasePortal example
+   (Proposal 0017 §4):
+   step 1 is `POST /api/1/search/civil-litigation`, a *search*, and the
+   resolution says it would not send. That is not a bug in the panel — it is
+   `_check_write_permission` in `lab/acquire/registry.py`, which refuses
+   `write_methods` outright for a `production` environment and is called "the
+   single most important safety rule in Forge API". The rule is right about
+   writes and wrong about this: it reads an HTTP verb as an intent.
+
+   The consequence is not small. *Search returns ids, fetch each id* is the
+   shape of most ingestion work, and a great many providers spell the search
+   as a POST because the filter does not fit in a query string. As it stands,
+   Forge API cannot express any of them.
+
+   What was built, once the owner said to: a declaration on the *endpoint*,
+   not the API — a reason string, `runtime.reads_despite_method`, saying "this
+   POST is a search, and here is why I say so". The planner and the budget
+   permit that one endpoint's method; the production ban on `write_methods`
+   stays exactly as it is for every other operation. Narrow, per-endpoint,
+   explicit, recorded, and it never turns into a blanket permission.
+
+   Four bounds, each with a test that pins it (`tests/test_reads_despite_method.py`):
+   the claim on any method but POST **refuses to load**, so it cannot be reached
+   from a DELETE at all; an empty reason is not a claim, and the screen refuses a
+   token gesture; the budget — the last gate before the socket — honours exactly
+   what the planner honoured and no more, so a claim can never buy a write; and
+   the reason travels on the plan into the evidence, so a run that sent a POST
+   records on whose word it did. Declared on the endpoint's State tab, where the
+   refusal is shown, and withdrawn there too.
+
+   Two things argue for the reason-string over a boolean: a boolean is set
+   without thinking, and the reason is what a reviewer reads when asking
+   whether somebody was right. The same shape `staff_grant` uses, for the same
+   argument.
+
+4. **How does a loop meet the budget?** `budget.max_requests` is per API and
    per run. A plan that loops four hundred times against an API whose budget is
    sixty is not a plan that fails at request sixty-one — it is a plan that
    should have said so before it started. The resolution step (§6, stage 4) can

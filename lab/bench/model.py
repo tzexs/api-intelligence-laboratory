@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from lab.acquire.registry import AuthSpec
 
@@ -509,6 +509,33 @@ class EndpointRuntime(BaseModel):
     accept: str = "application/json"
     #: Overrides for experiments, e.g. ``{"pagination": {"page_param": "page"}}``.
     experiments: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    #: Why this endpoint's POST is a *read*, in the operator's own words.
+    #:
+    #: Forge API sends only GET, HEAD and OPTIONS to an API unless its
+    #: environment is a sandbox or a simulator -- the rule that keeps it from
+    #: changing somebody's data, and it is not relaxed here. What that rule
+    #: cannot express is a search: CasePortal's
+    #: ``POST /api/1/search/civil-litigation`` returns a page of results and
+    #: writes nothing, and *search returns ids, fetch each id* is the shape of
+    #: most ingestion work. Many providers spell the search as a POST because
+    #: the filter does not fit in a query string.
+    #:
+    #: So this is the narrowest possible exception, and every part of it is a
+    #: bound:
+    #:
+    #: * **One endpoint**, not an API. It cannot become a blanket permission.
+    #: * **POST only.** Set on any other method the definition refuses to load,
+    #:   so DELETE, PUT and PATCH are out of reach of this field entirely.
+    #: * **A reason, not a flag.** A boolean gets set without thinking; a
+    #:   sentence is what a reviewer reads when asking whether somebody was
+    #:   right. Same shape, and the same argument, as ``staff_grant.reason``.
+    #: * **Recorded.** It travels on the plan into the evidence, so a run that
+    #:   sent a POST says on whose assertion it did.
+    #:
+    #: It is an operator's claim about the provider's API, and Forge API has no
+    #: way to check it -- which is exactly why it is written down rather than
+    #: inferred from the word "search" in a path.
+    reads_despite_method: str | None = None
     notes: str | None = None
 
 
@@ -537,6 +564,32 @@ class EndpointDefinition(BaseModel):
     #: Parameters whose values come from another endpoint. Stated, not resolved.
     dependencies: tuple[Dependency, ...] = ()
     runtime: EndpointRuntime = Field(default_factory=EndpointRuntime)
+
+    @model_validator(mode="after")
+    def _reads_despite_method_is_post_only(self) -> EndpointDefinition:
+        """The hard bound on :attr:`EndpointRuntime.reads_despite_method`.
+
+        Checked where both halves are in view -- the method is on ``operation``
+        and the claim is on ``runtime`` -- and at *load* time, so a definition
+        that puts the claim on a DELETE cannot exist in the corpus at all,
+        rather than being caught later by whoever happens to look.
+        """
+        reason = self.runtime.reads_despite_method
+        if reason is None:
+            return self
+        if not reason.strip():
+            raise ValueError(
+                f"{self.id}: runtime.reads_despite_method is empty. It is a reason, "
+                f"not a flag: say why this POST reads, because nothing here can check it"
+            )
+        if self.operation.method.upper() != "POST":
+            raise ValueError(
+                f"{self.id}: runtime.reads_despite_method is declared on a "
+                f"{self.operation.method.upper()}. Only a POST may be claimed to read — "
+                f"a search that does not fit in a query string. Every other non-read "
+                f"method stays refused, which is the point of the rule"
+            )
+        return self
 
     # -- convenience -------------------------------------------------------
 

@@ -53,10 +53,22 @@ class RequestBudget:
     def remaining(self) -> int:
         return max(0, self.max_requests - self.spent)
 
-    def check(self, method: str, url: str) -> None:
-        """Raise unless this exact request is permitted. Called before sending."""
+    def check(
+        self, method: str, url: str, *, reads_despite_method: str | None = None
+    ) -> None:
+        """Raise unless this exact request is permitted. Called before sending.
+
+        ``reads_despite_method`` is one endpoint's written claim that its POST
+        is a search (``EndpointRuntime.reads_despite_method``), carried here on
+        the plan. It is honoured for POST and for nothing else, so this gate
+        still refuses every method that can destroy something no matter what a
+        caller passes -- the claim buys a read that looks like a write, never a
+        write.
+        """
         method = method.upper()
-        if method not in self.allowed_methods:
+        if method not in self.allowed_methods and not (
+            method == "POST" and reads_despite_method
+        ):
             raise PolicyViolation(
                 f"{method} is not permitted for this API. Allowed: "
                 f"{sorted(self.allowed_methods)}. Non-read-only methods require explicit "

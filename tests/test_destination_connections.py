@@ -725,3 +725,27 @@ def test_a_plan_written_under_the_old_name_loads_and_is_written_back_under_the_n
     dumped = plan.model_dump(mode="python")
     assert dumped["record_path"] == "$.data"
     assert "dataset_path" not in dumped
+
+
+def test_a_refused_sign_in_is_said_for_the_person_who_configured_it():
+    """`390100 (28000) Incorrect username or password` is the driver talking to
+    a developer. The person wants the three things to check, in order."""
+    def connect(**_: Any):
+        raise RuntimeError(
+            "DatabaseError: 390100 (28000): Failed to connect to DB: "
+            "RWTNKJU-CT01850.snowflakecomputing.com:443. Incorrect username or "
+            "password was specified."
+        )
+
+    result = run_connection_test(
+        snowflake_destination(),
+        resolve_secret=lambda ref: "a-password-long-enough", connect=connect,
+    )
+    assert result.status == FAILED
+    assert "refused the sign-in for" in result.detail
+    assert "wrong username or password" in result.detail
+    assert "shell that started Forge API" in result.detail
+    assert "SSO or MFA" in result.detail
+    assert "Who can fix this" in result.detail
+    # The driver's own words stay at the end: sometimes they are the answer.
+    assert "390100" in result.detail
