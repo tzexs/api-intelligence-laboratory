@@ -73,6 +73,59 @@ def _blocked(connection: Connection, detail: str) -> ConnectionTestResult:
     )
 
 
+def _said_for_a_person(connection: Any, method: Any, exc: Exception) -> str:
+    """A driver's refusal, said for the person who configured the connection.
+
+    ``DatabaseError: 390100 (28000): Failed to connect to DB: X:443. Incorrect
+    username or password was specified.`` is the driver talking to a developer.
+    The person reading it wants to know which of three things to check. Each
+    branch names them, and who can fix it; the driver's own words stay at the
+    end, because sometimes they are the answer.
+    """
+    raw = f"{type(exc).__name__}: {exc}"
+    text = str(exc)
+    config = connection.config or {}
+    user = config.get("user") or "the user on the connection"
+    account = config.get("account") or config.get("host") or "the account on the connection"
+    ref = connection.secret_ref or "the credential reference"
+    label = getattr(method, "label", None) or "the credential"
+
+    if "390100" in text or "Incorrect username or password" in text \
+            or "password authentication failed" in text or "28P01" in text:
+        return (
+            f"{account} refused the sign-in for {user!r}: wrong username or password. "
+            f"Three things to check, in order -- the user name on the connection; the "
+            f"value at {ref}, which is read in the shell that started Forge API and "
+            f"has to be exported before it starts; and whether this account allows "
+            f"password sign-in at all: an account on SSO or MFA usually does not, and "
+            f"a programmatic access token or a key pair is the way in (change the "
+            f"authentication method on the connection). Who can fix this: you, or "
+            f"whoever administers the account. ({raw})"
+        )
+    if "390191" in text or "390201" in text or "Multi-factor" in text or "Duo" in text:
+        return (
+            f"{account} wants a second factor for {user!r}, which a server cannot "
+            f"answer. Use a method a service can complete -- a programmatic access "
+            f"token or a key pair -- or ask the account's administrator for a service "
+            f"user without MFA. ({raw})"
+        )
+    if "250001" in text or "Failed to connect" in text or "could not connect" in text \
+            or "Name or service not known" in text or "nodename nor servname" in text:
+        return (
+            f"nothing answered at {account}: the account identifier is wrong, or the "
+            f"host is not reachable from this machine. Check the identifier against "
+            f"the one in the provider's console; if it is right, this is a network "
+            f"question. ({raw})"
+        )
+    if "does not exist or not authorized" in text or "002003" in text:
+        return (
+            f"{account} answered, but the object named does not exist or {user!r} may "
+            f"not see it. Check the database, schema and warehouse on the connection, "
+            f"and the role the user signs in with. ({raw})"
+        )
+    return f"{label} was presented and the connection failed: {raw}"
+
+
 def test_connection(
     connection: Connection,
     *,
@@ -132,7 +185,7 @@ def test_connection(
     except Exception as exc:
         return ConnectionTestResult(
             status=FAILED,
-            detail=redactor.text(f"{type(exc).__name__}: {exc}"),
+            detail=redactor.text(_said_for_a_person(connection, method, exc)),
             connection_id=connection.id, context=context, secret_ref=connection.secret_ref,
         )
 

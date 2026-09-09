@@ -167,12 +167,16 @@ of the same case. The pattern repeats across the API:
   (`mode: api_key_header`, `secret_ref: case_portal/api-key`). Either way the
   point stands: every step depends on a connection or profile that is already
   configured. The plan does not resolve credentials.
-- **The search is a POST that reads.** Resolving the seeded example the first
-  time said so: `case_portal` permits `GET/HEAD/OPTIONS`, as every API does
-  until a person widens it, so step 1 "would not send: this workspace's
-  policy refuses POST". The policy is right to ask; the answer, for a search
-  endpoint, is to permit `POST` on the API screen. The panel found this
-  before a request was spent, which is what stage 4 of 0015 is for.
+- **The search is a POST that reads, and there is no way to say so.** The
+  first reading of this was wrong and worth correcting: it is not that a
+  person "permits POST on the API screen". There is no such control, and for
+  an API whose environment is `production` there could not be — the corpus
+  loader refuses `write_methods` outright, which is the rule that keeps Forge
+  API from changing somebody's data. So resolving this example ends at "step 1
+  would not send", and that is the honest state of the product, not a
+  misconfiguration. It is written up as 0015 §7 question 3, which proposes the
+  narrow way out. The panel found it before a request was spent, which is what
+  stage 4 of 0015 is for.
 - **Two levels of repetition.** Step 1's pagination is itself a loop
   (`meta.totalCount` says when to stop), and each page then loops over its
   records. A plan has to say which of the two a `for_each` is.

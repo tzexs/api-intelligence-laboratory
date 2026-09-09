@@ -1444,9 +1444,9 @@ def example_plan(
     # Found by resolving the example the first time: the search is a POST that
     # reads, and an API's policy refuses writes until a person permits them.
     typer.echo(
-        "note        the search is a POST; case_portal permits GET/HEAD/OPTIONS by "
-        "default, so Resolve will say step 1 would not send until POST is allowed "
-        "on the API screen"
+        "note        step 1 is a POST that reads. Forge API sends only read methods "
+        "to a production API, so Resolve draws the whole pattern and says step 1 "
+        "would not send — which is the panel doing its job before a request is spent"
     )
 
 

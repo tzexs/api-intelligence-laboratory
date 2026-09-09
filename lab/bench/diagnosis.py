@@ -178,13 +178,27 @@ WORDING: dict[str, _Wording] = {
         subject_noun="source endpoints",
     ),
     "method_not_allowed": _Wording(
-        bare="This workspace's policy refuses this endpoint's verb.",
-        named="This workspace's policy refuses {subjects}.",
+        bare="Forge API sends only read methods to this API, and this endpoint's is not one.",
+        named="Forge API sends only read methods to this API, and {subjects} is not one.",
+        # Deliberately not "permit it on the API screen": for an API whose
+        # environment is `production` the corpus loader refuses `write_methods`
+        # outright, so there is no screen on which that could be permitted, and
+        # a sentence offering one would send somebody looking for a control that
+        # cannot exist. What the rule does not model is a POST that *reads* -- a
+        # search -- and saying so is more useful than a fix that is not one.
         fix=(
-            "Write methods need a sandbox or a simulated environment. Permit it on "
-            "the API screen only once you have one."
+            "GET, HEAD and OPTIONS are sent to any API; anything else only to one "
+            "whose environment is a sandbox or a simulator, which declares it in "
+            "api.yaml. Against a production API it is refused outright — that is the "
+            "rule that keeps Forge API from changing somebody's data. If this "
+            "endpoint reads rather than writes — a POST that is really a search — "
+            "Forge API cannot express that yet, and this is the endpoint to name "
+            "when asking for it."
         ),
-        audience=Audience.OPERATOR,
+        # Not the operator. Against a production API this is refused at load
+        # time, so "who can fix this: you" would sit beside a sentence saying
+        # nobody can -- and the people who could are the ones who run Forge API.
+        audience=Audience.PLATFORM,
         subject_noun="methods",
     ),
     "disabled": _Wording(
