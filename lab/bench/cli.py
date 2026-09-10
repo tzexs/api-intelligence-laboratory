@@ -613,6 +613,7 @@ def serve(
     typer.secho(f"Forge API  ->  http://{host}:{port}", bold=True)
     typer.echo(f"  root          {base}")
     typer.echo(f"  schema        {schema.describe()}, {_shown(database_url(base))}")
+    typer.echo(f"  isolation     {isolation_line(schema.bypasses_isolation)}")
     typer.echo(f"  corpus        {len(apis)} API(s), {len(configured)} with endpoint definitions")
     typer.echo(
         f"  endpoints     {sum(len(a.endpoints) for a in apis.values())} across the corpus"
@@ -621,6 +622,15 @@ def serve(
     cache = cache_for()
     typer.echo(f"  sign-outs     {cache.describe()}")
     typer.echo("")
+
+    if schema.bypasses_isolation:
+        typer.secho(
+            "  WARNING: the role this connects as ignores every row-level policy, so "
+            "one organisation's rows are readable by another's session. Connect as a "
+            "role that is neither SUPERUSER nor BYPASSRLS before anybody but you uses "
+            "this.",
+            fg=typer.colors.RED,
+        )
 
     exposed = host not in ("127.0.0.1", "localhost", "::1")
     if exposed:
@@ -997,6 +1007,21 @@ def db_upgrade(
     typer.echo(f"  to     {after}{'  (head)' if after == head else ''}")
     if after == before:
         typer.echo("  already there; nothing was run")
+
+
+def isolation_line(bypasses: bool) -> str:
+    """What the startup report says about row-level security, in one line.
+
+    Beside the schema, where the eye already is. It is logged as a warning too,
+    but a warning in a stream nobody reads is a weak place for the one property
+    a multi-tenant deployment rests on -- and the connection string most
+    quick-start instructions hand you is exactly the one that breaks it. No
+    amount of application code can detect the failure from the inside; only
+    asking the database can, which is what produced this boolean.
+    """
+    if bypasses:
+        return "NOT ENFORCED — this role is a SUPERUSER or has BYPASSRLS"
+    return "row-level security applies to this connection"
 
 
 @db.command("revision")
