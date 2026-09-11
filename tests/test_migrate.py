@@ -312,3 +312,23 @@ def test_revision_answers_where_a_database_is_and_whether_that_is_head(tmp_path:
     assert _db("revision", "--quiet", "--url", url).exit_code == 0
     # Quiet means quiet: the exit code is the whole answer.
     assert _db("revision", "--quiet", "--url", url).output.strip() == ""
+
+
+def test_serve_says_whether_isolation_applies_to_this_connection():
+    """The property a multi-tenant deployment rests on, where the eye already is.
+
+    It is logged as a warning too, but a warning in a stream nobody reads is a
+    weak place for the one thing no amount of application code can detect from
+    the inside — and the connection string most quick-start instructions hand
+    you is exactly the one that breaks it.
+    """
+    from lab.bench.cli import isolation_line
+
+    assert isolation_line(False) == "row-level security applies to this connection"
+
+    said = isolation_line(True)
+    # Loud, and it names both ways a role can be exempt: FORCE closes the owner
+    # exemption and neither of these, which is why asking the database is the
+    # only way to know.
+    assert "NOT ENFORCED" in said
+    assert "SUPERUSER" in said and "BYPASSRLS" in said

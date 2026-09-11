@@ -66,6 +66,33 @@ the second is a hardening step, not a prerequisite.
 
 ---
 
+## The one thing to verify by hand
+
+Ask the database, from the app's own connection:
+
+```sql
+SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user;
+```
+
+Two `f`s is what you want. Either `t` means the row-level policies **do not
+apply to this connection at all** — one organisation's rows are readable by
+another's session, however carefully the policies were written, and no amount
+of application code can detect it from the inside.
+
+The application says so on start, next to the schema line:
+
+```
+  isolation     row-level security applies to this connection
+```
+
+and in red when it does not. It is worth reading once on the first deploy,
+because the connection string most quick-start instructions hand you is exactly
+the one that breaks this: on a laptop the compose PostgreSQL runs as a
+superuser, so a local smoke test proves the app works and proves *nothing*
+about isolation.
+
+---
+
 ## Identity, so the bytes need no password
 
 Give the container app a **system-assigned managed identity**, then grant it:
@@ -147,7 +174,7 @@ az containerapp env create -g forge -n forge-env -l westeurope
 az containerapp create -g forge -n forge-api --environment forge-env \
   --image forgeregistry.azurecr.io/forge-api:<tag> \
   --registry-server forgeregistry.azurecr.io \
-  --target-port 8765 --ingress external \
+  --target-port 8765 --ingress internal \
   --min-replicas 1 --max-replicas 1 \
   --system-assigned \
   --secrets db-url="postgresql+psycopg://…" \
@@ -156,12 +183,24 @@ az containerapp create -g forge -n forge-api --environment forge-env \
              LAB_AZURE_STORAGE_ACCOUNT_URL=https://<account>.blob.core.windows.net
 ```
 
-Then, once — this is how the first owner exists at all, and it is deliberately
-not an HTTP route:
+Note `--ingress internal`. **That is not a detail, and getting it wrong hands
+your installation to a stranger.**
+
+On a fresh deployment nobody has an account, and the first person to sign up
+becomes the administrator and adopts the workspace — which is right on a laptop
+and catastrophic on a public URL. Between the moment the app answers the
+internet and the moment an owner exists, the door is open to whoever finds it.
+
+So: create it internal, make yourself the owner, and only then open it.
 
 ```bash
 az containerapp exec -g forge -n forge-api --command "bench db owner you@example.com"
+az containerapp ingress update -g forge -n forge-api --type external
 ```
+
+Everybody who signs up after that gets their own workspace, and the row-level
+policies keep them apart — which is the next section, and the one thing worth
+checking by hand.
 
 The worker, when you want it — same image, no ingress, and it does not migrate:
 
