@@ -944,3 +944,34 @@ def test_a_row_that_still_says_user_loads_as_operator(client: TestClient, corpus
     loaded = accounts.load(corpus, "db:1")
     assert loaded is not None and loaded.role == "operator"
     assert client.get("/api/auth/me").json()["user"]["role"] == "operator"
+
+
+def test_making_an_owner_with_no_google_configured_says_nobody_can_sign_in(
+    tmp_path, monkeypatch
+):
+    """The lockout this command can cause, said at the moment it is caused.
+
+    `bench db owner` writes an account with no password, and the local operator
+    door closes the instant any account exists. On a deployment where Google is
+    not configured that is the only account and no way to use it — recoverable
+    with `bench db account`, but only if somebody knows to.
+    """
+    from typer.testing import CliRunner
+
+    from lab.bench.cli import app
+
+    monkeypatch.delenv("LAB_GOOGLE_CLIENT_ID", raising=False)
+    assert CliRunner().invoke(
+        app, ["db", "upgrade", "--root", str(tmp_path)]).exit_code == 0
+
+    said = CliRunner().invoke(
+        app, ["db", "owner", "ada@example.com", "--root", str(tmp_path)])
+    assert said.exit_code == 0, said.output
+    assert "Nobody can sign in" in said.output
+    assert "bench db account ada@example.com" in said.output
+
+    monkeypatch.setenv("LAB_GOOGLE_CLIENT_ID", "a-client-id")
+    quiet = CliRunner().invoke(
+        app, ["db", "owner", "bob@example.com", "--root", str(tmp_path)])
+    assert quiet.exit_code == 0, quiet.output
+    assert "Nobody can sign in" not in quiet.output

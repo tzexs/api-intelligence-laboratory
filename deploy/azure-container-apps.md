@@ -66,6 +66,23 @@ the second is a hardening step, not a prerequisite.
 
 ---
 
+## Signing in for the first time
+
+Three doors, and the deployment has to be given one before it is opened:
+
+| | |
+|---|---|
+| **`bench db account … --role owner`** | Email and password, already confirmed. Nothing else to configure, so this is the one for the first deploy |
+| **`bench db owner …`** | Google, no password to store. Better, once `LAB_GOOGLE_CLIENT_ID` and the matching secret are set and the callback is registered at `https://<your-domain>/api/auth/google/callback` |
+| **Signing up on the portal** | The *first* account to sign up becomes the administrator. That is why the ingress stays internal until one of the two above has run |
+
+The local operator — "Continue as the local operator", every privilege and no
+account — exists **only while no account does**. It is how a laptop works and
+it closes for good the moment the first account is written, which is what makes
+the ordering above matter.
+
+---
+
 ## The one thing to verify by hand
 
 Ask the database, from the app's own connection:
@@ -194,9 +211,20 @@ internet and the moment an owner exists, the door is open to whoever finds it.
 So: create it internal, make yourself the owner, and only then open it.
 
 ```bash
-az containerapp exec -g forge -n forge-api --command "bench db owner you@example.com"
+az containerapp exec -g forge -n forge-api \
+  --command "bench db account you@example.com --password '…' --role owner"
 az containerapp ingress update -g forge -n forge-api --type external
 ```
+
+**`bench db account`, not `bench db owner`, unless Google is already
+configured.** `owner` writes an account that signs in through Google and has
+no password — which is the better arrangement once `LAB_GOOGLE_CLIENT_ID` is
+set, and a lockout before it is: the account exists, so the local-operator door
+closes, and there is no password to sign in with. The command says so in red
+when it would happen. `bench db account` takes a password and marks the
+address confirmed, so it works on the first deploy with nothing else
+configured; run `bench db owner` for the same address later, when Google is
+in place.
 
 Everybody who signs up after that gets their own workspace, and the row-level
 policies keep them apart — which is the next section, and the one thing worth
