@@ -378,6 +378,25 @@ a warehouse could name its password. A source and a destination were always the
 same shape (an account, a user, some session context, a credential by reference);
 `direction` is the only thing that ever differed.
 
+### `held_secret`
+A password somebody typed on a connection form, sealed. The one place a
+value's ciphertext lives, and deliberately not a column on `connection`
+(Proposal 0018 §3.4): no model has a field a value could occupy, and the
+connection names this row by reference, `held:connection/<id>`.
+
+| column | type | note |
+|---|---|---|
+| `workspace_id` | bigint FK | isolation boundary |
+| `path` | varchar(200) | **UK** with `workspace_id`; what the reference addresses after `held:` |
+| `connection_id` | bigint FK → `connection` (CASCADE) | nullable; the password goes with the connection that owns it |
+| `ciphertext` | text | Fernet, under a key derived from the material at `key_ref` |
+| `key_ref` | text | where the key lives, in provider form. **The key is never in this database** |
+| `created_at`, `updated_at` | timestamptz | |
+
+A backup restored without the key holds ciphertext nobody can open; the
+product reports every such password as *unresolved* and names the key's
+reference, never as a missing password. Revision `3e7b84796603`.
+
 ### `dataset` *(class `SourceDataset`)*
 One saved SQL query, and the connection it runs on.
 

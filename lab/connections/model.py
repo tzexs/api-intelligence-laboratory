@@ -18,8 +18,10 @@ implementation to guess from.
 **No credential value can live here.** ``extra="forbid"`` and the absence of any
 value-shaped field are structural: a hand-written file carrying ``password``
 fails at load rather than putting a secret in the repository. The password is
-reached through ``auth_profile_id`` → the profile's ``secret_ref``, resolved
-once at the transport, behind the redactor.
+reached through ``secret_ref``, resolved once at the transport, behind the
+redactor. A password *typed* on the form (Proposal 0018 §3.4) is not an
+exception: it is sealed into a row of its own and named here by reference,
+``held:connection/<id>``, so this model is as free of values as it ever was.
 """
 
 from __future__ import annotations

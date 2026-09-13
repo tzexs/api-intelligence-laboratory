@@ -131,6 +131,7 @@ from lab.runtime.secrets import SecretStatus
 # and still has no route to a value -- which `tests/test_secrets.py` asserts
 # structurally rather than trusting.
 from lab.secrets import catalog as secret_catalog_mod
+from lab.secrets import held as held_mod
 from lab.secrets import registry as declared_mod
 from lab.secrets.model import DeclaredSecret
 from lab.secrets.registry import SecretRegistryError
@@ -231,6 +232,14 @@ class Workbench:
     """One repository root, viewed as a workbench."""
 
     root: Path
+
+    def __post_init__(self) -> None:
+        # A typed password is read through this workbench's rows (Proposal
+        # 0018 §3.4). Pointed here, at construction, so `held:` resolves
+        # wherever any reference does -- the probe, a preview, a status pill --
+        # with no second path for a value to take.
+        held_mod.install(self._records)
+
     #: Unfinished "New API" drafts, keyed by id. Bounded by TTL, and scoped to
     #: this workbench rather than module-global so two applications in one
     #: process -- which is what the tests are -- cannot see each other's.
@@ -2151,7 +2160,7 @@ class Workbench:
         try:
             created = connections_mod.create_connection(
                 self._records(), self._to_destination("pending", config),
-                actor_key=self._holder_key(user),
+                actor_key=self._holder_key(user), held_password=self._typed(config),
             )
         except (ConnectionError_, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
@@ -2165,7 +2174,7 @@ class Workbench:
             updated = connections_mod.update_connection(
                 self._records(),
                 self._to_destination(existing.id, config, created_at=existing.created_at),
-                actor_key=self._holder_key(user),
+                actor_key=self._holder_key(user), held_password=self._typed(config),
             )
         except (ConnectionError_, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
@@ -2281,6 +2290,10 @@ class Workbench:
             "type": connection.type,
             "config": dict(sorted(connection.config.items())),
             "secret_ref": connection.secret_ref,
+            # Whether the credential was typed here and is held, sealed, or is
+            # a reference to somewhere else. A fact about the reference, so the
+            # form can offer to keep or replace what it cannot show.
+            "password_held": held_mod.is_held(connection.secret_ref),
             "auth": auth,
             "notes": connection.notes,
             "missing_config": list(connection.missing_config),
@@ -2326,13 +2339,19 @@ class Workbench:
         except ConnectionError_ as exc:
             raise WorkbenchError(str(exc)) from exc
 
+    @staticmethod
+    def _typed(config: dict[str, Any]) -> str | None:
+        """The password typed on the form, if one was. Read once, passed on, not kept."""
+        value = config.get("password")
+        return value if isinstance(value, str) and value else None
+
     def create_connection(
         self, config: dict[str, Any], user: Any = None
     ) -> dict[str, Any]:
         try:
             created = connections_mod.create_connection(
                 self._records(), self._to_connection("pending", config),
-                actor_key=self._holder_key(user),
+                actor_key=self._holder_key(user), held_password=self._typed(config),
             )
         except (ConnectionError_, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
@@ -2346,7 +2365,7 @@ class Workbench:
             updated = connections_mod.update_connection(
                 self._records(),
                 self._to_connection(existing.id, config, created_at=existing.created_at),
-                actor_key=self._holder_key(user),
+                actor_key=self._holder_key(user), held_password=self._typed(config),
             )
         except (ConnectionError_, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
@@ -2425,16 +2444,24 @@ class Workbench:
         """Contact a connection that has not been saved yet.
 
         The flow is fill in → **test** → save, so the test has to work on
-        something that does not exist yet. The draft body carries configuration
-        and a profile *id*; there is no field a credential could occupy here any
-        more than there is on the stored model, so nothing changes about where
-        the password comes from.
+        something that does not exist yet. A referenced password comes from
+        wherever the reference points, exactly as for a saved connection. A
+        typed one (Proposal 0018 §3.4) is handed to the probe from the draft,
+        once, under the draft reference: it is sealed by nothing, stored
+        nowhere, and registered with the probe's redactor before any driver
+        sees it -- the same guarantee a saved password has.
         """
         try:
             connection = self._to_connection("draft", config)
         except (ValueError, WorkbenchError) as exc:
             raise WorkbenchError(str(exc)) from exc
-        return connection_probe.test_connection(connection).to_json()
+        typed = self._typed(config)
+        if typed is None:
+            return connection_probe.test_connection(connection).to_json()
+        draft = connection.model_copy(update={"secret_ref": held_mod.DRAFT_REFERENCE})
+        return connection_probe.test_connection(
+            draft, resolve_secret=lambda _ref: typed
+        ).to_json()
 
     # -- datasets -----------------------------------------------------------
 
@@ -5247,6 +5274,17 @@ class Workbench:
             "secrets": sorted(
                 rows.values(), key=lambda r: (r.get("provider") or "", r["ref"])
             ),
+            # Typed passwords (Proposal 0018 §3.4): how many this workspace
+            # holds, and whether the key that seals them can be reached from
+            # here. The key is a reference like every other row on this
+            # screen; what differs is that without it there is nothing to
+            # type into, which is how a workspace refuses typed passwords.
+            "held": {
+                "count": held_mod.count(self._records()),
+                "key_ref": held_mod.key_reference(),
+                "key": held_mod.key_state().to_json(),
+                "variable": held_mod.KEY_REF_VARIABLE,
+            },
             "declared": [
                 {
                     "id": d.id,

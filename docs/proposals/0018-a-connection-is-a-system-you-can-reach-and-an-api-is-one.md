@@ -207,7 +207,7 @@ confusion, and its old category.
 | # | what | why this order | state |
 |---|---|---|---|
 | 1 | **Drop `destination` from `AuthProfile`** — the category, the screen's grouping, the form's scope | Independent of everything else, agreed, and removes a lie the screen tells today | **done 2026-09-14** — §8; revision `dac41eeeb270` |
-| 2 | **Two password models on the connection form** | Self-contained, and the one the owner wants soonest. Needs the key decision of §3.4 answered first | not built — waits on §3.4 |
+| 2 | **Two password models on the connection form** | Self-contained, and the one the owner wants soonest. Needs the key decision of §3.4 answered first | **done 2026-09-14** — §9; revision `3e7b84796603` |
 | 3 | **The `api` connection kind**, with its scheme fields and its endpoint selection | The heart. Needs §3.2 answered first | not built — waits on §3.2 |
 | 4 | **Project cardinality** — one destination, at most one source, many API connections | Depends on 3 existing | not built |
 | 5 | **Remove `AuthProfile`** and migrate what exists onto `api` connections | Last: it is the removal that only becomes safe once 3 and 4 carry what it carried | not built |
@@ -276,3 +276,57 @@ credential is offered for which operation, and `bound_api` is what that
 selection replaces. Until then a profile bound to Open Charge Map is offered on
 an Elexon request, and the operator is what prevents the mis-selection — as
 before this stage.
+
+---
+
+## 9. Stage 2, as built (2026-09-14)
+
+**A typed password is a row, not a field.** Every model keeps its
+`extra="forbid"` and its absence of a value-shaped field. What a person
+types on the connection form is sealed and written to `held_secret` — the
+ciphertext and the reference of the key that sealed it — in the same
+transaction as the connection, and the connection names it exactly as it
+would name an environment variable: `secret_ref: held:connection/<id>`. The
+row carries `connection_id` with `ON DELETE CASCADE`, and the registry
+releases it explicitly as well, so "deleted with the connection that owns
+it" is a promise in code and not only in a constraint.
+
+**One resolver, no second path.** `held:` is a secret provider like `env:`
+or `azure:`, registered by the workbench at construction and pointed at its
+rows. The probe, a dataset preview, a load, the status pills and the
+redactor all reach a held password through the same `credential_for` and
+`AuthConfig.credential()` they already used; nothing downstream learned that
+typed passwords exist. `status` reads the row and the key's *status*, never
+the value; `resolve` opens it on the path that connects, and the redactor is
+armed before any driver sees it — the property
+`test_a_password_never_reaches_a_preview_response` pins for references
+holds for held values by the same code.
+
+**The key lives in secrets, as the owner said.** `LAB_HELD_SECRET_KEY_REF`
+names *where the key lives*, as a reference — `env:LAB_HELD_SECRET_KEY` by
+default, a Key Vault entry in production — and the key is derived from that
+material with HKDF-SHA256 into a Fernet key. It is never in the database.
+The two questions beside it answer themselves: a backup restored without the
+key reports every held password as *unresolved*, naming the key's reference,
+and never as *absent*; and a workspace that must not hold passwords names no
+key, because sealing needs one and a typed password is refused at save time
+with the sentence that says so. That refusal is the enterprise setting, with
+no setting to add.
+
+**Typed is the second choice, on purpose.** The form offers *By reference*
+first and by default; *Typed here* sits beside it with what it costs said
+plainly: never shown again, does not travel with an export. A password
+shorter than the redactor's minimum is refused before the key is touched,
+because a password the redactor cannot mask is one that would be written into
+evidence verbatim the first time a driver quoted it. A draft is tested with
+its typed password presented once, under `held:draft`, and stored nowhere.
+
+**What an export says.** `secret_ref: held:connection/<id>` — a reference,
+committable, and one that resolves to *absent* on any other installation with
+the sentence "no password was typed for it here". The value never leaves the
+row.
+
+**Not done here.** The Secrets screen's "In use" table still lists what APIs,
+targets, profiles and declarations name, not what connections name; the new
+"Typed passwords" panel shows the count and the key's state instead. Listing
+connections' references there is a small, separate change.

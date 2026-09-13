@@ -727,6 +727,42 @@ class Connection(Attributed, Row):
     )
 
 
+class HeldSecret(Attributed, Row):
+    """A password somebody typed, sealed. The one place a value's ciphertext lives.
+
+    Proposal 0018 §3.4. Not a column on ``connection``: no model in this
+    repository has a field a value could occupy, and this row is how that
+    stays true while a person who will not stand up a vault can still type a
+    password. The connection names the row by reference --
+    ``held:connection/<id>`` -- and ``connection_id`` cascades, so the
+    password goes with the connection that owns it.
+
+    ``key_ref`` is where the key that sealed it lives, in provider form. The
+    key is never in this database: a backup restored without it holds
+    ciphertext nobody can open, which is reported as *unresolved* and named,
+    never as a missing password.
+    """
+
+    __tablename__ = "held_secret"
+
+    workspace_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("workspace.id", ondelete="CASCADE")
+    )
+    #: What the reference addresses after ``held:``. ``connection/<id>`` today.
+    path: Mapped[str] = mapped_column(String(200))
+    connection_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("connection.id", ondelete="CASCADE"), nullable=True
+    )
+    ciphertext: Mapped[str] = mapped_column(Text)
+    key_ref: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "path", name="uq_held_secret_path"),
+    )
+
+
 class SourceDataset(Attributed, Row):
     """One saved query, and the connection it runs on.
 
@@ -1736,7 +1772,7 @@ class InputField(Row):
 #: applied to. Everything else reaches its workspace through a parent.
 WORKSPACE_SCOPED: tuple[str, ...] = (
     "api", "project", "secret_ref", "auth_profile", "connection", "dataset", "run",
-    "input_event", "change_event",
+    "input_event", "change_event", "held_secret",
 )
 # `document` was here for two revisions with no writer and no reader; a table
 # with no writer is a promise in the schema rather than a design, so it went

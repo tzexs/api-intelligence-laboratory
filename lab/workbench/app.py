@@ -322,8 +322,8 @@ class DestinationPayload(BaseModel):
     ``direction: source`` on ``/api/destinations`` would be a way to create a
     connection nothing can write to from the screen for writing.
 
-    ``secret_ref`` is a reference. There is no field a credential *value* could
-    occupy, exactly as there is none on the stored model.
+    ``secret_ref`` is a reference. ``password`` is the one field a credential
+    *value* may occupy, and it is write-only — see :class:`ConnectionPayload`.
     """
 
     name: str
@@ -331,6 +331,8 @@ class DestinationPayload(BaseModel):
     description: str | None = None
     config: dict[str, str] = Field(default_factory=dict)
     secret_ref: str | None = None
+    #: Write-only. Sealed and held; never returned. See ConnectionPayload.
+    password: str | None = None
     notes: str | None = None
 
 
@@ -338,9 +340,15 @@ class ConnectionPayload(BaseModel):
     """A connection as the browser posts it, either direction.
 
     ``config`` carries connection *metadata* only — account, user, warehouse,
-    database, schema, role. ``secret_ref`` is a reference, and there is no field
-    a credential *value* could occupy: the password is named here and resolved
-    once, at the transport, behind the redactor.
+    database, schema, role. ``secret_ref`` is a reference, resolved once, at
+    the transport, behind the redactor.
+
+    ``password`` is the one field on any payload a credential *value* may
+    occupy (Proposal 0018 §3.4), and it is write-only: sealed with the
+    workspace's key before the row is written, held in a row of its own that
+    goes with the connection, and never returned by any route. Leave it out to
+    name a reference in ``secret_ref`` instead, which is still the path for
+    anybody with a vault, and the one an export carries.
     """
 
     name: str
@@ -349,6 +357,8 @@ class ConnectionPayload(BaseModel):
     description: str | None = None
     config: dict[str, str] = Field(default_factory=dict)
     secret_ref: str | None = None
+    #: Write-only. Sealed and held; never returned.
+    password: str | None = None
     notes: str | None = None
 
 
@@ -2273,9 +2283,9 @@ def create_app(root: Path | None = None) -> FastAPI:
         """Contact a connection that has not been saved yet.
 
         Declared before the ``{connection_id}`` routes so that ``test`` is not
-        captured as an id. The payload has no field a credential could occupy:
-        the password still comes from the referenced profile's secret_ref, and
-        nothing about where secrets live changes because the entity is a draft.
+        captured as an id. A referenced password comes from wherever the
+        reference points, as it does for a saved connection; a typed one is
+        presented to the probe once, from the draft, and stored nowhere.
         """
         return workbench.test_connection_draft(payload.model_dump())
 

@@ -3559,6 +3559,31 @@ async function showSecrets() {
           : null))))),
       el('div', { id: 'secret-browse' })),
 
+    // Typed passwords (Proposal 0018 §3.4). The key is a reference like every
+    // other row on this screen; what differs is that without it there is
+    // nothing to type into, which is how a workspace refuses typed passwords.
+    data.held
+      ? el('details', { class: 'more' },
+        el('summary', {}, `Typed passwords (${data.held.count} held)`),
+        el('p', { class: 'field-note dim' },
+          'A password typed on a connection form is sealed with a key and held by '
+          + 'Forge API in a row that goes with the connection. The key is a secret '
+          + 'like every other: reached by reference, never held, and never in the '
+          + 'database — a backup carries ciphertext and no key.'),
+        el('div', { class: 'detail-grid' },
+          el('div', { class: 'detail-label' }, 'Key'),
+          el('div', { class: 'detail-value mono' }, data.held.key_ref),
+          el('div', { class: 'detail-label' }, 'Resolves'),
+          el('div', { class: 'detail-value' },
+            credentialPill({ ...data.held.key, ref: null }),
+            el('div', { class: 'field-note' }, data.held.key.detail))),
+        el('p', { class: 'field-note dim' },
+          `${data.held.variable} names where the key lives, as a reference — a `
+          + 'vault entry in production. Without a reachable key, typing a password '
+          + 'is refused and a reference is the only path, which is how a workspace '
+          + 'that must not hold passwords says so.'))
+      : null,
+
     // Declared before "in use", because this is the half a person owns. The
     // other table is a consequence of what the corpus and the profiles name.
     el('h3', {}, `Declared (${data.declared.length})`),
@@ -5608,9 +5633,16 @@ function methodFields(grid, method, draftConfig, prefix, gates) {
   }
 }
 
-/** The secret reference field, worded by the method; absent when the method
- *  wants no secret, because a box for a value that does not exist is a lie. */
-function secretField(id, method, draft, gates, extraNote) {
+/** The credential, worded by the method; absent when the method wants no
+ *  secret, because a box for a value that does not exist is a lie.
+ *
+ *  Two ways to give it (Proposal 0018 §3.4). A reference is the path for
+ *  anybody with a vault, and the one an export carries. A typed password is
+ *  sealed with the workspace's key and held in a row that goes with the
+ *  connection; it is never shown again, and it does not travel. The reference
+ *  comes first and is the default, so the convenience stays a deliberate
+ *  choice rather than the path that makes the other wither. */
+function secretField(id, method, draft, gates, extraNote, { rerender = null } = {}) {
   if (!method || method.secret_kind === null) {
     return method ? [
       el('label', {}, 'Secret'),
@@ -5618,15 +5650,48 @@ function secretField(id, method, draft, gates, extraNote) {
         method.secret_help || 'This method presents no secret of its own.')),
     ] : [];
   }
+  const typed = draft.credential === 'held';
+  const seg = (value, label) => el('button', {
+    class: 'seg-item' + ((typed ? 'held' : 'reference') === value ? ' on' : ''),
+    role: 'radio', 'aria-checked': String((typed ? 'held' : 'reference') === value),
+    onclick: () => {
+      draft.credential = value;
+      if (rerender) rerender(); else if (gates) gates();
+    },
+  }, label);
+  const chooser = el('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Credential' },
+    seg('reference', 'By reference'), seg('held', 'Typed here'));
+
+  if (!typed) {
+    return [
+      el('label', { for: id }, `${method.secret_kind} reference`),
+      el('div', {},
+        chooser,
+        el('input', {
+          type: 'text', id, value: draft.secret_ref || '',
+          placeholder: method.secret_placeholder || 'env:NAME',
+          oninput: (e) => { draft.secret_ref = e.target.value; if (gates) gates(); },
+        }),
+        el('div', { class: 'field-note' }, `${method.secret_help || ''} ${extraNote}`)),
+    ];
+  }
   return [
-    el('label', { for: id }, `${method.secret_kind} reference`),
+    el('label', { for: id }, `${method.secret_kind}`),
     el('div', {},
+      chooser,
       el('input', {
-        type: 'text', id, value: draft.secret_ref || '',
-        placeholder: method.secret_placeholder || 'env:NAME',
-        oninput: (e) => { draft.secret_ref = e.target.value; if (gates) gates(); },
+        type: 'password', id, value: draft.password || '', autocomplete: 'new-password',
+        placeholder: draft.held_ref ? '•••••••• (held — leave empty to keep it)' : '',
+        oninput: (e) => { draft.password = e.target.value; if (gates) gates(); },
       }),
-      el('div', { class: 'field-note' }, `${method.secret_help || ''} ${extraNote}`)),
+      el('div', { class: 'field-note' },
+        (draft.held_ref
+          ? 'A password is held for this connection. Leave this empty to keep it, '
+            + 'or type a new one to replace it. '
+          : '')
+        + 'Sealed with the workspace\'s key before it is stored, held in a row that '
+        + 'goes with this connection, and never shown again. It does not travel with '
+        + 'an export: prefer a reference if you keep a vault.')),
   ];
 }
 
@@ -5670,12 +5735,17 @@ function connectionState(c) {
   }
   const cred = (c.auth && c.auth.credential) || {};
   if (cred.status === 'absent') {
-    return { tone: 'warn', label: 'Credential absent',
-      detail: `Nothing is available at ${c.secret_ref}.` };
+    return { tone: 'warn', label: c.password_held ? 'Password not held here' : 'Credential absent',
+      detail: c.password_held
+        ? 'No password is held on this installation. A typed password does not '
+          + 'travel with an export; type it again.'
+        : `Nothing is available at ${c.secret_ref}.` };
   }
   if (cred.status === 'unresolved') {
     return { tone: 'unknown', label: 'Unresolved',
-      detail: `This machine could not check ${c.secret_ref}.` };
+      detail: c.password_held
+        ? `The held password cannot be opened: ${cred.detail}`
+        : `This machine could not check ${c.secret_ref}.` };
   }
   if (c.missing_for_query && c.missing_for_query.length) {
     return { tone: 'warn', label: 'Incomplete',
@@ -5957,14 +6027,21 @@ async function showConnection(connectionId) {
     el('details', { class: 'more' },
       el('summary', {}, 'Credential'),
       el('div', { class: 'detail-grid' },
-        ...row('Reference', optional(c.secret_ref)),
+        ...row(c.password_held ? 'Password' : 'Reference',
+          c.password_held ? 'typed here · held by Forge API, sealed' : optional(c.secret_ref)),
         ...row('Resolves', c.auth && c.auth.credential
           ? credentialPill(c.auth.credential)
           : el('span', { class: 'unknown-val' }, 'nothing to resolve'))),
       el('p', { class: 'field-note' },
-        'The reference is stored; the password is not, and there is no field on '
-        + 'this connection a value could occupy. It is read once, at the moment '
-        + 'of connecting, behind the redactor.')),
+        c.password_held
+          ? 'The password was typed on this form and is held sealed, in a row that '
+            + 'goes with this connection. There is still no field on the connection '
+            + 'a value could occupy: it names the row by reference, and the value is '
+            + 'opened once, at the moment of connecting, behind the redactor. It is '
+            + 'never shown, and it does not travel with an export.'
+          : 'The reference is stored; the password is not, and there is no field on '
+            + 'this connection a value could occupy. It is read once, at the moment '
+            + 'of connecting, behind the redactor.')),
 
     // The relationship, deliberately not hidden.
     el('h3', {}, `Used by ${datasets.length} dataset${datasets.length === 1 ? '' : 's'}`),
@@ -6002,12 +6079,19 @@ async function showConnectionForm(existing = null, direction = 'source') {
   ws.hidden = false;
   await ensureWarehouses();
 
+  const held = Boolean(existing && existing.password_held);
   S.connDraft = {
     name: (existing && existing.name) || '',
     description: (existing && existing.description) || '',
     direction: (existing && existing.direction) || direction,
     type: (existing && existing.type) || null,
-    secret_ref: (existing && existing.secret_ref) || '',
+    // Which of the two ways the credential is given. A held password is not
+    // shown, so the form remembers only that there is one, and sends its
+    // reference back to mean "keep it".
+    credential: held ? 'held' : 'reference',
+    held_ref: held ? existing.secret_ref : null,
+    password: '',
+    secret_ref: held ? '' : ((existing && existing.secret_ref) || ''),
     config: { ...((existing && existing.config) || {}) },
   };
   const steps = [
@@ -6035,8 +6119,12 @@ async function showConnectionForm(existing = null, direction = 'source') {
     for (const key of required) {
       if (!(d.config[key] || '').trim()) gaps.push(`a ${key.replace(/_/g, ' ')}`);
     }
-    if (method && method.secret_kind !== null && !(d.secret_ref || '').trim()) {
-      gaps.push(`a ${method.secret_kind} reference`);
+    if (method && method.secret_kind !== null) {
+      if (d.credential === 'held') {
+        if (!d.password && !d.held_ref) gaps.push(`a ${method.secret_kind}`);
+      } else if (!(d.secret_ref || '').trim()) {
+        gaps.push(`a ${method.secret_kind} reference`);
+      }
     }
     return gaps;
   };
@@ -6140,9 +6228,9 @@ async function showConnectionForm(existing = null, direction = 'source') {
     }
     grid.append(...secretField('cf-secret', method, d, refreshGate,
       'Where it lives — not the value. `env:NAME` reads it from the environment '
-      + 'the server was started with. There is no secret box on this form, and '
-      + 'that is deliberate: these files are versioned, so a value here would be '
-      + 'a secret in the repository.'));
+      + 'the server was started with; a vault reference reads it there. A '
+      + 'reference is what an export carries, and it never enters this process '
+      + 'except to be sent.', { rerender: render }));
 
     const sessionGrid = el('div', { class: 'grid' });
     if (spec) {
@@ -6190,10 +6278,15 @@ async function showConnectionForm(existing = null, direction = 'source') {
 function connectionBody() {
   const d = S.connDraft;
   const config = configFromDraft(warehouseSpec(d.type), d.config);
+  const typed = d.credential === 'held';
   return {
     name: d.name || 'Untitled', direction: d.direction, type: d.type, config,
     description: (d.description || '').trim() || null,
-    secret_ref: (d.secret_ref || '').trim() || null,
+    // Typed: a new password travels once, write-only, and the server names the
+    // held row; none typed sends the held reference back, which means "keep
+    // it". By reference: the reference, and no password.
+    secret_ref: typed ? (d.password ? null : d.held_ref) : ((d.secret_ref || '').trim() || null),
+    password: typed && d.password ? d.password : null,
   };
 }
 
