@@ -12,6 +12,16 @@
 # port is the platform's to choose.
 set -euo pipefail
 
+# A command given on the command line is run instead of the role. `docker run
+# <image> bench drivers --check` and `az containerapp exec --command ...` are
+# how somebody asks a *question* of a deployment -- which schema is it at,
+# which drivers can it load -- and an entrypoint that swallowed the question
+# and started a web server instead would make the image answerable only by
+# guessing.
+if [ "$#" -gt 0 ]; then
+  exec "$@"
+fi
+
 role="${FORGE_ROLE:-web}"
 port="${PORT:-8765}"
 

@@ -749,3 +749,62 @@ def test_a_refused_sign_in_is_said_for_the_person_who_configured_it():
     assert "Who can fix this" in result.detail
     # The driver's own words stay at the end: sometimes they are the answer.
     assert "390100" in result.detail
+
+
+# ---------------------------------------------------------------------------
+# A driver that kills the process on import
+# ---------------------------------------------------------------------------
+
+
+def test_a_driver_that_cannot_be_imported_is_unsupported_rather_than_fatal(monkeypatch):
+    """The failure no `except` could catch.
+
+    A wheel built for another architecture does not raise ImportError; it
+    raises a signal, and the process is gone before any handler runs. Found on
+    an arm64 image where `import snowflake.connector` died with SIGILL inside
+    `cryptography` — and the web process serves every request, so a customer
+    with a configured warehouse pressing Test would have taken the service down.
+
+    The import is tried in a child now, so the answer arrives as a sentence.
+    """
+    from lab.platform.drivers import UNUSABLE, DriverState
+
+    monkeypatch.setattr(
+        "lab.connections.probe.driver_state",
+        lambda module: DriverState(
+            module, UNUSABLE,
+            f"importing {module} killed the process with SIGILL. The driver is "
+            f"installed and cannot run on this machine",
+        ),
+    )
+    # A resolvable secret, so the guard chain reaches the driver; and no
+    # `connect`, so this is the path that would import the real one.
+    result = run_connection_test(
+        snowflake_destination(), resolve_secret=lambda ref: "a-long-enough-password")
+
+    assert result.status == UNSUPPORTED
+    assert "cannot be loaded in this build" in result.detail
+    assert "SIGILL" in result.detail
+    assert result.reached is False
+
+
+def test_a_usable_driver_is_not_second_guessed(monkeypatch):
+    """The probe costs one subprocess and then gets out of the way."""
+    from lab.platform.drivers import USABLE, DriverState
+
+    asked: list[str] = []
+
+    def state(module: str) -> DriverState:
+        asked.append(module)
+        return DriverState(module, USABLE)
+
+    monkeypatch.setattr("lab.connections.probe.driver_state", state)
+    result = run_connection_test(
+        snowflake_destination(),
+        resolve_secret=lambda ref: "a-long-enough-password",
+        connect=lambda **_: FakeConnection(),
+    )
+    # `connect` was injected, so nothing was going to import a driver and the
+    # probe is not consulted at all.
+    assert asked == []
+    assert result.status == OK
