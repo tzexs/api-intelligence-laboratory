@@ -19,6 +19,7 @@ The loop the commands are shaped around::
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -1483,6 +1484,20 @@ def db_owner(
             f"{address} is {'now' if created else 'still'} the owner", bold=True
         )
         typer.echo("  signs in  through Google, with no password to store")
+        # The lockout this command can cause, said at the moment it is caused.
+        # The account has no password, and the local-operator door closes the
+        # instant any account exists -- so on a deployment with no Google
+        # configured, this creates the only account and no way to use it.
+        if not os.environ.get("LAB_GOOGLE_CLIENT_ID"):
+            typer.secho(
+                "  WARNING: Google sign-in is not configured in this environment "
+                "(LAB_GOOGLE_CLIENT_ID is unset), and this account has no password. "
+                "Nobody can sign in: creating any account also closes the local "
+                "operator door. Configure Google and restart, or give this address a "
+                "password with `bench db account "
+                f"{address} --password '...' --role owner`.",
+                fg=typer.colors.RED,
+            )
         typer.echo(f"  owner of  {len(workspaces)} workspace(s)")
         if not workspaces:
             typer.secho(
