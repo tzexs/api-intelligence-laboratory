@@ -90,7 +90,14 @@ services:
       retries: 30
 
   minio:
-    image: minio/minio:latest
+    # quay.io, not Docker Hub: `minio/minio` there stopped being pullable, and
+    # CI found out by failing to start a fixture rather than by anything in
+    # this repository changing. quay is MinIO's own registry.
+    #
+    # Pinned, like PostgreSQL and Redis above and unlike this line used to be.
+    # `latest` is a moving target on somebody else's schedule, and a test that
+    # passes locally should have passed against the same server.
+    image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: forge
