@@ -166,9 +166,12 @@ it is a credential, and a deployment should not use it.
 | `REDIS_URL` | `rediss://…` | sign-outs shared between replicas, and the run queue the worker drains |
 | `LAB_SMTP_HOST` and friends | Communication Services speaks SMTP | sends the invitation token; without it the token is shown once on screen |
 | `LAB_GOOGLE_CLIENT_ID` / `_SECRET` | | register the callback at `https://<your-domain>/api/auth/google/callback` |
+| `LAB_HELD_SECRET_KEY_REF` | `azure:https://<vault>.vault.azure.net/#held-secret-key` | where the key that seals passwords typed on connection forms lives (Proposal 0018 §3.4). A reference, not the key: the managed identity reads it from the vault. Leave it unset and typed passwords are refused — references only — which is the setting for a customer who must not hold passwords |
 
 Set `LAB_DATABASE_URL` and the SMTP password as Container Apps **secrets**, not
-plain environment variables.
+plain environment variables. The held-secret key is not an environment
+variable at all in a deployment: it is a vault entry, named by reference, and
+the database that holds the sealed passwords never holds it.
 
 ---
 

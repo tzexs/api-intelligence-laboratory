@@ -49,6 +49,7 @@ EXAMPLES: dict[str, str] = {
     "gcp": "gcp:projects/123/secrets/ocm/versions/latest",
     "databricks": "databricks:lab-scope#ocm-api-key",
     "snowflake": "snowflake:LAB.PUBLIC.OCM_API_KEY",
+    "held": "held:connection/analytics  ·  written by Forge API, never typed",
 }
 
 #: Why a provider cannot be browsed, when it cannot. Present for ``env`` only,
@@ -59,6 +60,11 @@ NOT_BROWSABLE: dict[str, str] = {
         "the process environment is not a catalogue. Listing it would show every "
         "variable this machine happens to hold rather than the credentials this "
         "workspace declares, so a reference to one is written, not picked."
+    ),
+    "held": (
+        "what Forge API holds is a password somebody typed on a connection form, "
+        "sealed. The connection names it; nothing else can, and there is nothing "
+        "to pick from."
     ),
 }
 

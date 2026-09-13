@@ -4,9 +4,9 @@ A profile says how *you* authenticate. What a provider demands lives in the
 corpus as an endpoint's requirement; whether one satisfies the other is decided
 by ``lab.bench.security`` and by neither of them.
 
-Deliberately one model rather than a source one and a destination one: the same
-corporate key may one day authenticate both a source API and the place its data
-lands, and splitting the type now would decide that before we have looked.
+A profile is for an API. The place data lands is a connection, and a connection
+names its own credential reference (Proposal 0018 §2); a profile has no side to
+declare and, since stage 1 of that proposal, no field to declare one in.
 """
 
 from lab.profiles.model import (

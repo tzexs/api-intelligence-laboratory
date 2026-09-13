@@ -334,11 +334,10 @@ What we can present to an API, by reference.
 | `workspace_id` | bigint FK | isolation boundary |
 | `profile_key` | varchar(80) | **UK** with `workspace_id` |
 | `type` | varchar(40) | `bearer`, `api_key_header`, `oauth2_client_credentials`, … |
-| `category` | varchar(16) | `source` \| `destination` \| `both` |
 | `parameter`, `scheme`, `scopes` | text, varchar(40), json | what a header, query or OAuth profile carries |
 | `secret_ref` | text | nullable. The reference the profile *says* — a string, never a value |
 | `secret_ref_id` | bigint FK → `secret_ref` (SET NULL) | nullable; resolved from `secret_ref` at write time, the row created on first sight |
-| `bound_api_key` | varchar(80) | nullable. The API the profile *says* it is bound to |
+| `bound_api_key` | varchar(80) | nullable. The API the profile *says* it is bound to. An `api` connection's `endpoints` is what this became (Proposal 0018 §3.1) |
 | `bound_api_id` | bigint FK → `api` (SET NULL) | nullable; resolved from `bound_api_key` when the corpus has been mirrored, and settled by the sync when it is mirrored later |
 | `description`, `notes` | text | nullable |
 | `tags` | json | nullable |
@@ -348,6 +347,10 @@ What we can present to an API, by reference.
 `lab.profiles.registry`, attributed, with a `change_event` per write. The
 strings are what the profile says; the two ids are what the database can
 resolve them to, and either may be NULL without the profile being wrong.
+There is no side: a profile is for an API, and which side a warehouse
+credential is for is a question its connection answers. The `category` column
+that used to say `source` \| `destination` \| `both` went with Proposal 0018
+stage 1 (revision `dac41eeeb270`).
 
 ### `connection`
 How a system is reached. **One table for both directions.**
@@ -374,6 +377,32 @@ merged, for the reason the merge happened at all: keeping them apart made
 a warehouse could name its password. A source and a destination were always the
 same shape (an account, a user, some session context, a credential by reference);
 `direction` is the only thing that ever differed.
+
+`endpoints` (json, nullable) is the `api` kind's selection (Proposal 0018
+§3.2): which of the API's operations this credential is for, by endpoint id,
+NULL or empty meaning every operation. A selection over the API's definition,
+never a copy of it. `direction` is `source` \| `destination` \| `api`, and an
+`api` connection is the `api` type: its `config` carries the scheme (`api`,
+`auth`, `parameter`, `scheme`, `scopes`). Revision `4e830842f081`.
+
+### `held_secret`
+A password somebody typed on a connection form, sealed. The one place a
+value's ciphertext lives, and deliberately not a column on `connection`
+(Proposal 0018 §3.4): no model has a field a value could occupy, and the
+connection names this row by reference, `held:connection/<id>`.
+
+| column | type | note |
+|---|---|---|
+| `workspace_id` | bigint FK | isolation boundary |
+| `path` | varchar(200) | **UK** with `workspace_id`; what the reference addresses after `held:` |
+| `connection_id` | bigint FK → `connection` (CASCADE) | nullable; the password goes with the connection that owns it |
+| `ciphertext` | text | Fernet, under a key derived from the material at `key_ref` |
+| `key_ref` | text | where the key lives, in provider form. **The key is never in this database** |
+| `created_at`, `updated_at` | timestamptz | |
+
+A backup restored without the key holds ciphertext nobody can open; the
+product reports every such password as *unresolved* and names the key's
+reference, never as a missing password. Revision `3e7b84796603`.
 
 ### `dataset` *(class `SourceDataset`)*
 One saved SQL query, and the connection it runs on.

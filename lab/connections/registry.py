@@ -37,6 +37,7 @@ import yaml
 
 from lab.connections.model import Connection, slugify
 from lab.db.records import Records
+from lab.secrets import held as held_mod
 
 log = logging.getLogger("lab.connections")
 
@@ -142,6 +143,7 @@ def _model(row: Any) -> Connection:
         type=row.type,
         config=dict(row.config or {}),
         secret_ref=row.secret_ref,
+        endpoints=tuple(row.endpoints or ()),
         notes=row.notes,
         created_at=_aware(row.created_at),
         updated_at=_aware(row.updated_at),
@@ -157,6 +159,7 @@ def _values(connection: Connection) -> dict[str, Any]:
         "type": connection.type,
         "config": dict(connection.config),
         "secret_ref": connection.secret_ref,
+        "endpoints": list(connection.endpoints),
         "notes": connection.notes,
         "created_at": connection.created_at,
         "updated_at": connection.updated_at,
@@ -202,14 +205,37 @@ def load_connection(records: Records, connection_id: str) -> Connection:
         return _model(row)
 
 
+def _sealed(password: str | None) -> held_mod.Sealed | None:
+    """A typed password, sealed before any transaction opens.
+
+    Before, so that a key that cannot be reached refuses the whole write with
+    the sentence that says why, rather than a connection landing without the
+    password it was given. The value is not held by this module after this
+    line: what goes on is ciphertext and the reference of the key.
+    """
+    if not password:
+        return None
+    try:
+        return held_mod.seal(password)
+    except held_mod.HeldSecretError as exc:
+        raise ConnectionError_(str(exc)) from exc
+
+
 def create_connection(
-    records: Records, connection: Connection, *, actor_key: str | None = None
+    records: Records, connection: Connection, *, actor_key: str | None = None,
+    held_password: str | None = None,
 ) -> Connection:
     """A new row under the key derived from the name. Never a suffixed variant.
 
     Datasets reference a connection by id, so a silently suffixed duplicate
     would produce a second credential configuration somebody believes they are
     editing -- and their datasets would go on using the first one.
+
+    ``held_password`` is a password typed on the form (Proposal 0018 §3.4). It
+    is sealed, written as a row of its own in the same transaction, and the
+    connection's ``secret_ref`` is set to name it -- whatever reference the
+    caller sent alongside, because a typed password and a reference are two
+    answers to one question and the typed one was the deliberate act.
     """
     from sqlalchemy.exc import IntegrityError  # noqa: PLC0415
 
@@ -217,7 +243,11 @@ def create_connection(
     from lab.db.models import Connection as Row  # noqa: PLC0415
 
     key = _check_id(slugify(connection.name)[:MAX_ID_LENGTH])
-    stored = connection.model_copy(update={"id": key})
+    sealed = _sealed(held_password)
+    stored = connection.model_copy(update={
+        "id": key,
+        **({"secret_ref": held_mod.reference_for_connection(key)} if sealed else {}),
+    })
     try:
         with records.session() as session:
             if _find(session, records.workspace_id, key) is not None:
@@ -232,6 +262,11 @@ def create_connection(
             )
             session.add(row)
             session.flush()
+            if sealed is not None:
+                held_mod.store(
+                    session, records.workspace_id, held_mod.path_for_connection(key),
+                    sealed, connection_id=row.id, actor=actor,
+                )
             record_change(
                 session, workspace_id=records.workspace_id, object_type=ENTITY,
                 action=CREATED, actor_user_id=actor, actor_key=actor_key,
@@ -245,11 +280,26 @@ def create_connection(
 
 
 def update_connection(
-    records: Records, connection: Connection, *, actor_key: str | None = None
+    records: Records, connection: Connection, *, actor_key: str | None = None,
+    held_password: str | None = None,
 ) -> Connection:
+    """Bring the row up to the model, and the held password with it.
+
+    Three cases for a typed password, and each is what the caller said. A new
+    ``held_password`` replaces whatever was held. No new password, and a
+    ``secret_ref`` that still names the held row, keeps it -- the form sends
+    the reference back to mean "leave it". Anything else -- a reference to a
+    vault, or nothing -- releases the held row, because the person chose a
+    different answer and a password nothing names is a password that
+    accumulates quietly.
+    """
     from lab.db.audit import UPDATED, changed_fields, record_change, resolve_user_id  # noqa: PLC0415
 
     key = _check_id(connection.id)
+    sealed = _sealed(held_password)
+    held_ref = held_mod.reference_for_connection(key)
+    if sealed is not None:
+        connection = connection.model_copy(update={"secret_ref": held_ref})
     with records.session() as session:
         row = _find(session, records.workspace_id, key)
         if row is None:
@@ -261,6 +311,14 @@ def update_connection(
         actor = resolve_user_id(session, actor_key)
         row.updated_by_id = actor
         session.flush()
+        path = held_mod.path_for_connection(key)
+        if sealed is not None:
+            held_mod.store(
+                session, records.workspace_id, path, sealed,
+                connection_id=row.id, actor=actor,
+            )
+        elif connection.secret_ref != held_ref:
+            held_mod.release(session, records.workspace_id, path)
         if changed_fields(before, after):
             record_change(
                 session, workspace_id=records.workspace_id, object_type=ENTITY,
@@ -294,6 +352,11 @@ def delete_connection(
             action=DELETED, actor_user_id=actor, actor_key=actor_key,
             object_id=row.id, object_key=key, before=before,
         )
+        # The database cascades this too. Said here as well, because "a typed
+        # password is deleted with the connection that owns it" is a promise
+        # the product makes out loud, and a promise kept only by a constraint
+        # is one a future migration can drop without anybody reading it.
+        held_mod.release(session, records.workspace_id, held_mod.path_for_connection(key))
         session.delete(row)
         session.flush()
 

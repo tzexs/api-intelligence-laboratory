@@ -293,6 +293,7 @@ def _request_model(row: Any) -> SavedRequest:
         experiments=tuple(row.experiments or ()),
         experiment_config=dict(row.experiment_config or {}),
         auth_profile_id=row.auth_profile_key,
+        connection_id=row.connection_key,
         created_at=_aware(row.created_at),
         updated_at=_aware(row.updated_at),
     )
@@ -306,6 +307,7 @@ def _request_values(request: SavedRequest) -> dict[str, Any]:
         "endpoint_key": request.endpoint_id,
         "target_key": request.target_id,
         "auth_profile_key": request.auth_profile_id,
+        "connection_key": request.connection_id,
         "parameters": dict(request.parameters),
         "headers": dict(request.headers),
         "accept": request.accept,
@@ -454,6 +456,7 @@ def _resolve_request(session: Any, workspace_id: int, row: Any, request: SavedRe
     api_row_id = _api_id(session, workspace_id, request.api_id)
     row.endpoint_id = _endpoint_id(session, api_row_id, request.endpoint_id)
     row.auth_profile_id = _profile_id(session, workspace_id, request.auth_profile_id)
+    row.connection_id = _connection_id(session, workspace_id, request.connection_id)
 
 
 def _resolve_plan(session: Any, workspace_id: int, row: Any, plan: IngestionPlan,

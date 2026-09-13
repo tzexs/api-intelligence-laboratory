@@ -20,9 +20,10 @@ a password once and registers it with the redactor before the driver exists.
 :func:`test_a_snowflake_password_never_reaches_an_api_response` is the one that
 matters most.
 
-**Side is preserved.** One ``AuthProfile`` model, as Phase 3.0 established, plus
-a ``category`` that records which side it is for. A source key selected as a
-warehouse credential is refused rather than silently accepted.
+**A profile has no side.** One ``AuthProfile`` model, as Phase 3.0 established.
+It carried a ``category`` while a warehouse reached its password through a
+profile; a destination names its own reference now, so the field went with
+Proposal 0018 stage 1, and a profile file written with one still adopts.
 """
 
 from __future__ import annotations
@@ -160,7 +161,7 @@ def test_a_source_connection_references_a_source_profile(client: TestClient, cor
     """Acceptance 3. The saved request holds the reference and nothing else."""
     project_id = make_project(client)
     client.post("/api/profiles", json={
-        "name": "Demo Key", "type": "api_key_header", "category": "source",
+        "name": "Demo Key", "type": "api_key_header",
         "parameter": "X-API-Key", "secret_ref": "env:DEMO"})
     client.post(f"/api/projects/{project_id}/requests", json={
         "name": "Things", "api_id": "demo", "endpoint_id": "get__things",
@@ -210,23 +211,27 @@ def test_a_destination_names_its_own_credential(client: TestClient):
 
 
 
-def test_an_existing_profile_without_a_category_still_works_everywhere(root: Path):
+def test_a_profile_file_written_with_a_side_still_adopts(root: Path):
     """Backward compatibility, asserted rather than assumed.
 
-    Every profile written before this field existed loads as ``both`` and is
-    usable on either side. A default of ``source`` would have silently
-    categorised files nobody categorised.
+    Files written between Proposals 0004 and 0018 carry ``category``. The
+    model forbids unknown keys so a credential value cannot hide in one, and
+    this is not that: it is a field the product stopped reading. Adoption
+    drops it, so a workspace's profiles are not lost to a word nothing
+    consults -- and a destination-category profile is simply a profile.
     """
     (root / "profiles").mkdir(parents=True)
     (root / "profiles" / "legacy.yaml").write_text(
-        yaml.safe_dump({"id": "legacy", "name": "Legacy", "type": "bearer",
-                        "secret_ref": "env:LEGACY"}), encoding="utf-8")
+        yaml.safe_dump({"id": "legacy", "name": "Legacy", "type": "basic",
+                        "category": "destination", "secret_ref": "env:LEGACY"}),
+        encoding="utf-8")
 
     records = Records.local(root)
-    profiles_mod.adopt_files(records, root)
+    report = profiles_mod.adopt_files(records, root)
+    assert (report.adopted, report.errors) == (1, ())
     profile = profiles_mod.load_profile(records, "legacy")
-    assert profile.category == "both"
-    assert profile.usable_for("source") and profile.usable_for("destination")
+    assert (profile.type, profile.secret_ref) == ("basic", "env:LEGACY")
+    assert "category" not in profile.model_dump()
 
 
 # ---------------------------------------------------------------------------
@@ -570,8 +575,7 @@ def test_the_registry_round_trips_a_plan_and_a_destination_reference(root: Path)
     records = Records.local(root)
     project = projects_mod.create_project(records, "Alpha")
     profiles_mod.create_profile(records, AuthProfile(
-        id="pending", name="WH", type="basic", category="destination",
-        secret_ref="env:PW"))
+        id="pending", name="WH", type="basic", secret_ref="env:PW"))
     connections_mod.create_connection(records, Connection(
         id="pending", name="Warehouse", type="snowflake",
         direction="destination", config={"account": "a1", "user": "u1"},

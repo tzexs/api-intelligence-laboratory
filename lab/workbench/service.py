@@ -77,6 +77,7 @@ from lab.connections.model import (
     SNOWFLAKE_REQUIRED,
     SOURCE,
 )
+from lab.connections.scheme import Scheme
 from lab.core.paths import records_at
 from lab.core.redaction import (
     CREDENTIAL_HEADER_NAMES,
@@ -131,6 +132,7 @@ from lab.runtime.secrets import SecretStatus
 # and still has no route to a value -- which `tests/test_secrets.py` asserts
 # structurally rather than trusting.
 from lab.secrets import catalog as secret_catalog_mod
+from lab.secrets import held as held_mod
 from lab.secrets import registry as declared_mod
 from lab.secrets.model import DeclaredSecret
 from lab.secrets.registry import SecretRegistryError
@@ -227,10 +229,40 @@ class SpecDraft:
 
 
 @dataclass(frozen=True)
+class SelectedCredential:
+    """What a request chose to authenticate with: a profile, or an api connection.
+
+    One shape for the two kinds while both exist (Proposal 0018, until stage
+    5), so the plan view, the authentication view and the run manifest do not
+    learn which one acted -- they read a kind, an id, a name and a scheme.
+    """
+
+    kind: str
+    id: str
+    name: str
+    scheme: Scheme
+
+    @property
+    def type(self) -> str:
+        return self.scheme.type
+
+    def to_candidate(self) -> Any:
+        return self.scheme.to_candidate()
+
+
+@dataclass(frozen=True)
 class Workbench:
     """One repository root, viewed as a workbench."""
 
     root: Path
+
+    def __post_init__(self) -> None:
+        # A typed password is read through this workbench's rows (Proposal
+        # 0018 §3.4). Pointed here, at construction, so `held:` resolves
+        # wherever any reference does -- the probe, a preview, a status pill --
+        # with no second path for a value to take.
+        held_mod.install(self._records)
+
     #: Unfinished "New API" drafts, keyed by id. Bounded by TTL, and scoped to
     #: this workbench rather than module-global so two applications in one
     #: process -- which is what the tests are -- cannot see each other's.
@@ -764,31 +796,72 @@ class Workbench:
 
         out = []
         for profile in loaded.profiles:
-            candidate = profile.to_candidate()
-            verdicts = [best_match(r, candidate) for r in endpoint.security]
-            # No requirement discovered is not "compatible": nothing is known
-            # about what this endpoint wants, and the profile may still be the
-            # right answer. That is `unknown`, and it is said as such.
-            verdict = (
-                min(
-                    verdicts,
-                    key=lambda v: {
-                        Match.COMPATIBLE: 0, Match.UNKNOWN: 1,
-                        Match.UNSUPPORTED: 2, Match.INCOMPATIBLE: 3,
-                    }[v.verdict],
-                ).to_json()
-                if verdicts
-                else {"verdict": "unknown",
-                      "detail": "no source has said what this endpoint requires"}
-            )
             out.append(
                 {
                     **self._profile(profile),
-                    "match": verdict,
+                    "kind": "profile",
+                    "match": self._verdict_for(endpoint, profile.to_candidate()),
                     "selectable": profile.executable and blocked is None,
                 }
             )
+
+        # An api connection is offered only where its selection reaches: the
+        # right API, and this endpoint among the operations it is for -- or
+        # every operation, when it selects none. That is the enforcement the
+        # profile's binding never had (Proposal 0018 §8), and it is a property
+        # of the reference, checked again when the request is sent.
+        for connection in connections_mod.load_connections(self._records()).connections:
+            if not connection.is_api or connection.api_id != api.id:
+                continue
+            if not connection.covers(endpoint.id):
+                continue
+            scheme = connection.scheme
+            auth = self._connection_auth(connection)
+            out.append(
+                {
+                    "kind": "connection",
+                    "id": connection.id,
+                    "name": connection.name,
+                    "description": connection.description,
+                    "type": scheme.type,
+                    "api": connection.api_id,
+                    "endpoints": list(connection.endpoints),
+                    "parameter": scheme.parameter,
+                    "scheme": scheme.scheme,
+                    "scopes": list(scheme.scopes),
+                    "secret_ref": connection.secret_ref,
+                    "executable": scheme.executable,
+                    "unsupported_detail": scheme.unsupported_detail,
+                    "credential": auth["credential"] or {
+                        "status": "not_required",
+                        "detail": "this scheme presents no credential",
+                        "ref": None,
+                    },
+                    "match": self._verdict_for(endpoint, scheme.to_candidate()),
+                    "selectable": scheme.executable and blocked is None,
+                }
+            )
         return {"project": project_id, "blocked_by_target": blocked, "profiles": out}
+
+    @staticmethod
+    def _verdict_for(endpoint: EndpointDefinition, candidate: Any) -> dict[str, Any]:
+        """The best this candidate does against the endpoint's requirements.
+
+        No requirement discovered is not "compatible": nothing is known about
+        what this endpoint wants, and the candidate may still be the right
+        answer. That is `unknown`, and it is said as such.
+        """
+        verdicts = [best_match(r, candidate) for r in endpoint.security]
+        if not verdicts:
+            return {"verdict": "unknown",
+                    "detail": "no source has said what this endpoint requires"}
+        return min(
+            verdicts,
+            key=lambda v: {
+                Match.COMPATIBLE: 0, Match.UNKNOWN: 1,
+                Match.UNSUPPORTED: 2, Match.INCOMPATIBLE: 3,
+            }[v.verdict],
+        ).to_json()
 
     def _security(self, api: BenchApi, endpoint: EndpointDefinition) -> dict[str, Any]:
         """What this endpoint requires, per source, and whether we could meet it.
@@ -1115,7 +1188,7 @@ class Workbench:
         """
         auth = profile_auth or api.auth_for(target)
         acting = (
-            {"kind": "profile", "id": profile.id, "name": profile.name,
+            {"kind": profile.kind, "id": profile.id, "name": profile.name,
              "type": profile.type}
             if profile
             else {"kind": "target", "id": target.id, "name": f"target {target.id}",
@@ -1141,51 +1214,91 @@ class Workbench:
         }
 
     def _resolve_profile(
-        self, request: RunRequest, target: Any
-    ) -> tuple[AuthProfile | None, Any, bool | None]:
-        """The selected profile, its ``AuthConfig``, and whether to require it.
+        self, request: RunRequest, target: Any, *,
+        api_id: str | None = None, endpoint_id: str | None = None,
+    ) -> tuple[SelectedCredential | None, Any, bool | None]:
+        """The selected credential, its ``AuthConfig``, and whether to require it.
 
         Returns ``(None, None, None)`` when nothing was selected, which is the
         behaviour that existed before profiles did — the API's own configuration
         acts, untouched. Two states, not a chain: there is no project default
-        and no API default for a profile.
+        and no API default for a credential.
 
-        A target that carries its own credential and a profile are refused
-        *together*, rather than ranked. Both are legitimate answers to "which
-        credential", and picking one silently is how a partner's request ends up
-        authenticated as somebody else. The restriction is contextual: the
-        profile stays valid, and the same request works once the target is
-        cleared.
+        Two kinds can be selected until Proposal 0018's stage 5: an
+        authentication profile, or an ``api`` connection. One at a time: a
+        request naming both carries two real answers to which credential it
+        presents, and Forge API refuses the pair rather than ranking them --
+        the same rule that refuses a profile beside a target with its own
+        credential. An api connection is also refused where its selection
+        does not reach: the wrong API, or an endpoint outside the operations
+        it is for. That is the check the profile's binding never had.
         """
-        if not request.auth_profile:
+        if request.auth_profile and request.connection:
+            raise WorkbenchError(
+                f"this request selects one credential and names two: the profile "
+                f"{request.auth_profile!r} and the connection {request.connection!r}. "
+                f"Clear one of them — Forge API will not choose between real answers."
+            )
+        if not request.auth_profile and not request.connection:
             return None, None, None
+        what = "an authentication profile" if request.auth_profile else "an api connection"
         if not request.project:
             raise WorkbenchError(
-                "an authentication profile belongs to a project, and this request names "
-                "no project"
+                f"{what} is selected on a project's request, and this request names "
+                f"no project"
             )
         if target is not None and target.auth is not None:
             raise WorkbenchError(
-                f"target {target.id!r} provides its own authentication, so an "
-                f"authentication profile cannot also be selected for this request. "
-                f"Clear one of them — Forge API will not choose, because both are "
-                f"real answers to which credential this connection should carry."
+                f"target {target.id!r} provides its own authentication, so {what} "
+                f"cannot also be selected for this request. Clear one of them — "
+                f"Forge API will not choose, because both are real answers to which "
+                f"credential this connection should carry."
             )
-        try:
-            profile = profiles_mod.load_profile(self._records(), request.auth_profile)
-        except ProfileError as exc:
-            raise WorkbenchError(str(exc)) from exc
 
-        config = profile.to_auth_config()
+        if request.connection:
+            connection = self._connection_model(request.connection)
+            if not connection.is_api:
+                raise WorkbenchError(
+                    f"{connection.id!r} is a {connection.direction!r} connection; a "
+                    f"request calls through an api connection, and data neither reads "
+                    f"from nor writes to an API"
+                )
+            if api_id is not None and connection.api_id != api_id:
+                raise WorkbenchError(
+                    f"connection {connection.id!r} is for the API {connection.api_id!r}, "
+                    f"and this request is against {api_id!r}"
+                )
+            if endpoint_id is not None and not connection.covers(endpoint_id):
+                raise WorkbenchError(
+                    f"connection {connection.id!r} is for {len(connection.endpoints)} "
+                    f"operation(s) of {connection.api_id!r}, and {endpoint_id!r} is not "
+                    f"among them. Widen the selection on the connection, or choose "
+                    f"another credential."
+                )
+            scheme = connection.scheme
+            selected = SelectedCredential(
+                kind="connection", id=connection.id, name=connection.name, scheme=scheme,
+            )
+            config = scheme.to_auth_config(connection.secret_ref)
+        else:
+            try:
+                profile = profiles_mod.load_profile(self._records(), request.auth_profile)
+            except ProfileError as exc:
+                raise WorkbenchError(str(exc)) from exc
+            selected = SelectedCredential(
+                kind="profile", id=profile.id, name=profile.name, scheme=profile.scheme_,
+            )
+            config = profile.to_auth_config()
+
         if config is None:
             raise WorkbenchError(
-                f"the profile {profile.name!r} is {profile.type}, which this build's "
-                f"transport cannot present. The profile is valid and its configuration is "
+                f"the {selected.kind} {selected.name!r} is {selected.type}, which this "
+                f"build's transport cannot present. The configuration is valid and is "
                 f"kept; only executing it is unavailable."
             )
-        # Selecting a profile is a person saying "authenticate this request", so
-        # a missing credential blocks even where the API calls auth optional.
-        return profile, config, profile.type != "none"
+        # Selecting a credential is a person saying "authenticate this request",
+        # so a missing one blocks even where the API calls auth optional.
+        return selected, config, selected.type != "none"
 
     def preview(self, api_id: str, endpoint_id: str, request: RunRequest) -> dict[str, Any]:
         """The request that would be sent. Sends nothing.
@@ -1198,7 +1311,9 @@ class Workbench:
         api, endpoint = self.endpoint(api_id, endpoint_id)
         request.reject_refused_headers()
         target = self._target(api, request.target)
-        profile, profile_auth, auth_required = self._resolve_profile(request, target)
+        profile, profile_auth, auth_required = self._resolve_profile(
+            request, target, api_id=api_id, endpoint_id=endpoint_id,
+        )
 
         plan = build_plan(
             endpoint=endpoint,
@@ -1297,6 +1412,7 @@ class Workbench:
         target: str | None = None,
         project: str | None = None,
         auth_profile: str | None = None,
+        connection: str | None = None,
     ) -> dict[str, Any]:
         """Send a small batch and say what the pattern across it means.
 
@@ -1309,10 +1425,12 @@ class Workbench:
         api = self.api(api_id)
         request = RunRequest(
             parameters={}, headers={}, experiments=["basic"], target=target,
-            project=project, auth_profile=auth_profile,
+            project=project, auth_profile=auth_profile, connection=connection,
         )
         target_spec = self._target(api, request.target)
-        profile, profile_auth, auth_required = self._resolve_profile(request, target_spec)
+        profile, profile_auth, auth_required = self._resolve_profile(
+            request, target_spec, api_id=api_id,
+        )
         auth = profile_auth or api.spec.auth.to_config()
 
         sample = sanity_mod.choose_sample(api, size=size, auth=auth)
@@ -1906,6 +2024,30 @@ class Workbench:
                     f"The selection is kept; choose a profile before executing."
                 )
 
+        if state == "ok" and request.connection_id:
+            try:
+                connection = connections_mod.load_connection(
+                    self._records(), request.connection_id
+                )
+            except ConnectionError_:
+                connection = None
+            if connection is None:
+                # Kept, and said, for the reason a vanished profile is.
+                state = "connection_missing"
+                detail = (
+                    f"this request calls through the connection "
+                    f"{request.connection_id!r}, which no longer exists in this "
+                    f"workspace. The selection is kept; choose a credential before "
+                    f"executing."
+                )
+            elif not connection.covers(request.endpoint_id):
+                state = "outside_selection"
+                detail = (
+                    f"connection {request.connection_id!r} is no longer for "
+                    f"{request.endpoint_id!r}: the operations it is for were narrowed. "
+                    f"Widen them on the connection, or choose another credential."
+                )
+
         if state == "ok" and project is not None and not project.has(request.api_id):
             state = "not_a_member"
             detail = f"{request.api_id} is no longer an API in this project"
@@ -1930,6 +2072,7 @@ class Workbench:
             "experiments": list(request.experiments),
             "experiment_config": {k: dict(v) for k, v in request.experiment_config.items()},
             "auth_profile_id": request.auth_profile_id,
+            "connection_id": request.connection_id,
             "created_at": request.created_at.isoformat(),
             "updated_at": request.updated_at.isoformat(),
             "state": state,
@@ -1967,7 +2110,6 @@ class Workbench:
             "name": profile.name,
             "description": profile.description,
             "type": profile.type,
-            "category": profile.category,
             "bound_api": profile.bound_api,
             "tags": list(profile.tags),
             "parameter": profile.parameter,
@@ -2083,12 +2225,7 @@ class Workbench:
             "name": name,
             "description": config.get("description") or None,
             "type": str(config.get("type") or "none"),
-            "category": str(config.get("category") or "both"),
-            # Only meaningful for the source side. A destination is reached by
-            # id, not by API, so a binding stored on one would be a field the
-            # matcher can never consult.
-            "bound_api": (config.get("bound_api") or None)
-            if str(config.get("category") or "both") != "destination" else None,
+            "bound_api": config.get("bound_api") or None,
             "tags": tuple(config.get("tags") or ()),
             "parameter": (config.get("parameter") or None),
             "secret_ref": (config.get("secret_ref") or None),
@@ -2157,7 +2294,7 @@ class Workbench:
         try:
             created = connections_mod.create_connection(
                 self._records(), self._to_destination("pending", config),
-                actor_key=self._holder_key(user),
+                actor_key=self._holder_key(user), held_password=self._typed(config),
             )
         except (ConnectionError_, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
@@ -2171,7 +2308,7 @@ class Workbench:
             updated = connections_mod.update_connection(
                 self._records(),
                 self._to_destination(existing.id, config, created_at=existing.created_at),
-                actor_key=self._holder_key(user),
+                actor_key=self._holder_key(user), held_password=self._typed(config),
             )
         except (ConnectionError_, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
@@ -2255,6 +2392,15 @@ class Workbench:
         credential gets read for no reason.
         """
         if not connection.secret_ref:
+            if not connection.needs_secret:
+                # A scheme of none, a managed identity, application-default
+                # credentials: nothing to present, and nothing missing.
+                return {
+                    "secret_ref": None,
+                    "state": "ok",
+                    "detail": "this connection presents no secret of its own",
+                    "credential": None,
+                }
             return {
                 "secret_ref": None,
                 "state": "none",
@@ -2287,7 +2433,17 @@ class Workbench:
             "type": connection.type,
             "config": dict(sorted(connection.config.items())),
             "secret_ref": connection.secret_ref,
+            # Whether the credential was typed here and is held, sealed, or is
+            # a reference to somewhere else. A fact about the reference, so the
+            # form can offer to keep or replace what it cannot show.
+            "password_held": held_mod.is_held(connection.secret_ref),
             "auth": auth,
+            # The api kind (Proposal 0018 §3.1): which API, what the scheme
+            # sends, and which operations this credential is for.
+            "api": connection.api_id,
+            "endpoints": list(connection.endpoints),
+            "sends": connection.scheme.sends() if connection.scheme else None,
+            "executable": connection.scheme.executable if connection.scheme else None,
             "notes": connection.notes,
             "missing_config": list(connection.missing_config),
             "missing_for_query": list(connection.missing_for_query),
@@ -2332,13 +2488,19 @@ class Workbench:
         except ConnectionError_ as exc:
             raise WorkbenchError(str(exc)) from exc
 
+    @staticmethod
+    def _typed(config: dict[str, Any]) -> str | None:
+        """The password typed on the form, if one was. Read once, passed on, not kept."""
+        value = config.get("password")
+        return value if isinstance(value, str) and value else None
+
     def create_connection(
         self, config: dict[str, Any], user: Any = None
     ) -> dict[str, Any]:
         try:
             created = connections_mod.create_connection(
                 self._records(), self._to_connection("pending", config),
-                actor_key=self._holder_key(user),
+                actor_key=self._holder_key(user), held_password=self._typed(config),
             )
         except (ConnectionError_, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
@@ -2352,7 +2514,7 @@ class Workbench:
             updated = connections_mod.update_connection(
                 self._records(),
                 self._to_connection(existing.id, config, created_at=existing.created_at),
-                actor_key=self._holder_key(user),
+                actor_key=self._holder_key(user), held_password=self._typed(config),
             )
         except (ConnectionError_, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
@@ -2407,6 +2569,7 @@ class Workbench:
             "type": str(config.get("type") or SNOWFLAKE),
             "config": {k: str(v).strip() for k, v in raw.items() if str(v).strip()},
             "secret_ref": (str(config.get("secret_ref") or "").strip() or None),
+            "endpoints": tuple(config.get("endpoints") or ()),
             "notes": config.get("notes") or None,
         }
         if created_at is not None:
@@ -2431,16 +2594,24 @@ class Workbench:
         """Contact a connection that has not been saved yet.
 
         The flow is fill in → **test** → save, so the test has to work on
-        something that does not exist yet. The draft body carries configuration
-        and a profile *id*; there is no field a credential could occupy here any
-        more than there is on the stored model, so nothing changes about where
-        the password comes from.
+        something that does not exist yet. A referenced password comes from
+        wherever the reference points, exactly as for a saved connection. A
+        typed one (Proposal 0018 §3.4) is handed to the probe from the draft,
+        once, under the draft reference: it is sealed by nothing, stored
+        nowhere, and registered with the probe's redactor before any driver
+        sees it -- the same guarantee a saved password has.
         """
         try:
             connection = self._to_connection("draft", config)
         except (ValueError, WorkbenchError) as exc:
             raise WorkbenchError(str(exc)) from exc
-        return connection_probe.test_connection(connection).to_json()
+        typed = self._typed(config)
+        if typed is None:
+            return connection_probe.test_connection(connection).to_json()
+        draft = connection.model_copy(update={"secret_ref": held_mod.DRAFT_REFERENCE})
+        return connection_probe.test_connection(
+            draft, resolve_secret=lambda _ref: typed
+        ).to_json()
 
     # -- datasets -----------------------------------------------------------
 
@@ -2961,7 +3132,7 @@ class Workbench:
                 parameters=overrides, headers=dict(request.headers), accept=request.accept,
                 start=request.date_window.start, end=request.date_window.end,
                 target=request.target_id, project=project_id, saved_request=request.id,
-                auth_profile=request.auth_profile_id,
+                auth_profile=request.auth_profile_id, connection=request.connection_id,
             ))
             out["preview"] = {
                 "state": "blocked" if preview["blocked"] else "ok",
@@ -3133,6 +3304,7 @@ class Workbench:
             project=project_id,
             saved_request=request.id,
             auth_profile=request.auth_profile_id,
+            connection=request.connection_id,
         ))
 
         # Read back from interactions.jsonl rather than from the run payload:
@@ -3373,10 +3545,11 @@ class Workbench:
             "experiment_config": {
                 k: dict(v) for k, v in (request.experiment_config or {}).items()
             },
-            # Which profile answers this endpoint's requirement, for this
-            # question. A reference into the same project; never the profile's
-            # configuration and never a credential.
+            # Which credential answers this endpoint's requirement, for this
+            # question: a profile, or an api connection. A reference out of the
+            # project; never the configuration and never a credential.
             "auth_profile_id": request.auth_profile,
+            "connection_id": request.connection,
         }
         if created_at is not None:
             fields["created_at"] = created_at
@@ -5253,6 +5426,17 @@ class Workbench:
             "secrets": sorted(
                 rows.values(), key=lambda r: (r.get("provider") or "", r["ref"])
             ),
+            # Typed passwords (Proposal 0018 §3.4): how many this workspace
+            # holds, and whether the key that seals them can be reached from
+            # here. The key is a reference like every other row on this
+            # screen; what differs is that without it there is nothing to
+            # type into, which is how a workspace refuses typed passwords.
+            "held": {
+                "count": held_mod.count(self._records()),
+                "key_ref": held_mod.key_reference(),
+                "key": held_mod.key_state().to_json(),
+                "variable": held_mod.KEY_REF_VARIABLE,
+            },
             "declared": [
                 {
                     "id": d.id,
@@ -5925,6 +6109,9 @@ class RunRequest:
     #: fills this in on the caller's behalf, and leaving it unset is exactly the
     #: behaviour that existed before profiles did.
     auth_profile: str | None = None
+    #: Or which ``api`` connection to call through (Proposal 0018 §3.1). One or
+    #: the other; both is refused rather than ranked.
+    connection: str | None = None
 
     def origin(self) -> RunOrigin:
         """How this execution should describe itself in the manifest."""

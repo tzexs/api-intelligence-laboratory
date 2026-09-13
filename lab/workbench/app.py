@@ -107,6 +107,9 @@ class RunPayload(BaseModel):
     allow_evaluation: bool = False
     #: Which authentication profile to use. Explicit; never defaulted.
     auth_profile: str | None = None
+    #: Which ``api`` connection to call through (Proposal 0018 §3.1). Explicit
+    #: too, and exclusive with ``auth_profile``: two answers are refused.
+    connection: str | None = None
     #: Which declared connection to use. ``None`` is the API's own configuration.
     target: str | None = None
     #: Attribution, for the run's manifest. Not part of the request: neither
@@ -128,6 +131,7 @@ class RunPayload(BaseModel):
             project=self.project,
             saved_request=self.saved_request,
             auth_profile=self.auth_profile,
+            connection=self.connection,
         )
 
 
@@ -212,6 +216,7 @@ class SanityCheckPayload(BaseModel):
     target: str | None = None
     project: str | None = None
     auth_profile: str | None = None
+    connection: str | None = None
 
 
 class CheckDraftPayload(BaseModel):
@@ -300,12 +305,9 @@ class ProfilePayload(BaseModel):
 
     name: str
     type: str = "none"
-    #: Which side this profile authenticates: source, destination, or both.
-    #: ``both`` is the default so an existing client that does not send the
-    #: field keeps creating profiles that work exactly where they did.
-    category: str = "both"
-    #: The API this profile answers, when it answers only one. A second axis
-    #: beside ``category``, not a third value of it — see AuthProfile.bound_api.
+    #: The API this profile answers, when it answers only one. A ``category``
+    #: naming a side used to sit beside this, and is ignored if an older client
+    #: still sends it — see AuthProfile.bound_api for the one axis that stays.
     bound_api: str | None = None
     tags: list[str] = Field(default_factory=list)
     description: str | None = None
@@ -325,8 +327,8 @@ class DestinationPayload(BaseModel):
     ``direction: source`` on ``/api/destinations`` would be a way to create a
     connection nothing can write to from the screen for writing.
 
-    ``secret_ref`` is a reference. There is no field a credential *value* could
-    occupy, exactly as there is none on the stored model.
+    ``secret_ref`` is a reference. ``password`` is the one field a credential
+    *value* may occupy, and it is write-only — see :class:`ConnectionPayload`.
     """
 
     name: str
@@ -334,6 +336,8 @@ class DestinationPayload(BaseModel):
     description: str | None = None
     config: dict[str, str] = Field(default_factory=dict)
     secret_ref: str | None = None
+    #: Write-only. Sealed and held; never returned. See ConnectionPayload.
+    password: str | None = None
     notes: str | None = None
 
 
@@ -341,9 +345,15 @@ class ConnectionPayload(BaseModel):
     """A connection as the browser posts it, either direction.
 
     ``config`` carries connection *metadata* only — account, user, warehouse,
-    database, schema, role. ``secret_ref`` is a reference, and there is no field
-    a credential *value* could occupy: the password is named here and resolved
-    once, at the transport, behind the redactor.
+    database, schema, role. ``secret_ref`` is a reference, resolved once, at
+    the transport, behind the redactor.
+
+    ``password`` is the one field on any payload a credential *value* may
+    occupy (Proposal 0018 §3.4), and it is write-only: sealed with the
+    workspace's key before the row is written, held in a row of its own that
+    goes with the connection, and never returned by any route. Leave it out to
+    name a reference in ``secret_ref`` instead, which is still the path for
+    anybody with a vault, and the one an export carries.
     """
 
     name: str
@@ -352,6 +362,11 @@ class ConnectionPayload(BaseModel):
     description: str | None = None
     config: dict[str, str] = Field(default_factory=dict)
     secret_ref: str | None = None
+    #: Write-only. Sealed and held; never returned.
+    password: str | None = None
+    #: Which of an API's operations an ``api`` connection is for, by endpoint
+    #: id. Empty means every operation. Ignored for anything but the api kind.
+    endpoints: list[str] = Field(default_factory=list)
     notes: str | None = None
 
 
@@ -2140,6 +2155,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.sanity_check(
             api_id, size=payload.size, target=payload.target,
             project=payload.project, auth_profile=payload.auth_profile,
+            connection=payload.connection,
         )
 
     @app.put("/api/apis/{api_id}/endpoints/{endpoint_id}/reads-despite-method")
@@ -2276,9 +2292,9 @@ def create_app(root: Path | None = None) -> FastAPI:
         """Contact a connection that has not been saved yet.
 
         Declared before the ``{connection_id}`` routes so that ``test`` is not
-        captured as an id. The payload has no field a credential could occupy:
-        the password still comes from the referenced profile's secret_ref, and
-        nothing about where secrets live changes because the entity is a draft.
+        captured as an id. A referenced password comes from wherever the
+        reference points, as it does for a saved connection; a typed one is
+        presented to the probe once, from the draft, and stored nowhere.
         """
         return workbench.test_connection_draft(payload.model_dump())
 

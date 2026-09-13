@@ -424,15 +424,39 @@ one warehouse must not be able to hold two versions of it. Six systems can be
 reached — Snowflake, PostgreSQL, Amazon Redshift, Databricks, Google BigQuery
 and Azure Synapse — and [warehouses.md](warehouses.md) says what each needs.
 The form asks for each system's own keys; the secret (a password, a token, a
-service-account key) is never configuration and is reached through
-`secret_ref`.
+service-account key) is never configuration. It is given one of two ways
+(Proposal 0018 §3.4): **by reference** — `secret_ref`, an environment variable
+or a vault entry, which is what an export carries — or **typed here**, for
+somebody who will not stand up a vault. A typed password is sealed with the
+workspace's key and held in a row of its own that goes with the connection;
+the connection names it by reference, `held:connection/<id>`, so no model
+gains a field a value could occupy. It is never shown again and does not
+travel with an export. The key is a secret like every other, reached by
+reference — `env:LAB_HELD_SECRET_KEY` unless `LAB_HELD_SECRET_KEY_REF` names
+a vault entry — and never held; without a reachable key, typing a password is
+refused and a reference is the only path, which is how a workspace that must
+not hold passwords says so. The Secrets screen shows the key's state.
 
 **New connection walks three steps.** Direction first — a source that datasets
-read from, or a destination that ingestion plans write to — then the system,
-each with its mark and a note when its driver is not installed, then the
-details: name, description, the system's own keys, the authentication method and
-what it needs, and the reference to the secret. Editing an existing connection
-opens the details directly; `change` beside the system goes back a step.
+read from, a destination that ingestion plans write to, or an API that requests
+call — then the system (or the API), each with its mark and a note when its
+driver is not installed, then the details: name, description, the system's own
+keys, the authentication method and what it needs, and the credential. Editing
+an existing connection opens the details directly; `change` beside the system
+goes back a step.
+
+**An API connection** (Proposal 0018 §3.1) is what an authentication profile
+was, on the entity it always belonged to: an API in this workspace, the
+scheme its requests carry — which header or query parameter, the word before a
+bearer token, the scopes — the credential, and **which of the API's operations
+this credential is for**. That selection is over the API's definition and
+never a copy of it; empty means every operation. It is enforced where the
+profile's binding never was: an endpoint outside the selection is not offered
+the connection, and a request that names one anyway is refused by name. On an
+endpoint, *Credential* offers profiles and covering connections side by side
+until stage 5 removes profiles; a saved request records the one it chose, and
+carries its own values — the connection says *which operations*, the request
+says *with what* (§3.2).
 
 There are two places to reach them, and the difference matters:
 
@@ -444,11 +468,11 @@ There are two places to reach them, and the difference matters:
 A destination deleted from the workspace screen is reported as `missing` by every
 project and plan that referenced it, rather than silently removed from them.
 
-**Authentication profiles carry a side.** `source`, `destination`, or `both`.
-There is still one profile model — Phase 3.0's decision stands — but a
-source-side API key offered as a warehouse credential is reported as the wrong
-side rather than accepted. Profiles written before this field existed load as
-`both` and keep working everywhere.
+**Authentication profiles have no side.** A profile is how a request to an API
+is authenticated. A warehouse's password is named on its connection, source or
+destination, so a profile has nothing to say about that side and no longer
+claims to: the `category` a profile used to carry went with Proposal 0018
+stage 1, and a profile file written with one still adopts, without it.
 
 Setting Snowflake up — the user, the role, the warehouse, and who grants what —
 is in [snowflake-destination-setup.md](snowflake-destination-setup.md). It also

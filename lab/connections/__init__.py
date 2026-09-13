@@ -7,6 +7,7 @@ fixes every query at once.
 """
 
 from lab.connections.model import (
+    API,
     CONNECTION_TYPES,
     DESTINATION,
     DIRECTIONS,
@@ -33,6 +34,7 @@ from lab.connections.registry import (
 )
 
 __all__ = [
+    "API",
     "CONNECTIONS_DIRNAME",
     "CONNECTION_TYPES",
     "SNOWFLAKE",

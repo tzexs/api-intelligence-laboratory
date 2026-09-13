@@ -652,7 +652,6 @@ class Profile(Attributed, Row):
     profile_key: Mapped[str] = mapped_column(String(80))
     name: Mapped[str] = mapped_column(Text)
     type: Mapped[str] = mapped_column(String(40))
-    category: Mapped[str] = mapped_column(String(16), default="both")
     bound_api_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("api.id", ondelete="SET NULL"), nullable=True
     )
@@ -707,6 +706,10 @@ class Connection(Attributed, Row):
     #: A reference, never a value — the same property the file has. There is no
     #: FK to auth_profile any more: a connection names its own credential.
     secret_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Which of an API's operations this credential is for, by endpoint id.
+    #: Only an ``api`` connection has any (Proposal 0018 §3.2); NULL or empty
+    #: means every operation. A selection, never a copy of the endpoints.
+    endpoints: Mapped[list | None] = mapped_column(Json, nullable=True)
     #: The row is the record since Proposal 0013 (0010 step 1), and these three
     #: are what the file carried that the mirror never copied: they only matter
     #: once nobody is reading the file.
@@ -725,6 +728,42 @@ class Connection(Attributed, Row):
 
     __table_args__ = (
         UniqueConstraint("workspace_id", "connection_key", name="uq_connection_key"),
+    )
+
+
+class HeldSecret(Attributed, Row):
+    """A password somebody typed, sealed. The one place a value's ciphertext lives.
+
+    Proposal 0018 §3.4. Not a column on ``connection``: no model in this
+    repository has a field a value could occupy, and this row is how that
+    stays true while a person who will not stand up a vault can still type a
+    password. The connection names the row by reference --
+    ``held:connection/<id>`` -- and ``connection_id`` cascades, so the
+    password goes with the connection that owns it.
+
+    ``key_ref`` is where the key that sealed it lives, in provider form. The
+    key is never in this database: a backup restored without it holds
+    ciphertext nobody can open, which is reported as *unresolved* and named,
+    never as a missing password.
+    """
+
+    __tablename__ = "held_secret"
+
+    workspace_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("workspace.id", ondelete="CASCADE")
+    )
+    #: What the reference addresses after ``held:``. ``connection/<id>`` today.
+    path: Mapped[str] = mapped_column(String(200))
+    connection_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("connection.id", ondelete="CASCADE"), nullable=True
+    )
+    ciphertext: Mapped[str] = mapped_column(Text)
+    key_ref: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "path", name="uq_held_secret_path"),
     )
 
 
@@ -910,6 +949,12 @@ class SavedRequest(Attributed, Row):
     auth_profile_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
     auth_profile_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("auth_profile.id", ondelete="SET NULL"), nullable=True
+    )
+    #: The ``api`` connection this request calls through (Proposal 0018 §3.1),
+    #: the same way: what it *says*, and what that resolved to.
+    connection_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    connection_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("connection.id", ondelete="SET NULL"), nullable=True
     )
     parameters: Mapped[dict | None] = mapped_column(Json, nullable=True)
     headers: Mapped[dict | None] = mapped_column(Json, nullable=True)
@@ -1737,7 +1782,7 @@ class InputField(Row):
 #: applied to. Everything else reaches its workspace through a parent.
 WORKSPACE_SCOPED: tuple[str, ...] = (
     "api", "project", "secret_ref", "auth_profile", "connection", "dataset", "run",
-    "input_event", "change_event",
+    "input_event", "change_event", "held_secret",
 )
 # `document` was here for two revisions with no writer and no reader; a table
 # with no writer is a promise in the schema rather than a design, so it went
