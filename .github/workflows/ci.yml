@@ -195,6 +195,14 @@ jobs:
             || { echo 'the worker exited; idle is not done'; exit 1; }
           docker logs forge-worker 2>&1 | grep -q 'draining the run queue'
 
+      # The image ships every warehouse driver, because which system a customer
+      # writes to is a run-time choice. Shipping one it cannot import is worse
+      # than not shipping it: `find_spec` says installed, the screen offers the
+      # card, and the import kills the process serving every other request.
+      # This is the gate that would have caught exactly that.
+      - name: every driver the image ships can actually be imported
+        run: docker run --rm forge-api:ci bench drivers --check
+
       - name: an unknown role is refused by name
         run: |
           said="$(docker run --rm -e FORGE_ROLE=nonsense \

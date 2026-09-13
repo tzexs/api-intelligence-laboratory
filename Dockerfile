@@ -8,9 +8,16 @@
 #              research APIs are part of what this build *is*, and an image
 #              that fetched them at start would be a different program on
 #              Tuesday. Every optional dependency a deployment can *configure*
-#              is installed: `REDIS_URL` set against an image without the redis
-#              package is a crash on a variable the deploy guide asks for, and
-#              an install-time choice is the wrong place to make a runtime one.
+#              is installed — the warehouse drivers included. Which system a
+#              customer writes to is a choice they make in the interface, and
+#              an image that carried half of them would answer "driver missing"
+#              to somebody who never chose an image. `REDIS_URL` against a build
+#              without the redis package is the same mistake in miniature: an
+#              install-time choice is the wrong place to make a runtime one.
+#
+#              It costs size, and that is the trade being made on purpose. A
+#              smaller image that cannot do what the screen offers is not
+#              smaller in any way a customer experiences.
 #   does not   any workspace, any database, any credential, any bucket. Those
 #              are addresses in the environment, and the process reads them
 #              once at start. There is no default that reaches a real service.
@@ -19,9 +26,15 @@
 # drains the run queue. Two images would be two things to keep in step for one
 # codebase's sake.
 #
-# Build:  docker build -t forge-api .
+# Build:  docker build --platform linux/amd64 -t forge-api .
 # Run:    docker run -p 8765:8765 -e LAB_DATABASE_URL=... forge-api
 # Worker: docker run -e FORGE_ROLE=worker -e LAB_DATABASE_URL=... -e REDIS_URL=... forge-api
+# Ask:    docker run --rm forge-api bench drivers        (a command runs instead
+#                                                         of the role)
+#
+# The platform flag is not decoration. Container Apps runs amd64, and an arm64
+# build of this image has three warehouse drivers that abort the interpreter on
+# import -- `bench drivers --check` is the gate, and CI runs it.
 
 FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim AS build
 
@@ -39,13 +52,15 @@ COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-install-project --no-dev \
       --extra workbench --extra db --extra postgres --extra azure --extra s3 \
-      --extra redis
+      --extra redis --extra snowflake --extra redshift --extra databricks \
+      --extra bigquery --extra synapse
 
 COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev \
       --extra workbench --extra db --extra postgres --extra azure --extra s3 \
-      --extra redis
+      --extra redis --extra snowflake --extra redshift --extra databricks \
+      --extra bigquery --extra synapse
 
 
 FROM python:3.13-slim-bookworm AS runtime

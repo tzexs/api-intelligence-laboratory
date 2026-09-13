@@ -553,6 +553,58 @@ def evidence(
 
 
 @app.command()
+def drivers(
+    check: bool = typer.Option(
+        False, "--check",
+        help="Exit non-zero if any installed driver cannot be imported.",
+    ),
+) -> None:
+    """Which destination drivers this build can actually use.
+
+    Three answers, and they send you three different places. *missing* is an
+    extra nobody installed, which is the ordinary state of a laptop. *usable*
+    is the whole story. *unusable* is the one worth a command of its own: the
+    driver is installed and importing it kills a process -- a wheel built for
+    another architecture -- so no configuration will fix it and the build is
+    wrong for this machine.
+
+    Each answer costs one interpreter start, because finding out is the only
+    way to know: `find_spec` says the files are there and says nothing about
+    whether loading them survives.
+
+    `--check` is the gate an image should pass before it is deployed. It
+    ignores *missing* -- not installing an extra is a choice -- and fails on
+    *unusable*, which is never one.
+    """
+    from lab.platform.drivers import MISSING, UNUSABLE, driver_state
+    from lab.warehouse import WAREHOUSES
+
+    broken: list[str] = []
+    typer.secho(f"{'destination':<16}{'driver':<26}state", bold=True)
+    for warehouse in WAREHOUSES.values():
+        state = driver_state(warehouse.driver)
+        colour = {
+            UNUSABLE: typer.colors.RED, MISSING: typer.colors.YELLOW
+        }.get(state.status, typer.colors.GREEN)
+        typer.secho(
+            f"{warehouse.id:<16}{warehouse.driver:<26}{state.status}", fg=colour
+        )
+        if state.detail:
+            typer.echo(f"{'':<42}{state.detail}")
+        if state.status == UNUSABLE:
+            broken.append(warehouse.id)
+
+    if check and broken:
+        typer.echo("")
+        typer.secho(
+            f"{len(broken)} installed driver(s) cannot be imported: "
+            f"{', '.join(broken)}. This build ships them and cannot run them.",
+            fg=typer.colors.RED,
+        )
+        raise typer.Exit(1)
+
+
+@app.command()
 def serve(
     host: str = typer.Option("127.0.0.1", "--host"),
     port: int = typer.Option(8765, "--port"),

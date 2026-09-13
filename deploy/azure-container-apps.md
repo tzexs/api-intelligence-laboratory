@@ -83,6 +83,37 @@ the ordering above matter.
 
 ---
 
+## Which destinations this build can actually use
+
+The image ships every warehouse driver, because which system a customer writes
+to is a choice they make in the interface and not one an image should have
+made for them. Ask it:
+
+```bash
+az containerapp exec -g forge -n forge-api --command "bench drivers"
+```
+
+```
+destination     driver                    state
+snowflake       snowflake.connector       usable
+postgres        psycopg                   usable
+...
+```
+
+**`unusable` is the one to read.** It means the driver is installed and
+importing it kills a process — a wheel built for another architecture — so no
+configuration fixes it and the build is wrong for that CPU. Container Apps runs
+**amd64** unless you ask for something else; building the image on an Apple
+Silicon machine without `--platform linux/amd64` produces one where three
+drivers do exactly this. CI gates on it (`bench drivers --check`), so an image
+that reaches you has already answered.
+
+Nothing takes the process down either way: the import is tried in a child, and
+a driver that dies there becomes `unsupported` on the screen rather than a dead
+server.
+
+---
+
 ## The one thing to verify by hand
 
 Ask the database, from the app's own connection:

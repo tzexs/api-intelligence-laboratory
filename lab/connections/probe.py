@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from lab.connections.model import Connection
+from lab.platform.drivers import driver_state
 from lab.warehouse.base import (
     BLOCKED,
     FAILED,
@@ -170,6 +171,25 @@ def test_connection(
 
     redactor = credential.redactor
     context = {k: v for k, v in sorted(connection.config.items())}
+
+    # Before the driver is imported into *this* process, find out whether
+    # importing it is survivable. A wheel built for another architecture does
+    # not raise ImportError; it raises a signal, and the `except` below would
+    # never run because there would be nothing left to run it. `connect` is
+    # injected in tests with a fake that imports nothing, so the probe is
+    # skipped there -- it is the real driver this guards against.
+    if connect is None:
+        driver = driver_state(spec.driver)
+        if not driver.usable:
+            return ConnectionTestResult(
+                status=UNSUPPORTED,
+                detail=(
+                    f"the {spec.label} driver cannot be loaded in this build, so the "
+                    f"connection was not attempted: {driver.detail}"
+                ),
+                connection_id=connection.id, context=context,
+                secret_ref=connection.secret_ref,
+            )
 
     try:
         session = open_session(spec, connection.config, credential, connect=connect)
