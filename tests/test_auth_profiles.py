@@ -646,8 +646,7 @@ def test_an_unbound_profile_answers_every_api():
 def test_a_bound_profile_answers_only_its_own_api():
     """Open Charge Map's key answers Open Charge Map and nothing else."""
     profile = AuthProfile(
-        id="x", name="x", type="api_key_query", category="source",
-        bound_api="open_charge_map",
+        id="x", name="x", type="api_key_query", bound_api="open_charge_map",
     )
     assert profile.answers_api("open_charge_map")
     assert not profile.answers_api("elexon")
@@ -660,18 +659,23 @@ def test_a_bound_profile_answers_nothing_when_no_api_is_named():
     assert not profile.answers_api(None)
 
 
-def test_binding_is_a_second_axis_and_does_not_disturb_the_side():
-    """The two questions stay independent.
+def test_a_profile_has_no_side():
+    """Proposal 0018 stage 1, pinned structurally.
 
-    This is why `api` is not a third category: a bound profile is still a
-    source profile, and `usable_for` goes on refusing the destination side
-    exactly as it did before a binding existed.
+    ``category`` said which side a profile authenticated, from the time a
+    warehouse reached its password through one. A connection names its own
+    reference now, so nothing read the field and it could only answer yes; it
+    is gone rather than narrowed, and ``usable_for`` with it. The binding is
+    the one axis left, and it is untouched.
     """
-    profile = AuthProfile(
-        id="x", name="x", type="api_key_header", category="source", bound_api="elexon",
-    )
-    assert profile.usable_for("source")
-    assert not profile.usable_for("destination")
+    from pydantic import ValidationError
+
+    assert "category" not in AuthProfile.model_fields
+    assert not hasattr(AuthProfile, "usable_for")
+    with pytest.raises(ValidationError):
+        AuthProfile(id="x", name="x", type="bearer", category="destination")
+    profile = AuthProfile(id="x", name="x", type="api_key_header", bound_api="elexon")
+    assert profile.answers_api("elexon") and not profile.answers_api("open_charge_map")
 
 
 def test_profile_tags_are_normalised_like_a_project_s():

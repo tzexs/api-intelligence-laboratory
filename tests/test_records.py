@@ -319,6 +319,49 @@ def test_the_step_two_revision_fills_a_profile_from_what_it_references(root: Pat
     engine.dispose()
 
 
+def test_the_0018_revision_keeps_a_destination_profile_as_a_profile(root: Path):
+    """The side goes; the row stays, and nothing about it changes but the word.
+
+    A profile that said ``destination`` was never read by the destination
+    side, which names its own reference. After the drop it is a profile like
+    every other, with the type and the reference it always had.
+    """
+    from sqlalchemy import inspect
+
+    url = f"sqlite:///{(root / 'before0018.sqlite3').resolve()}"
+    upgrade(url, "b8d4f0a2c6e1")
+
+    engine = engine_for(url=url)
+    with engine.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO organisation (id, name, slug, created_at) "
+            "VALUES (1, 'Acme', 'acme', '2026-01-01 00:00:00')"
+        ))
+        connection.execute(text(
+            "INSERT INTO workspace (id, organisation_id, name, slug, created_at) "
+            "VALUES (7, 1, 'Lab', 'acme-lab', '2026-01-01 00:00:00')"
+        ))
+        connection.execute(text(
+            "INSERT INTO auth_profile (id, workspace_id, profile_key, name, type, "
+            "category, scheme, secret_ref, created_at, updated_at) VALUES "
+            "(9, 7, 'wh-login', 'WH Login', 'basic', 'destination', 'Bearer', "
+            "'env:WH_PASSWORD', '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
+        ))
+    engine.dispose()
+
+    upgrade(url, "head")
+
+    engine = engine_for(url=url)
+    columns = {c["name"] for c in inspect(engine).get_columns("auth_profile")}
+    assert "category" not in columns
+    with engine.connect() as connection:
+        row = connection.execute(text(
+            "SELECT profile_key, type, secret_ref FROM auth_profile WHERE id = 9"
+        )).one()
+        assert tuple(row) == ("wh-login", "basic", "env:WH_PASSWORD")
+    engine.dispose()
+
+
 # ---------------------------------------------------------------------------
 # Step 3: a project, its saved requests and its plans
 # ---------------------------------------------------------------------------

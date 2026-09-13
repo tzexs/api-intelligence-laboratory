@@ -652,7 +652,6 @@ class Profile(Attributed, Row):
     profile_key: Mapped[str] = mapped_column(String(80))
     name: Mapped[str] = mapped_column(Text)
     type: Mapped[str] = mapped_column(String(40))
-    category: Mapped[str] = mapped_column(String(16), default="both")
     bound_api_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("api.id", ondelete="SET NULL"), nullable=True
     )

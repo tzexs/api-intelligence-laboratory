@@ -334,7 +334,6 @@ What we can present to an API, by reference.
 | `workspace_id` | bigint FK | isolation boundary |
 | `profile_key` | varchar(80) | **UK** with `workspace_id` |
 | `type` | varchar(40) | `bearer`, `api_key_header`, `oauth2_client_credentials`, … |
-| `category` | varchar(16) | `source` \| `destination` \| `both` |
 | `parameter`, `scheme`, `scopes` | text, varchar(40), json | what a header, query or OAuth profile carries |
 | `secret_ref` | text | nullable. The reference the profile *says* — a string, never a value |
 | `secret_ref_id` | bigint FK → `secret_ref` (SET NULL) | nullable; resolved from `secret_ref` at write time, the row created on first sight |
@@ -348,6 +347,10 @@ What we can present to an API, by reference.
 `lab.profiles.registry`, attributed, with a `change_event` per write. The
 strings are what the profile says; the two ids are what the database can
 resolve them to, and either may be NULL without the profile being wrong.
+There is no side: a profile is for an API, and which side a warehouse
+credential is for is a question its connection answers. The `category` column
+that used to say `source` \| `destination` \| `both` went with Proposal 0018
+stage 1 (revision `dac41eeeb270`).
 
 ### `connection`
 How a system is reached. **One table for both directions.**

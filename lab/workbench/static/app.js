@@ -3814,14 +3814,14 @@ async function showWorkspaceProfiles() {
 
   const data = await api('/api/profiles');
 
-  // Grouped by side, and inside the source side by whether a profile is bound
-  // to one API. The three headings are the three an operator thinks in; the
-  // model underneath still keeps them as two axes, so `usable_for` goes on
-  // refusing what it always refused.
+  // Grouped by how far a profile reaches: bound to one API, or offered for
+  // any. There used to be a Source and a Destination heading as well, from
+  // the time a warehouse reached its password through a profile; a
+  // connection names its own reference now, so a profile has no side and the
+  // screen stopped offering one (Proposal 0018 stage 1).
   const groups = [
-    ['APIs', data.profiles.filter((p) => p.bound_api)],
-    ['Source', data.profiles.filter((p) => !p.bound_api && p.category !== 'destination')],
-    ['Destination', data.profiles.filter((p) => !p.bound_api && p.category === 'destination')],
+    ['One API', data.profiles.filter((p) => p.bound_api)],
+    ['Any API', data.profiles.filter((p) => !p.bound_api)],
   ];
 
   $('#welcome').hidden = true;
@@ -3835,15 +3835,17 @@ async function showWorkspaceProfiles() {
       'How you authenticate to somebody else, described once. A profile is owned '
       + 'by nobody: not by an API, whose requirement says what the provider '
       + 'demands, and not by a project, because the same key answers endpoints '
-      + 'across several. It names a credential by reference and never holds one.'),
+      + 'across several. It names a credential by reference and never holds one. '
+      + 'A warehouse password is not a profile: a connection, source or '
+      + 'destination, names its own reference.'),
     // Two things called authentication, and they must never be confused. One is
     // the key Forge API presents to Yardi; the other is the password that
     // gets a person into Forge API. Nothing here can do the second.
     el('p', { class: 'field-note dim' },
-      'These are the credentials a request carries — an API key, a bearer token, '
-      + 'a warehouse password. They are not accounts: no profile can sign anybody '
-      + 'in, and no account is ever presented to a provider. Who may sign in to '
-      + 'Forge API lives under your profile menu, in Accounts.'),
+      'These are the credentials a request carries — an API key, a bearer token. '
+      + 'They are not accounts: no profile can sign anybody in, and no account is '
+      + 'ever presented to a provider. Who may sign in to Forge API lives under '
+      + 'your profile menu, in Accounts.'),
     // The same table the library and the projects use: a name with its
     // description under it, states as pills, and every action behind the ⋯ at
     // the end of the row.
@@ -5054,29 +5056,23 @@ function credentialPill(c) {
 }
 
 /** Step 1: the type. Step 2: only the fields that type gives meaning to. */
-/* The three choices an operator makes, over the two axes the model keeps.
- *
- * "API" is not a third category — asked whether an api-category profile is
- * usable for `source`, the answer would have to be yes, and a value that can
- * never answer no enforces nothing. So the picker offers three and stores two:
- * which side (category) and how far it reaches (bound_api). */
+/* The one choice an operator makes about reach, over the one axis the model
+ * keeps: bound to one API, or offered for any. The picker used to offer a
+ * side as well — source, destination, either — stored as `category`; a
+ * connection names its own credential now, so the side went with Proposal
+ * 0018 stage 1 and the picker offers what is still true. */
 const PROFILE_SCOPES = [
   ['api', 'One API'],
-  ['source', 'Source connections — any API'],
-  ['destination', 'Destination connections'],
-  ['both', 'Either side'],
+  ['any', 'Any API'],
 ];
 
-const profileScope = (d) => {
-  if (d.category === 'destination') return 'destination';
-  if (d.category === 'both') return 'both';
-  return d.bound_api ? 'api' : 'source';
-};
+/* `null` is unbound. An empty string is "One API" chosen and no API picked
+ * yet — a distinct state, so the picker stays on "One API" and renders the
+ * API select, and saving refuses until one is chosen. */
+const profileScope = (d) => (d.bound_api == null ? 'any' : 'api');
 
 function applyProfileScope(d, scope) {
-  if (scope === 'api') { d.category = 'source'; d.bound_api = d.bound_api || ''; return; }
-  d.category = scope === 'both' ? 'both' : scope;
-  d.bound_api = null;
+  d.bound_api = scope === 'api' ? (d.bound_api || '') : null;
 }
 
 async function showProfileForm(existing = null) {
@@ -5085,12 +5081,12 @@ async function showProfileForm(existing = null) {
   ws.hidden = false;
   S.profileDraft = existing
     ? {
-      category: 'both', bound_api: null, ...existing,
+      bound_api: null, ...existing,
       scopes: (existing.scopes || []).join(' '),
       tags: (existing.tags || []).join(', '),
     }
     : {
-      name: '', type: 'none', category: 'both', bound_api: null, parameter: '',
+      name: '', type: 'none', bound_api: null, parameter: '',
       scheme: 'Bearer', scopes: '', secret_ref: '', tags: '',
     };
 
@@ -5123,13 +5119,12 @@ async function showProfileForm(existing = null) {
           value: v, selected: v === profileScope(d) ? '' : null,
         }, label))),
         el('div', { class: 'field-note' },
-          'A warehouse password and an API key are both credentials and are not '
-          + 'interchangeable. A destination will only offer profiles usable on its '
-          + 'side, so a source key cannot be selected as a warehouse credential.')),
-      // The binding, and only when the scope calls for one. Two axes: which
-      // side a profile authenticates, and how far it reaches. Open Charge Map's
-      // key answers Open Charge Map and nothing else — that is this field, and
-      // it is what stops the key being offered on an Elexon request.
+          'How far this credential reaches. A key that answers one provider is '
+          + 'for requests against that API alone; one that answers several is '
+          + 'for any. A warehouse password is not a profile — its connection '
+          + 'names it.')),
+      // The binding, and only when the scope calls for one. Open Charge Map's
+      // key answers Open Charge Map and nothing else — that is this field.
       profileScope(d) === 'api'
         ? el('label', { for: 'pf-bound' }, 'API', el('span', { class: 'req' }, ' *'))
         : null,
@@ -5144,9 +5139,8 @@ async function showProfileForm(existing = null) {
             value: a.id, selected: a.id === d.bound_api ? '' : null,
           }, a.id))),
           el('div', { class: 'field-note' },
-            'This profile is offered only for requests against this API. '
-            + 'Leave the scope on "Source" instead if the credential answers more '
-            + 'than one.'))
+            'This profile is for requests against this API. Choose "Any API" '
+            + 'instead if the credential answers more than one.'))
         : null,
       el('label', { for: 'pf-tags' }, 'Tags'),
       el('div', {},
@@ -5157,8 +5151,7 @@ async function showProfileForm(existing = null) {
         }),
         el('div', { class: 'field-note dim' },
           'Comma separated. Tags filter lists — no tag ever decides which '
-          + 'profile answers a request. That is what "Used for" is for, and it '
-          + 'is checked.')),
+          + 'profile answers a request. That is what "Used for" is for.')),
       el('label', {}, 'Authentication type'),
       el('div', {},
         el('select', {
@@ -6814,7 +6807,6 @@ async function saveProfile(existing) {
   const body = {
     name: d.name,
     type: d.type,
-    category: d.category || 'both',
     bound_api: d.bound_api || null,
     tags: (d.tags || '').split(',').map((t) => t.trim()).filter(Boolean),
     parameter: d.parameter || null,
@@ -6829,7 +6821,7 @@ async function saveProfile(existing) {
       el('div', { class: 'banner warn' },
         el('b', {}, 'Choose an API'),
         'This profile is scoped to one API, so it needs to say which. Pick one, '
-        + 'or change "Used for" to "Source connections — any API".'));
+        + 'or change "Used for" to "Any API".'));
     return;
   }
   try {

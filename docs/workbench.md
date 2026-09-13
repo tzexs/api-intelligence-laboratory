@@ -444,11 +444,11 @@ There are two places to reach them, and the difference matters:
 A destination deleted from the workspace screen is reported as `missing` by every
 project and plan that referenced it, rather than silently removed from them.
 
-**Authentication profiles carry a side.** `source`, `destination`, or `both`.
-There is still one profile model — Phase 3.0's decision stands — but a
-source-side API key offered as a warehouse credential is reported as the wrong
-side rather than accepted. Profiles written before this field existed load as
-`both` and keep working everywhere.
+**Authentication profiles have no side.** A profile is how a request to an API
+is authenticated. A warehouse's password is named on its connection, source or
+destination, so a profile has nothing to say about that side and no longer
+claims to: the `category` a profile used to carry went with Proposal 0018
+stage 1, and a profile file written with one still adopts, without it.
 
 Setting Snowflake up — the user, the role, the warehouse, and who grants what —
 is in [snowflake-destination-setup.md](snowflake-destination-setup.md). It also

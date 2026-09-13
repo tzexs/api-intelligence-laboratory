@@ -1,0 +1,278 @@
+# Proposal 0018 — a connection is a system you can reach, and an API is one
+
+*Status: design, agreed in conversation on 2026-09-14. Stage 1 of §6 landed
+the same day and is described in §8; stages 2–5 are not implemented.
+Everything below is either the owner's decision, something the code already
+says, or a question that has to be answered before the first line is written.
+Written because the session it was designed in had run long, and a design
+carried in somebody's head is a design that gets re-litigated.*
+
+---
+
+## 1. What the owner asked for
+
+Three things, in one message, and the second reorganises the others.
+
+> Na parte de criar as conexões, deve ter uma opção de importar a senha ou
+> somente digitá-la. Isso porque nem todos os usuários vão querer adicionar os
+> secrets. (…) Se for password reference o secret tem que estar em "Secret", se
+> o usuário quiser digitar, digita direto na conexão.
+
+> Também temos que definir melhor o que são os Authentication Profiles (…)
+> Sinto que quando falamos de Source e Destination no Authentication Profiles
+> estamos falando das Connections, que já estão sendo cobertas. (…) Vamos ter 3
+> categorias: Source, Destinations e APIs. (…) Na parte de APIs temos que
+> conseguir selecionar endpoints específicos. (…) é tipo um subgrupo da
+> definição de API mas não necessariamente são endpoints (…) no Projeto podemos
+> ter mais de um endpoint de uma mesma API e também outros endpoints de outras
+> APIs (…) Como se fossem tasks dentro do Projeto. Mas temos que ter somente um
+> Connection Destination (e, se aplicável, um Connection Source).
+
+> "Um perfil é um esquema (nome do header, parâmetro, scheme, scopes, grant
+> OAuth); uma conexão é um sistema (usuário + senha por referência)." Mas
+> acredito que isso tenha que ser junto.
+
+And, on the third:
+
+> Esquece isso. (…) a parte de APIs vai ser importante para usar alguma das APIs
+> da lista ou simplesmente criar uma a partir de documentação ou do outro modo
+> que já está disponível.
+
+---
+
+## 2. The confusion was real, and it was leftover
+
+Worth recording because it is the reason to trust the rest of this.
+
+`AuthProfile.category` offered `source`, `destination` and `both`, and the
+profiles screen grouped by it. **Nothing read a `destination` profile.**
+`usable_for` was called in two tests and nowhere in `lab/`. The connection
+model says why, in its own words:
+
+> This used to be `auth_profile_id`, pointing at an `AuthProfile`. That
+> indirection came from the source side meaning "an API", where a profile
+> carries a whole authentication *scheme* — a header name, a query parameter,
+> an OAuth grant. A warehouse has none of that: it wants a user, which is
+> already in `config`, and a password. So the profile contributed one field and
+> a category check that hid the credential people actually had, and the
+> reference now sits here where it belongs.
+
+And the service agrees: *"The connection names its own reference now, so there
+is no profile to resolve first."*
+
+So the screen offered a side the product had stopped honouring. The owner did
+not misread it; it was wrong. Stage 1 (§8) removed it.
+
+---
+
+## 3. The model
+
+### 3.1 One `Connection`, three kinds
+
+A connection becomes **a system Forge API can reach, and how to authenticate to
+it**. `Connection.direction` already holds `source | destination`; a third joins
+them.
+
+| kind | what it reaches | what authenticates it |
+|---|---|---|
+| `source` | a database or warehouse read from | a user in `config`, a password |
+| `destination` | a warehouse written to | the same |
+| **`api`** | an API in this workspace | **a scheme** — header name, query parameter, scheme word, scopes, grant — **and** a credential |
+
+The `api` kind is what absorbs `AuthProfile`: the owner's *"acredito que isso
+tenha que ser junto"*. The scheme fields move onto the connection; the concept
+of a profile disappears rather than being renamed.
+
+**Reuse survives, and it was the reason profiles existed.** A profile sat at the
+top level because *"the same corporate API key answers endpoints across several
+investigations, and copying it per project would make one credential into
+several configurations that drift."* A connection is workspace-level too, and
+several projects reference one. Nothing is lost by folding them.
+
+The existing `http` connection type is **not** this. It belongs to the
+destination spike — posting a recorded response somewhere — and stays where it
+is.
+
+### 3.2 An `api` connection selects endpoints
+
+> é tipo um subgrupo da definição de API mas não necessariamente são endpoints
+
+A selection over one API's definition: *these* operations are in play here.
+Not a copy of them — the API still owns method, path, parameters, budget and
+allowlist, exactly as a project membership never copied an API.
+
+**The question this has to answer before anything is built** is how it relates
+to a **saved request**, which already exists and is already "one question a
+person wants to ask an endpoint". The answer I would defend:
+
+- a **connection's selection** is workspace-level and carries no values: *which
+  operations of this API this credential is for*;
+- a **saved request** is project-level and carries values: *with these
+  parameters*.
+
+If that is right, they compose and neither is redundant. If it is not, one of
+them has to go, because two mechanisms for "which endpoint" is the drift this
+codebase keeps refusing to accept.
+
+**Answered by the owner on 2026-09-14:** *"Concordo com essas definições."*
+The split above is the design. A connection's selection says which operations
+a credential is for and carries no values; a saved request asks one of them a
+question, with values. Stage 3 builds on that.
+
+### 3.3 A project's cardinality changes
+
+> temos que ter somente um Connection Destination (e, se aplicável, um
+> Connection Source)
+
+| | today | proposed |
+|---|---|---|
+| APIs | `members`, many | many `api` connections — *the tasks* |
+| destinations | `destinations`, **many** | **exactly one** |
+| source | not modelled | **at most one** |
+
+This is a narrowing, so it needs an answer for a project that already
+references two destinations. Refusing to load one would take somebody's project
+off every screen; the shape that fits this codebase is to keep both, render the
+second as a state to resolve, and refuse to *add* a second from then on.
+
+### 3.4 Two ways to give a password
+
+> Se for password reference o secret tem que estar em "Secret", se o usuário
+> quiser digitar, digita direto na conexão.
+
+Two paths on the connection form:
+
+1. **A reference** — `env:…`, `aws:…`, `azure:…`, as today, managed on the
+   Secrets screen.
+2. **Typed here** — for somebody who will not stand up a vault, which for a
+   customer paying fifty cents is the difference between usable and not.
+
+**This is the part that changes a promise the product has been making.** Every
+model in this repository is built so that no field a credential value could
+occupy exists: `extra="forbid"`, and the docstrings say *"these files are
+versioned"*. Two observations:
+
+- That reason no longer describes where a connection lives. Since Proposal
+  0013 a connection is a row in PostgreSQL, not a file in git.
+- The rule is still worth most of what it bought. A typed value has to be
+  encrypted at rest, never rendered, never exported, and deleted with the
+  connection that owns it.
+
+**Open, and the owner's to decide:** where the encryption key lives (Key Vault
+on Azure, an environment variable locally), what happens to those values in a
+database backup, and whether a workspace may be configured to refuse typed
+passwords entirely — which is the setting an enterprise customer will ask for
+first.
+
+**Answered by the owner on 2026-09-14:** *"A chave vive em secrets."* The key
+is a secret like every other: reached by reference through the same resolver
+that reaches a warehouse password — `env:` locally, `azure:` a Key Vault entry
+in production — and never held by the product. The other two questions follow
+from that answer rather than needing one of their own. A backup carries
+ciphertext and no key, so a restore without the key renders every typed
+password as *unresolved*, with the key's reference named as the reason; and a
+workspace that must not hold typed passwords simply names no key, because a
+typed password is refused at save time when the key cannot be reached. §9
+records how stage 2 built it.
+
+---
+
+## 4. What the APIs screen becomes
+
+Per the owner's third message: unchanged in shape. It is where somebody takes
+an API from the list, or creates one from a document, or describes one by hand.
+The "which of these can I actually use" question moves to Connections, where
+choosing one is the act that needs the answer.
+
+---
+
+## 5. What this must not become
+
+**Not a second way to say which endpoint.** See §3.2. If the selection and the
+saved request cannot be told apart in a sentence, only one of them survives.
+
+**Not a place secrets accumulate quietly.** A typed password is a deliberate
+convenience with a stated cost, not the default that makes the reference path
+wither. The form should make the reference the obvious choice for somebody who
+has a vault.
+
+**Not a rename.** `AuthProfile` is removed, not renamed to `ApiConnection`. A
+concept that survives under a new name keeps its old screens, its old
+confusion, and its old category.
+
+---
+
+## 6. Staging
+
+| # | what | why this order | state |
+|---|---|---|---|
+| 1 | **Drop `destination` from `AuthProfile`** — the category, the screen's grouping, the form's scope | Independent of everything else, agreed, and removes a lie the screen tells today | **done 2026-09-14** — §8; revision `dac41eeeb270` |
+| 2 | **Two password models on the connection form** | Self-contained, and the one the owner wants soonest. Needs the key decision of §3.4 answered first | not built — waits on §3.4 |
+| 3 | **The `api` connection kind**, with its scheme fields and its endpoint selection | The heart. Needs §3.2 answered first | not built — waits on §3.2 |
+| 4 | **Project cardinality** — one destination, at most one source, many API connections | Depends on 3 existing | not built |
+| 5 | **Remove `AuthProfile`** and migrate what exists onto `api` connections | Last: it is the removal that only becomes safe once 3 and 4 carry what it carried | not built |
+
+---
+
+## 7. Where the repository stands, for whoever picks this up
+
+- Branch `claude/proposal-0018-connections-apis-a14290`, from `master` at
+  `56a840c`. PR #30 — `minio/minio` stopped being pullable from Docker Hub and
+  `compose.yaml` now uses `quay.io/minio/minio`, pinned — merged on
+  2026-09-13, so the fixture starts and the suite tests something again.
+- Recently merged: Proposal 0016 (the diagnosis, the pre-create check, "Test
+  this API"), 0015 stages 1/2/4 (ingestion plan rows, the read-only panel,
+  resolution), 0017 (a) (payments, seats, invitations), 0013 step 7 (the image,
+  the worker role, Azure Blob storage), and the driver probe that stops an
+  unimportable driver from killing the web process.
+- **Deployment is unblocked in code.** `deploy/azure-container-apps.md` is the
+  sequence; the subscription and the four services are the owner's. Nothing in
+  this proposal blocks it, and it does not block this proposal.
+- Open and not started: 0015 stage 5 (executing a plan — needs the budget
+  question of its §7), 0016 §8 stages 3–4 (the agent proposing what a document
+  omits), 0017 §2 step 2 (mailing the invitation token).
+
+---
+
+## 8. Stage 1, as built (2026-09-14)
+
+**The field went, not just the value.** Stage 1 said "drop `destination`".
+Dropping the value alone would have left `category` with `source` and `both`,
+two values that answer every question the same way. Proposal 0004 §1 refused
+to add a value that can never answer no; the same argument retires a field
+that cannot. So `category`, `usable_for` and the three constants went
+together, and with them the column: revision `dac41eeeb270` drops it, and its
+downgrade restores it as `both`, which is what every row would have said once
+nothing chose otherwise. No row is lost. A profile that said `destination` is
+a profile, and it is offered exactly where every profile already was, because
+`_profiles_for_endpoint` never filtered by side (§2).
+`test_the_0018_revision_keeps_a_destination_profile_as_a_profile` pins the
+drop on a row that said `destination`.
+
+**Files still adopt.** A `profiles/<id>.yaml` written between 0004 and 0013
+carries `category`, and the model forbids unknown keys so that a credential
+value cannot hide in one. Adoption drops that one key before validating: a
+workspace's profiles should not be lost to a word nothing consults.
+`test_a_profile_file_written_with_a_side_still_adopts` is the pin.
+
+**The screen offers what is true.** The profiles list groups by reach — *One
+API* and *Any API* — and "Used for" offers the same two. The intro says where
+a warehouse password lives instead: on its connection. A client that still
+posts `category` is ignored, not refused.
+
+**A picker bug went with it.** Choosing "One API" left `bound_api` as an empty
+string, which the scope function read as *unbound*, so the select flipped back
+to "Source" on the next render and the API picker never appeared; the "choose
+an API" refusal on save could not be reached. The scope now distinguishes
+*unbound* (`null`) from *bound, none chosen yet* (`''`).
+
+**Found and left alone: the binding is not enforced either.**
+`AuthProfile.answers_api` is defined and called nowhere in `lab/`;
+`_profiles_for_endpoint` offers every profile in the workspace for every
+endpoint, bound or not. The form's note claimed "Used for" is checked; the
+claim was removed rather than made true, because making it true belongs to
+stage 3, where an `api` connection's endpoint selection is what decides which
+credential is offered for which operation, and `bound_api` is what that
+selection replaces. Until then a profile bound to Open Charge Map is offered on
+an Elexon request, and the operator is what prevents the mis-selection — as
+before this stage.

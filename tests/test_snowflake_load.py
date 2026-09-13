@@ -57,7 +57,7 @@ def destination(**overrides: Any) -> Connection:
 
 def profile(**overrides: Any) -> AuthProfile:
     fields = {"id": "wh-login", "name": "WH Login", "type": "basic",
-              "category": "destination", "secret_ref": "env:WH_PASSWORD"}
+              "secret_ref": "env:WH_PASSWORD"}
     return AuthProfile(**{**fields, **overrides})
 
 

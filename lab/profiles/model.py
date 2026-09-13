@@ -7,17 +7,19 @@ answers endpoints across several investigations, and copying it per project
 would make one credential into several configurations that drift.
 
 So it sits at the top level, beside ``corpus/`` and ``projects/``, and is
-referenced by id from wherever it is needed -- a saved request on the source
-side, a destination connection on the other. That generality is the point, and
-it is why there is one ``AuthProfile`` rather than a source one and a
-destination one.
+referenced by id from the saved requests that select it, across every project.
 
-What the single model must still not lose is *which side a profile is for*. A
-warehouse password and an API key are both "how this person authenticates" and
-are not interchangeable in use, so :attr:`AuthProfile.category` records the
-side and :meth:`AuthProfile.usable_for` is checked wherever a profile is
-referenced. Splitting the type would have put the same credential in two files
-again, which is the problem this module exists to have solved.
+A profile is for an API, and only for an API. It used to carry a ``category``
+saying which *side* it authenticated -- ``source``, ``destination`` or
+``both`` -- from the time a warehouse reached its password through a profile
+too. A warehouse has no scheme to describe: it wants a user, which is in the
+connection's ``config``, and a password, which the connection names itself
+(:attr:`~lab.connections.model.Connection.secret_ref`). Once nothing on the
+destination side read a profile, ``usable_for`` was checked nowhere and the
+field could only ever answer yes -- and a field that can never answer no
+enforces nothing. Proposal 0018 stage 1 removed it rather than narrowing it.
+The one axis a profile keeps is how *far* it reaches:
+:attr:`AuthProfile.bound_api`.
 
 **No secret value can live here.** ``extra="forbid"`` and the absence of any
 value-shaped field are structural; ``secret_ref`` is a reference, resolved once
@@ -93,20 +95,6 @@ EXECUTABLE_PROFILE_TYPES: frozenset[str] = frozenset(
     {"none", "api_key_header", "api_key_query", "bearer"}
 )
 
-#: Which side of an integration a profile is for.
-#:
-#: A warehouse credential and an API key are both "how this person
-#: authenticates", which is why there is still one model. But they are not
-#: interchangeable in use, and letting a destination silently accept a source
-#: key would make a mis-selection look like a working configuration. So the
-#: side is declared here and enforced where a profile is *referenced*, not by
-#: splitting the type.
-SOURCE = "source"
-DESTINATION = "destination"
-BOTH = "both"
-
-PROFILE_CATEGORIES: frozenset[str] = frozenset({SOURCE, DESTINATION, BOTH})
-
 
 class AuthProfile(BaseModel):
     """An authentication configuration a person holds, across the workspace.
@@ -131,13 +119,6 @@ class AuthProfile(BaseModel):
     description: str | None = None
     type: str = "none"
 
-    #: Which side of an integration this profile authenticates. Defaults to
-    #: ``both`` so that every profile written before this field existed keeps
-    #: working exactly as it did -- a default of ``source`` would silently
-    #: categorise files nobody categorised. The distinction is enforced at the
-    #: point of *reference*: see :func:`usable_for`.
-    category: str = BOTH
-
     #: The header or query parameter the key travels in, for the api_key types.
     parameter: str | None = None
     #: The word before the token for ``bearer``. Not always "Bearer": OCPI sends
@@ -155,23 +136,18 @@ class AuthProfile(BaseModel):
     #: The API this profile answers, when it answers only one. ``None`` means
     #: workspace-wide.
     #:
-    #: A second axis, not a third :attr:`category`. Which *side* a profile
-    #: authenticates and how *far* it reaches are different questions, and
-    #: collapsing them costs ``category`` its only power: asked whether an
-    #: "api"-category profile is usable for ``source``, the answer would have to
-    #: be yes -- an API is the source -- and a value that can never answer no
-    #: enforces nothing.
+    #: The one axis a profile has. Which *side* it authenticated used to be a
+    #: second one (``category``, Proposal 0004 §1) and went with Proposal 0018
+    #: stage 1, once the destination side stopped referencing profiles at all;
+    #: how *far* a profile reaches is a different question and is still asked.
     #:
     #: Open Charge Map's key answers Open Charge Map and nothing else. That is
-    #: this field, and it is what stops the key being offered on an Elexon
-    #: request. Only meaningful for ``source``; a destination is reached by id,
-    #: not by API.
+    #: this field: see :meth:`answers_api`.
     bound_api: str | None = None
 
     #: Free strings, for filtering a list. Same rule as a project's:
     #: **nothing may ever resolve by tag.** A tag must never decide which
-    #: profile answers a request -- that is what :attr:`category` and
-    #: :attr:`bound_api` are for, and they are checked.
+    #: profile answers a request -- that is what :attr:`bound_api` is for.
     tags: tuple[str, ...] = ()
 
     notes: str | None = None
@@ -184,15 +160,6 @@ class AuthProfile(BaseModel):
     def _known_type(cls, v: str) -> str:
         if v not in PROFILE_TYPES:
             raise ValueError(f"unknown profile type {v!r}; known: {sorted(PROFILE_TYPES)}")
-        return v
-
-    @field_validator("category")
-    @classmethod
-    def _known_category(cls, v: str) -> str:
-        if v not in PROFILE_CATEGORIES:
-            raise ValueError(
-                f"unknown profile category {v!r}; known: {sorted(PROFILE_CATEGORIES)}"
-            )
         return v
 
     @field_validator("tags", mode="before")
@@ -212,15 +179,6 @@ class AuthProfile(BaseModel):
             seen.add(cleaned.lower())
             out.append(cleaned)
         return tuple(out)
-
-    def usable_for(self, side: str) -> bool:
-        """Whether this profile may authenticate the given side.
-
-        ``both`` answers yes to either. A profile declared for one side answers
-        no to the other, which is what stops a source API key being selected as
-        a warehouse credential and reported as configured.
-        """
-        return self.category == BOTH or self.category == side
 
     def answers_api(self, api_id: str | None) -> bool:
         """Whether this profile may be offered for a request against ``api_id``.

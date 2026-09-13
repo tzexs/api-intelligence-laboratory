@@ -300,12 +300,9 @@ class ProfilePayload(BaseModel):
 
     name: str
     type: str = "none"
-    #: Which side this profile authenticates: source, destination, or both.
-    #: ``both`` is the default so an existing client that does not send the
-    #: field keeps creating profiles that work exactly where they did.
-    category: str = "both"
-    #: The API this profile answers, when it answers only one. A second axis
-    #: beside ``category``, not a third value of it — see AuthProfile.bound_api.
+    #: The API this profile answers, when it answers only one. A ``category``
+    #: naming a side used to sit beside this, and is ignored if an older client
+    #: still sends it — see AuthProfile.bound_api for the one axis that stays.
     bound_api: str | None = None
     tags: list[str] = Field(default_factory=list)
     description: str | None = None

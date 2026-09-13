@@ -149,7 +149,6 @@ def _model(row: Any) -> AuthProfile:
         name=row.name,
         description=row.description,
         type=row.type,
-        category=row.category,
         parameter=row.parameter,
         scheme=row.scheme or "Bearer",
         scopes=tuple(row.scopes or ()),
@@ -168,7 +167,6 @@ def _values(profile: AuthProfile) -> dict[str, Any]:
         "name": profile.name,
         "description": profile.description,
         "type": str(profile.type),
-        "category": str(profile.category),
         "parameter": profile.parameter,
         "scheme": profile.scheme,
         "scopes": list(profile.scopes),
@@ -363,6 +361,12 @@ def read_files(root: Path) -> LoadedProfiles:
             raw = yaml.safe_load(path.read_text("utf-8"))
             if not isinstance(raw, dict):
                 raise ValueError("did not parse to a mapping")
+            # Files written between Proposals 0004 and 0018 carry a side. The
+            # model forbids unknown keys so that a credential value cannot hide
+            # in one, and this is not that: it is a field the product stopped
+            # reading. Dropped rather than refused, so a workspace's profiles
+            # are not lost to a word nothing consults.
+            raw.pop("category", None)
             profile = AuthProfile.model_validate(raw)
         except Exception as exc:
             errors.append(f"{path.name}: {exc}")
