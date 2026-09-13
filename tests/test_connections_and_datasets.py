@@ -597,7 +597,7 @@ def test_no_connection_response_can_carry_a_credential(client: TestClient):
 def test_the_interface_is_told_what_a_connection_needs(client: TestClient):
     listing = client.get("/api/connections").json()
     assert listing["snowflake_query_required"] == ["warehouse"]
-    assert listing["directions"] == ["destination", "source"]
+    assert listing["directions"] == ["api", "destination", "source"]
     # No profile vocabulary is offered any more, because none is consulted.
     assert "usable_profile_types" not in listing
 

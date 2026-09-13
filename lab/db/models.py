@@ -706,6 +706,10 @@ class Connection(Attributed, Row):
     #: A reference, never a value — the same property the file has. There is no
     #: FK to auth_profile any more: a connection names its own credential.
     secret_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Which of an API's operations this credential is for, by endpoint id.
+    #: Only an ``api`` connection has any (Proposal 0018 §3.2); NULL or empty
+    #: means every operation. A selection, never a copy of the endpoints.
+    endpoints: Mapped[list | None] = mapped_column(Json, nullable=True)
     #: The row is the record since Proposal 0013 (0010 step 1), and these three
     #: are what the file carried that the mirror never copied: they only matter
     #: once nobody is reading the file.
@@ -945,6 +949,12 @@ class SavedRequest(Attributed, Row):
     auth_profile_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
     auth_profile_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("auth_profile.id", ondelete="SET NULL"), nullable=True
+    )
+    #: The ``api`` connection this request calls through (Proposal 0018 §3.1),
+    #: the same way: what it *says*, and what that resolved to.
+    connection_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    connection_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("connection.id", ondelete="SET NULL"), nullable=True
     )
     parameters: Mapped[dict | None] = mapped_column(Json, nullable=True)
     headers: Mapped[dict | None] = mapped_column(Json, nullable=True)

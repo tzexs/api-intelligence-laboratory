@@ -208,7 +208,7 @@ confusion, and its old category.
 |---|---|---|---|
 | 1 | **Drop `destination` from `AuthProfile`** — the category, the screen's grouping, the form's scope | Independent of everything else, agreed, and removes a lie the screen tells today | **done 2026-09-14** — §8; revision `dac41eeeb270` |
 | 2 | **Two password models on the connection form** | Self-contained, and the one the owner wants soonest. Needs the key decision of §3.4 answered first | **done 2026-09-14** — §9; revision `3e7b84796603` |
-| 3 | **The `api` connection kind**, with its scheme fields and its endpoint selection | The heart. Needs §3.2 answered first | not built — waits on §3.2 |
+| 3 | **The `api` connection kind**, with its scheme fields and its endpoint selection | The heart. Needs §3.2 answered first | **done 2026-09-14** — §10; revision `4e830842f081` |
 | 4 | **Project cardinality** — one destination, at most one source, many API connections | Depends on 3 existing | not built |
 | 5 | **Remove `AuthProfile`** and migrate what exists onto `api` connections | Last: it is the removal that only becomes safe once 3 and 4 carry what it carried | not built |
 
@@ -330,3 +330,59 @@ row.
 targets, profiles and declarations name, not what connections name; the new
 "Typed passwords" panel shows the count and the key's state instead. Listing
 connections' references there is a small, separate change.
+
+---
+
+## 10. Stage 3, as built (2026-09-14)
+
+**One entity, three kinds.** `Connection.direction` gained `api`, and
+`Connection.type` gained `api` with it; a validator keeps the two from
+disagreeing, because they answer different questions elsewhere — what you may
+*do* with a connection, and what is at the other end — and coincide only
+here. An `api` connection's `config` carries the scheme under five keys
+(`api`, `auth`, `parameter`, `scheme`, `scopes`), validated per type the way a
+warehouse's keys are, and its credential is the same `secret_ref` — or the
+same held password of stage 2 — every connection has.
+
+**The scheme moved, and the profile follows it.** The vocabulary
+`AuthProfile` carried — the eleven types, which four the transport can
+present, the matching candidate, the `AuthConfig` — lives in
+`lab/connections/scheme.py` now. The profile delegates to it rather than
+keeping a copy, so the two cannot drift while both exist, and stage 5 deletes
+the profile without touching the vocabulary. This is what "not a rename"
+looks like in code: the concept moved to where it belonged, and the old name
+became a thin reference to it.
+
+**The selection is a column and a rule.** `connection.endpoints` holds
+endpoint ids; empty means every operation. It is workspace-level and carries
+no values, as §3.2 said and the owner agreed. It is *enforced*, which
+`bound_api` never was: an endpoint outside the selection is not offered the
+connection on the endpoint screen, and a request that names one anyway is
+refused with the endpoint and the connection named. The same refusal meets
+a connection for a different API, and a warehouse connection offered as a
+credential.
+
+**A saved request calls through one.** `saved_request.connection_key` and
+`connection_id` sit beside `auth_profile_key` and `auth_profile_id`, with
+the same rule: what the request *says*, and what the database resolved it
+to. A request names one credential or the other, never both — the model
+refuses the pair, and so does the run. A connection deleted under a request
+leaves the request intact and reported as `connection_missing`; a selection
+narrowed under one reports `outside_selection`. Neither is repaired silently.
+
+**What the screens do.** Connections has an *APIs* segment; *New connection*
+offers *API* as a third direction, then which API, then the scheme, its
+fields, the credential and a checkbox per operation. The endpoint screen's
+chooser is called *Credential* and offers profiles and covering connections
+side by side, each tagged with its kind; the JSON keeps the key
+`auth_profiles.profiles` until stage 5 renames it, so nothing that read it
+had to change today. *Test connection* is not offered for the api kind — an
+API is tested from its own screen, with a request that selects the
+connection.
+
+**Not done here.** A project's cardinality (§3.3, stage 4) is untouched:
+projects still reference APIs through `members` and destinations through
+`destinations`, and an `api` connection is not yet "a task" in a project. The
+profile screens still exist (stage 5). `SanityCheckPayload` accepts
+`connection` so the batch test can run through one, but the API screen's
+button does not offer the choice yet.

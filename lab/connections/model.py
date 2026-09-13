@@ -32,6 +32,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from lab.connections.scheme import Scheme
 from lab.warehouse import WAREHOUSE_TYPES, AuthMethod, Warehouse, warehouse_for
 
 #: Kept by name because the first integration taught everything else this
@@ -44,23 +45,44 @@ SNOWFLAKE = "snowflake"
 #: cannot be tested or queried; ``config`` carries a ``url``.
 HTTP = "http"
 
-#: What a connection can be: every warehouse this build knows, and the one
-#: endpoint. See the module docstring for why this is a closed set rather than a
-#: plugin registry — and :mod:`lab.warehouse` for why adding to it is one module.
-CONNECTION_TYPES: frozenset[str] = WAREHOUSE_TYPES | {HTTP}
+#: An API in this workspace, called with a credential. Proposal 0018 §3.1: the
+#: third kind of connection, and the one that absorbs the authentication
+#: profile. ``config`` carries the *scheme* — which header or query parameter
+#: the key travels in, the word before a bearer token, the scopes — under the
+#: keys of :data:`API_KEYS`, and ``api`` names the API; :attr:`Connection.endpoints`
+#: says which of its operations this credential is for. A warehouse is a system
+#: data moves through; an API is a system requests go to, and it is reached
+#: through the same entity for the reason the two directions were: the
+#: credential and its reference are one shape whatever is at the other end.
+API = "api"
 
-#: Which way data moves through a connection.
+#: What a connection can be: every warehouse this build knows, the one
+#: endpoint, and an API. See the module docstring for why this is a closed set
+#: rather than a plugin registry — and :mod:`lab.warehouse` for why adding a
+#: warehouse to it is one module.
+CONNECTION_TYPES: frozenset[str] = WAREHOUSE_TYPES | {HTTP, API}
+
+#: What a connection is for: which way data moves through it, or that
+#: requests are sent to it.
 #:
-#: One entity, two directions, rather than a Connection type and a Destination
-#: type that were nearly the same model. The credential, the configuration and
-#: the session are identical whichever way the rows travel; what differs is what
-#: you are allowed to *do* with it — a dataset reads from a source, an ingestion
-#: plan writes to a destination — and that is a question about the reference,
-#: not about the thing being referenced.
+#: One entity, three kinds, rather than a Connection type, a Destination type
+#: and a profile that were nearly the same model. The credential, the
+#: configuration and the session are identical whichever way the rows travel;
+#: what differs is what you are allowed to *do* with it — a dataset reads from
+#: a source, an ingestion plan writes to a destination, a saved request calls
+#: an API — and that is a question about the reference, not about the thing
+#: being referenced. An ``api`` connection is the ``api`` type and the ``api``
+#: direction; the two names answer different questions elsewhere, and a
+#: validator keeps them from ever disagreeing here.
 SOURCE = "source"
 DESTINATION = "destination"
 
-DIRECTIONS: frozenset[str] = frozenset({SOURCE, DESTINATION})
+DIRECTIONS: frozenset[str] = frozenset({SOURCE, DESTINATION, API})
+
+#: The keys an ``api`` connection's ``config`` may carry, and the two it must.
+#: ``scopes`` is space-separated, because a config value is a string.
+API_REQUIRED: tuple[str, ...] = ("api", "auth")
+API_KEYS: frozenset[str] = frozenset({"api", "auth", "parameter", "scheme", "scopes"})
 
 #: Snowflake's keys, by the names the rest of the code learnt first. They are
 #: the warehouse record's, read once; the record is the source of truth and the
@@ -118,10 +140,35 @@ class Connection(BaseModel):
     #: at the transport, behind the redactor. There is deliberately no field a
     #: value could occupy — these files are versioned.
     secret_ref: str | None = None
+    #: Which of the API's operations this credential is for, by endpoint id.
+    #: Only an ``api`` connection has any; empty means every operation of the
+    #: API. A *selection* over the API's definition, never a copy of it: the
+    #: API still owns method, path, parameters, budget and allowlist. It is
+    #: workspace-level and carries no values — a saved request is what asks
+    #: one of these operations a question, with values (Proposal 0018 §3.2).
+    endpoints: tuple[str, ...] = ()
     notes: str | None = None
 
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
+
+    @field_validator("endpoints", mode="before")
+    @classmethod
+    def _clean_endpoints(cls, v: Any) -> Any:
+        """Strip, drop blanks, de-duplicate, keep order."""
+        if v is None:
+            return ()
+        if isinstance(v, str):
+            v = [v]
+        seen: set[str] = set()
+        out: list[str] = []
+        for item in v:
+            cleaned = str(item).strip()
+            if not cleaned or cleaned in seen:
+                continue
+            seen.add(cleaned)
+            out.append(cleaned)
+        return tuple(out)
 
     @field_validator("direction")
     @classmethod
@@ -151,6 +198,33 @@ class Connection(BaseModel):
         preserving: for a system we have integrated, the keys are known, and
         the warehouse record is where.
         """
+        if self.type == API:
+            if self.direction != API:
+                raise ValueError(
+                    f"an {API!r} connection is the {API!r} direction: requests are sent "
+                    f"to it, and data neither reads from nor writes to it"
+                )
+            unknown = sorted(set(self.config) - API_KEYS)
+            if unknown:
+                raise ValueError(
+                    f"unknown api config key(s) {unknown}; known: {sorted(API_KEYS)}. "
+                    f"The credential is not configuration: it comes from secret_ref."
+                )
+            for key in self.config:
+                if not isinstance(self.config[key], str) or not self.config[key].strip():
+                    raise ValueError(f"api config {key!r} must be a non-empty string")
+            self.scheme  # noqa: B018 - an unknown scheme is refused here, by name
+            return self
+        if self.direction == API:
+            raise ValueError(
+                f"direction {API!r} is for an {API!r} connection; {self.type!r} is a "
+                f"system data moves through, so it reads or writes"
+            )
+        if self.endpoints:
+            raise ValueError(
+                f"only an {API!r} connection selects endpoints; a {self.type!r} "
+                f"connection has none to select"
+            )
         spec = self.warehouse
         if spec is None:
             return self
@@ -179,6 +253,36 @@ class Connection(BaseModel):
         return warehouse_for(self.type) if self.type in WAREHOUSE_TYPES else None
 
     @property
+    def is_api(self) -> bool:
+        return self.type == API
+
+    @property
+    def api_id(self) -> str | None:
+        """The API an ``api`` connection calls, by id. ``None`` for anything else."""
+        return (self.config.get("api") or None) if self.is_api else None
+
+    @property
+    def scheme(self) -> Scheme | None:
+        """The authentication shape an ``api`` connection presents. Never a credential.
+
+        Raises ``ValueError`` for an unknown scheme, which the model validator
+        turns into a refusal by name.
+        """
+        if not self.is_api:
+            return None
+        scopes = tuple(s for s in str(self.config.get("scopes") or "").split() if s)
+        return Scheme(
+            type=str(self.config.get("auth") or "none"),
+            parameter=self.config.get("parameter") or None,
+            scheme=str(self.config.get("scheme") or "Bearer"),
+            scopes=scopes,
+        )
+
+    def covers(self, endpoint_id: str) -> bool:
+        """Whether this credential is for ``endpoint_id``. Empty means every operation."""
+        return self.is_api and (not self.endpoints or endpoint_id in self.endpoints)
+
+    @property
     def auth_method(self) -> AuthMethod | None:
         """How this connection presents its credential: the system's default
         when the file names none, which is every file from before methods."""
@@ -194,6 +298,8 @@ class Connection(BaseModel):
         would make the interface lose a person's work between two things they
         knew.
         """
+        if self.is_api:
+            return tuple(k for k in API_REQUIRED if not self.config.get(k))
         spec = self.warehouse
         if spec is None:
             return ()
@@ -205,7 +311,7 @@ class Connection(BaseModel):
         """What is still needed before a query could run. Superset of the above."""
         spec = self.warehouse
         if spec is None:
-            return ()
+            return self.missing_config
         return self.missing_config + tuple(
             k for k in spec.query_required if not self.config.get(k)
         )
@@ -216,8 +322,11 @@ class Connection(BaseModel):
 
         A managed identity, application-default credentials or an AWS profile
         want nothing, and a form that insisted on a reference for them would be
-        asking for a value that does not exist.
+        asking for a value that does not exist. Nor does a scheme of ``none``.
         """
+        scheme = self.scheme
+        if scheme is not None:
+            return scheme.needs_secret
         method = self.auth_method
         return method.needs_secret if method is not None else True
 
@@ -236,6 +345,10 @@ class Connection(BaseModel):
     @property
     def writes(self) -> bool:
         return self.direction == DESTINATION
+
+    @property
+    def calls(self) -> bool:
+        return self.direction == API
 
     def touched(self, **updates: Any) -> Connection:
         return self.model_copy(update={**updates, "updated_at": now()})

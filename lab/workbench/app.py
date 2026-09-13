@@ -107,6 +107,9 @@ class RunPayload(BaseModel):
     allow_evaluation: bool = False
     #: Which authentication profile to use. Explicit; never defaulted.
     auth_profile: str | None = None
+    #: Which ``api`` connection to call through (Proposal 0018 §3.1). Explicit
+    #: too, and exclusive with ``auth_profile``: two answers are refused.
+    connection: str | None = None
     #: Which declared connection to use. ``None`` is the API's own configuration.
     target: str | None = None
     #: Attribution, for the run's manifest. Not part of the request: neither
@@ -128,6 +131,7 @@ class RunPayload(BaseModel):
             project=self.project,
             saved_request=self.saved_request,
             auth_profile=self.auth_profile,
+            connection=self.connection,
         )
 
 
@@ -212,6 +216,7 @@ class SanityCheckPayload(BaseModel):
     target: str | None = None
     project: str | None = None
     auth_profile: str | None = None
+    connection: str | None = None
 
 
 class CheckDraftPayload(BaseModel):
@@ -359,6 +364,9 @@ class ConnectionPayload(BaseModel):
     secret_ref: str | None = None
     #: Write-only. Sealed and held; never returned.
     password: str | None = None
+    #: Which of an API's operations an ``api`` connection is for, by endpoint
+    #: id. Empty means every operation. Ignored for anything but the api kind.
+    endpoints: list[str] = Field(default_factory=list)
     notes: str | None = None
 
 
@@ -2147,6 +2155,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.sanity_check(
             api_id, size=payload.size, target=payload.target,
             project=payload.project, auth_profile=payload.auth_profile,
+            connection=payload.connection,
         )
 
     @app.put("/api/apis/{api_id}/endpoints/{endpoint_id}/reads-despite-method")

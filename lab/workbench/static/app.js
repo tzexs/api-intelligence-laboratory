@@ -54,6 +54,11 @@ const S = {
   // Which profile answers this endpoint, for this request. Explicit: nothing
   // fills it in, and leaving it null is the pre-profile behaviour.
   authProfileId: null,
+  // Or which api connection the request calls through (Proposal 0018 §3.1).
+  // One or the other; both is refused by the server rather than ranked.
+  connectionId: null,
+  // Operations per API, fetched once for the selection picker on the form.
+  connEndpoints: {},
   profileDraft: null,
 
   apis: [],
@@ -5539,13 +5544,46 @@ function directionPicker(onPick) {
   const card = (value, title, text) => el('button', {
     class: 'choice-card', 'aria-label': title, onclick: () => onPick(value),
   }, el('div', { class: 'choice-title' }, title), el('div', { class: 'choice-text' }, text));
-  return el('div', { class: 'choice-grid two' },
+  return el('div', { class: 'choice-grid' },
     card('source', 'Source',
       'Datasets read from it. A saved query runs here and shows its rows, and an '
       + 'sync can start from what it returns.'),
     card('destination', 'Destination',
       'Syncs write to it. Records land in a table with their provenance — '
-      + 'which API, which run, which interaction.'));
+      + 'which API, which run, which interaction.'),
+    card('api', 'API',
+      'Requests call it. An API in this workspace, the scheme its requests carry, '
+      + 'and which of its operations this credential is for.'));
+}
+
+/** Step two for an API connection: which API. Every API this workspace can
+ *  open, corpus or its own; a workspace with none has nothing to connect to. */
+function apiPicker(onPick, current = null) {
+  if (!S.apis.length) {
+    return el('div', { class: 'empty' },
+      el('p', {}, 'No APIs in this workspace yet. Add one under APIs first.'));
+  }
+  return el('div', { class: 'choice-grid' }, ...S.apis.map((a) => el('button', {
+    class: 'choice-card' + (a.id === current ? ' on' : ''),
+    'aria-label': a.id, onclick: () => onPick(a.id),
+  },
+    el('div', { class: 'choice-title' }, a.name || a.id),
+    el('div', { class: 'choice-text' }, a.id))));
+}
+
+/** The scheme, shaped like a warehouse method so the credential block can be
+ *  worded by it. A scheme that presents nothing has no box to fill. */
+function apiMethod(config) {
+  const auth = (config || {}).auth || 'none';
+  const secretless = auth === 'none' || auth === 'mtls';
+  return {
+    id: auth, label: PROFILE_LABELS[auth] || auth, required: [], optional: [],
+    secret_kind: secretless ? null : 'credential',
+    secret_placeholder: 'env:OCM_API_KEY',
+    secret_help: secretless
+      ? 'This scheme presents no secret of its own.'
+      : 'The key, token or password this scheme sends.',
+  };
 }
 
 /** Step two: which system. Every warehouse this build knows, with its mark. A
@@ -5807,9 +5845,9 @@ async function showWorkspaceConnections(direction = null) {
           el('h1', {}, 'Connections'),
           el('p', { class: 'page-sub' },
             'A system Forge API can reach, and the credential that reaches it. '
-            + 'Datasets read from a source; syncs write to a destination. '
-            + 'One definition, referenced everywhere — correcting it here corrects '
-            + 'everything built on it.')),
+            + 'Datasets read from a source; syncs write to a destination; requests '
+            + 'call an API. One definition, referenced everywhere — correcting it '
+            + 'here corrects everything built on it.')),
         el('div', { class: 'page-actions' },
           el('button', {
             class: 'btn primary', ...gate('manage_connections'),
@@ -5818,7 +5856,8 @@ async function showWorkspaceConnections(direction = null) {
 
       el('div', { class: 'toolbar' },
         el('div', { class: 'seg', role: 'tablist' },
-          seg(null, 'All'), seg('source', 'Sources'), seg('destination', 'Destinations')),
+          seg(null, 'All'), seg('source', 'Sources'), seg('destination', 'Destinations'),
+          seg('api', 'APIs')),
         el('input', {
           type: 'search', class: 'search-input', value: S.connSearch,
           placeholder: 'Filter by name, account, warehouse…',
@@ -5890,7 +5929,12 @@ async function showWorkspaceConnections(direction = null) {
           el('td', {},
             el('div', { class: 'cell-name' }, c.name),
             el('div', { class: 'cell-sub' },
-              [c.type, c.config.account, c.config.warehouse].filter(Boolean).join(' · ')
+              (c.direction === 'api'
+                ? [c.config.api, PROFILE_LABELS[c.config.auth] || c.config.auth,
+                  (c.endpoints || []).length
+                    ? `${c.endpoints.length} operation${c.endpoints.length === 1 ? '' : 's'}`
+                    : 'every operation']
+                : [c.type, c.config.account, c.config.warehouse]).filter(Boolean).join(' · ')
               || 'nothing configured')),
           el('td', {}, el('span', { class: 'tag' }, c.direction)),
           el('td', {},
@@ -5905,8 +5949,9 @@ async function showWorkspaceConnections(direction = null) {
               { label: 'Open', onclick: open },
               {
                 label: 'Test connection',
-                note: c.ready_to_test ? null : 'not configured',
-                disabled: !c.ready_to_test,
+                note: c.direction === 'api' ? 'from a request that selects it'
+                  : (c.ready_to_test ? null : 'not configured'),
+                disabled: c.direction === 'api' || !c.ready_to_test,
                 onclick: () => testConnectionInto('#connection-test', { id: c.id }),
               },
               { label: 'Edit', onclick: () => showConnectionForm(c) },
@@ -5989,7 +6034,7 @@ async function showConnection(connectionId) {
         el('div', { style: 'margin-top:6px' }, statusEl(state)),
         el('p', { class: 'page-sub', style: 'margin-top:10px' }, state.detail)),
       el('div', { class: 'page-actions' },
-        el('button', {
+        c.direction === 'api' ? null : el('button', {
           class: 'btn primary', disabled: !c.ready_to_test ? '' : null,
           title: c.ready_to_test ? null : 'Not configured enough to attempt',
           onclick: () => testConnectionInto('#connection-test', { id: c.id }),
@@ -6004,9 +6049,18 @@ async function showConnection(connectionId) {
     // Essentials: which system, which way, who connects. The keys are the
     // spec's, in its order, so a system with a host and no account shows a host.
     el('div', { class: 'detail-grid' },
-      ...row('System', warehouseLabel(c.type)),
-      ...row('Direction', c.direction),
-      ...(spec ? spec.required : Object.keys(c.config))
+      ...(c.direction === 'api'
+        ? [
+          ...row('API', el('span', { class: 'mono' }, c.config.api)),
+          ...row('Direction', 'api · requests call it'),
+          ...row('Scheme', PROFILE_LABELS[c.config.auth] || c.config.auth),
+          ...row('Sends', c.sends || el('span', { class: 'unknown-val' }, 'nothing')),
+          ...row('Operations', (c.endpoints || []).length
+            ? el('span', { class: 'mono' }, c.endpoints.join(', '))
+            : 'every operation of the API'),
+        ]
+        : [...row('System', warehouseLabel(c.type)), ...row('Direction', c.direction)]),
+      ...(c.direction === 'api' ? [] : (spec ? spec.required : Object.keys(c.config)))
         .flatMap((key) => row(key, optional(c.config[key]))),
       ...(spec ? row('Authentication', (authMethod(spec, c.config) || {}).label || '—') : []),
       ...(spec ? [...(authMethod(spec, c.config) || { required: [] }).required,
@@ -6044,8 +6098,12 @@ async function showConnection(connectionId) {
             + 'of connecting, behind the redactor.')),
 
     // The relationship, deliberately not hidden.
-    el('h3', {}, `Used by ${datasets.length} dataset${datasets.length === 1 ? '' : 's'}`),
-    datasets.length
+    c.direction === 'api'
+      ? el('p', { class: 'field-note' },
+        'Saved requests in any project may call through this connection: choose it '
+        + 'under Credential on an endpoint. Only the operations above are offered it.')
+      : el('h3', {}, `Used by ${datasets.length} dataset${datasets.length === 1 ? '' : 's'}`),
+    c.direction === 'api' ? null : datasets.length
       ? el('table', { class: 'rows' },
         el('tbody', {}, datasets.map((d) => el('tr', { class: 'row-link',
           onclick: () => showDatasetForm(d) },
@@ -6093,7 +6151,12 @@ async function showConnectionForm(existing = null, direction = 'source') {
     password: '',
     secret_ref: held ? '' : ((existing && existing.secret_ref) || ''),
     config: { ...((existing && existing.config) || {}) },
+    // Which operations an api connection is for. Empty means every operation.
+    endpoints: [...((existing && existing.endpoints) || [])],
   };
+  if (!S.apis.length) {
+    try { S.apis = (await api('/api/apis')).apis; } catch { S.apis = []; }
+  }
   const steps = [
     { id: 'direction', label: 'Direction' },
     { id: 'system', label: 'System' },
@@ -6111,10 +6174,15 @@ async function showConnectionForm(existing = null, direction = 'source') {
    *  spec's, so a system with a token and no user asks for exactly that. */
   const missing = () => {
     const d = S.connDraft;
-    const spec = warehouseSpec(d.type);
-    const method = authMethod(spec, d.config);
+    const isApi = d.direction === 'api';
+    const spec = isApi ? null : warehouseSpec(d.type);
+    const method = isApi ? apiMethod(d.config) : authMethod(spec, d.config);
     const gaps = [];
     if (!d.name.trim()) gaps.push('a name');
+    if (isApi) {
+      if (!d.config.api) gaps.push('an API');
+      if (!d.config.auth) gaps.push('an authentication scheme');
+    }
     const required = [...(spec ? spec.required : []), ...(method ? method.required : [])];
     for (const key of required) {
       if (!(d.config[key] || '').trim()) gaps.push(`a ${key.replace(/_/g, ' ')}`);
@@ -6165,12 +6233,21 @@ async function showConnectionForm(existing = null, direction = 'source') {
 
     if (wizard.step === 'system') {
       shell(`New ${d.direction}`,
-        'Which system? Describing it contacts nothing; testing is its own act, and it '
-        + 'works before you save.',
-        systemPicker((t) => {
-          if (t !== d.type) d.config = {};
-          d.type = t; wizard.step = 'details'; render();
-        }, d.type),
+        d.direction === 'api'
+          ? 'Which API? The API keeps its base URL, its hosts, its budget and its '
+            + 'operations; this connection is how requests to it authenticate, and '
+            + 'which of its operations that credential is for.'
+          : 'Which system? Describing it contacts nothing; testing is its own act, '
+            + 'and it works before you save.',
+        d.direction === 'api'
+          ? apiPicker((id) => {
+            if (id !== d.config.api) { d.config = { api: id, auth: 'api_key_header' }; d.endpoints = []; }
+            d.type = 'api'; wizard.step = 'details'; render();
+          }, d.config.api)
+          : systemPicker((t) => {
+            if (t !== d.type) d.config = {};
+            d.type = t; wizard.step = 'details'; render();
+          }, d.type),
         el('div', { class: 'actions' },
           el('button', {
             class: 'btn ghost', onclick: () => { wizard.step = 'direction'; render(); },
@@ -6179,26 +6256,38 @@ async function showConnectionForm(existing = null, direction = 'source') {
       return;
     }
 
-    const spec = warehouseSpec(d.type);
-    const method = authMethod(spec, d.config);
+    const isApi = d.direction === 'api';
+    const spec = isApi ? null : warehouseSpec(d.type);
+    const method = isApi ? apiMethod(d.config) : authMethod(spec, d.config);
     const grid = el('div', { class: 'grid' },
-      el('label', {}, 'System'),
-      chosenSystem(d.type, () => { wizard.step = 'system'; render(); }),
+      el('label', {}, isApi ? 'API' : 'System'),
+      isApi
+        ? el('div', { class: 'chosen-system' },
+          el('span', { class: 'name mono' }, d.config.api || '—'),
+          existing ? null : el('button', {
+            class: 'linkish', onclick: () => { wizard.step = 'system'; render(); },
+          }, 'change'))
+        : chosenSystem(d.type, () => { wizard.step = 'system'; render(); }),
       el('label', {}, 'Direction'),
-      el('div', {},
-        // Two mutually exclusive options, so a segmented control rather than a
-        // dropdown: both choices are visible, and the difference between them
-        // is the thing being explained below.
-        el('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Direction' },
-          ...['source', 'destination'].map((v) => el('button', {
-            class: 'seg-item' + (d.direction === v ? ' on' : ''),
-            role: 'radio', 'aria-checked': String(d.direction === v),
-            onclick: () => { d.direction = v; render(); },
-          }, v))),
-        el('div', { class: 'field-note' },
-          d.direction === 'source'
-            ? 'Datasets read from a source.'
-            : 'Syncs write to a destination.')),
+      isApi
+        ? el('div', {},
+          el('span', { class: 'tag' }, 'api'),
+          el('div', { class: 'field-note' },
+            'Requests call it. An API connection neither reads nor writes data.'))
+        : el('div', {},
+          // Two mutually exclusive options, so a segmented control rather than a
+          // dropdown: both choices are visible, and the difference between them
+          // is the thing being explained below.
+          el('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Direction' },
+            ...['source', 'destination'].map((v) => el('button', {
+              class: 'seg-item' + (d.direction === v ? ' on' : ''),
+              role: 'radio', 'aria-checked': String(d.direction === v),
+              onclick: () => { d.direction = v; render(); },
+            }, v))),
+          el('div', { class: 'field-note' },
+            d.direction === 'source'
+              ? 'Datasets read from a source.'
+              : 'Syncs write to a destination.')),
       el('label', { for: 'cf-name' }, 'Name'),
       el('div', {},
         el('input', {
@@ -6216,7 +6305,35 @@ async function showConnectionForm(existing = null, direction = 'source') {
         })),
     );
 
-    if (spec) {
+    if (isApi) {
+      // The scheme: what a profile carried, on the connection now. The fields
+      // are the ones the scheme gives meaning to, and nothing else is shown.
+      grid.append(el('label', { for: 'cf-scheme' }, 'Authentication scheme'));
+      grid.append(el('div', {},
+        el('select', {
+          id: 'cf-scheme',
+          onchange: (e) => { d.config.auth = e.target.value; render(); },
+        }, Object.keys(PROFILE_FIELDS).map((t) => el('option', {
+          value: t, selected: t === (d.config.auth || 'api_key_header') ? '' : null,
+        }, PROFILE_LABELS[t]))),
+        !EXECUTABLE_TYPES.has(d.config.auth || 'api_key_header')
+          ? el('div', { class: 'field-note unknown-val' },
+            'Configurable and preserved; this build\'s transport cannot present it.')
+          : el('div', { class: 'field-note' },
+            'The shape of authentication: where the credential goes, never the '
+            + 'credential.')));
+      for (const key of (PROFILE_FIELDS[d.config.auth || 'api_key_header'] || [])) {
+        if (key === 'secret_ref') continue;
+        grid.append(el('label', { for: `cf-${key}` }, FIELD_LABELS[key] || key));
+        grid.append(el('div', {},
+          el('input', {
+            type: 'text', id: `cf-${key}`, value: d.config[key] || '',
+            placeholder: key === 'parameter' ? 'X-API-Key' : key === 'scheme' ? 'Bearer' : 'read write',
+            oninput: (e) => { d.config[key] = e.target.value; refreshGate(); },
+          }),
+          el('div', { class: 'field-note' }, FIELD_HELP[key] || '')));
+      }
+    } else if (spec) {
       for (const key of spec.required) {
         grid.append(...configField(spec, key, d.config,
           { id: `cf-${key}`, gates: refreshGate, required: true }));
@@ -6240,10 +6357,15 @@ async function showConnectionForm(existing = null, direction = 'source') {
     }
 
     shell(existing ? 'Edit connection' : `New ${d.direction}`,
-      'Creating a connection contacts nothing. Testing is its own act, and it works '
-      + 'before you save — so you can confirm the details are right while you still '
-      + 'have them in front of you.',
+      isApi
+        ? 'Creating a connection contacts nothing. Which of the API\'s operations this '
+          + 'credential is for is a selection over the API\'s definition, never a copy '
+          + 'of it; a saved request is what asks one of them a question, with values.'
+        : 'Creating a connection contacts nothing. Testing is its own act, and it works '
+          + 'before you save — so you can confirm the details are right while you still '
+          + 'have them in front of you.',
       grid,
+      isApi ? operationsPicker(d, refreshGate) : null,
       spec && spec.optional.length
         ? el('details', { class: 'more' },
           el('summary', {}, `Session context — ${spec.optional.join(', ')}`),
@@ -6258,7 +6380,7 @@ async function showConnectionForm(existing = null, direction = 'source') {
       el('div', { class: 'actions' },
         el('button', { class: 'btn primary', onclick: () => saveConnection(existing) },
           existing ? 'Save' : 'Create connection'),
-        el('button', {
+        isApi ? null : el('button', {
           class: 'btn', id: 'cf-test',
           onclick: () => testConnectionInto('#connection-form-test', { draft: true }),
         }, 'Test connection'),
@@ -6273,14 +6395,63 @@ async function showConnectionForm(existing = null, direction = 'source') {
   render();
 }
 
+/** Which of the API's operations this credential is for. A checkbox per
+ *  operation, fetched once per API; none ticked means every operation, and the
+ *  gate says so rather than leaving an empty list to be read as nothing. */
+function operationsPicker(d, gates) {
+  const box = el('div', { class: 'card tight', id: 'cf-operations' });
+  const apiId = d.config.api;
+  const renderList = (endpoints) => {
+    const chosen = new Set(d.endpoints);
+    box.replaceChildren(
+      el('h3', {}, 'Operations'),
+      el('p', { class: 'field-note' },
+        chosen.size
+          ? `${chosen.size} of ${endpoints.length} selected. Only these are offered this `
+            + 'credential; a request against any other is refused by name.'
+          : `None selected — every one of the ${endpoints.length} operations of `
+            + `${apiId}. Tick some to narrow which this credential is for.`),
+      ...endpoints.map((e) => el('label', { class: 'check-row' },
+        el('input', {
+          type: 'checkbox', checked: chosen.has(e.id) ? '' : null,
+          onchange: (ev) => {
+            if (ev.target.checked) d.endpoints = [...d.endpoints, e.id];
+            else d.endpoints = d.endpoints.filter((id) => id !== e.id);
+            renderList(endpoints); if (gates) gates();
+          },
+        }),
+        el('span', { class: 'mono' }, `${e.method} ${e.path}`),
+        e.summary ? el('span', { class: 'dim' }, ` — ${e.summary}`) : null)));
+  };
+  if (!apiId) {
+    box.replaceChildren(el('p', { class: 'muted' }, 'Choose an API first.'));
+    return box;
+  }
+  if (S.connEndpoints[apiId]) {
+    renderList(S.connEndpoints[apiId]);
+  } else {
+    box.replaceChildren(el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Reading operations…'));
+    api(`/api/apis/${encodeURIComponent(apiId)}/endpoints?limit=1000`)
+      .then((data) => { S.connEndpoints[apiId] = data.endpoints; renderList(data.endpoints); })
+      .catch((e) => box.replaceChildren(el('div', { class: 'banner warn' },
+        el('b', {}, 'Could not read the operations'), e.message)));
+  }
+  return box;
+}
+
 /** The draft as the API takes it. One place, so the test and the save cannot
  *  disagree about what is being configured. */
 function connectionBody() {
   const d = S.connDraft;
-  const config = configFromDraft(warehouseSpec(d.type), d.config);
+  const isApi = d.direction === 'api';
+  const config = isApi
+    ? Object.fromEntries(['api', 'auth', 'parameter', 'scheme', 'scopes']
+      .map((k) => [k, (d.config[k] || '').trim()]).filter(([, v]) => v))
+    : configFromDraft(warehouseSpec(d.type), d.config);
   const typed = d.credential === 'held';
   return {
-    name: d.name || 'Untitled', direction: d.direction, type: d.type, config,
+    name: d.name || 'Untitled', direction: d.direction, type: isApi ? 'api' : d.type, config,
+    endpoints: isApi ? d.endpoints : [],
     description: (d.description || '').trim() || null,
     // Typed: a new password travels once, write-only, and the server names the
     // held row; none typed sends the held reference back, which means "keep
@@ -8206,6 +8377,7 @@ async function openEndpoint(endpointId, saved = null) {
   S.savedRequestId = saved ? saved.id : null;
   S.savedRequestName = saved ? saved.name : null;
   S.authProfileId = saved ? (saved.auth_profile_id || null) : null;
+  S.connectionId = saved ? (saved.connection_id || null) : null;
   S.values = saved ? { ...saved.parameters } : {};
   S.headers = saved
     ? Object.entries(saved.headers || {}).map(([name, value]) => ({ name, value }))
@@ -8520,11 +8692,21 @@ function securityBlock(security) {
   return nodes;
 }
 
-/** Which profile answers this endpoint, and why each one does or does not. */
+/** Which credential answers this endpoint, and why each one does or does not.
+ *
+ *  Two kinds until Proposal 0018's stage 5: a profile, and an api connection
+ *  whose selection covers this endpoint. A selection is one or the other. */
 function profileChooser(d) {
   const offered = d.auth_profiles;
   if (!offered) return [];
-  const nodes = [el('h3', {}, 'Authentication profile')];
+  const nodes = [el('h3', {}, 'Credential')];
+  const selectedId = () => S.connectionId || S.authProfileId;
+  const select = (p) => {
+    S.authProfileId = p.kind === 'connection' ? null : p.id;
+    S.connectionId = p.kind === 'connection' ? p.id : null;
+    renderWorkspace();
+  };
+  const clear = () => { S.authProfileId = null; S.connectionId = null; renderWorkspace(); };
 
   if (!offered.project) {
     nodes.push(el('p', { class: 'muted' },
@@ -8547,15 +8729,16 @@ function profileChooser(d) {
 
   if (!offered.profiles.length) {
     nodes.push(el('p', { class: 'muted' },
-      'This project has no authentication profiles yet.'));
+      'Nothing offers a credential for this endpoint yet: no profile, and no API '
+      + 'connection whose operations include it.'));
     return nodes;
   }
 
   nodes.push(el('p', { class: 'muted' },
-    S.authProfileId
+    selectedId()
       ? 'The selection travels with this request and is saved with it.'
-      : 'No authentication profile selected — the API\'s own configuration acts, '
-        + 'which is what happened before profiles existed.'));
+      : 'No credential selected — the API\'s own configuration acts, which is what '
+        + 'happened before profiles existed.'));
 
   const verdictShape = {
     compatible: ['will-send', '✓ compatible'],
@@ -8565,25 +8748,24 @@ function profileChooser(d) {
   };
 
   for (const p of offered.profiles) {
-    const chosen = p.id === S.authProfileId;
+    const chosen = p.kind === 'connection'
+      ? p.id === S.connectionId : p.id === S.authProfileId;
     const shape = verdictShape[p.match.verdict] || verdictShape.unknown;
     nodes.push(el('div', { class: 'card tight' + (chosen ? ' chosen' : '') },
       el('div', { style: 'display:flex;gap:10px;align-items:baseline;flex-wrap:wrap' },
         el('strong', {}, chosen ? '● ' : '○ ', p.name),
+        el('span', { class: 'tag' }, p.kind === 'connection' ? 'connection' : 'profile'),
         el('span', { class: 'mono dim' }, profileSends(p)),
         el('span', { class: shape[0] }, shape[1])),
       el('div', { class: 'field-note' }, p.match.detail),
       el('div', { class: 'field-note' }, 'credential ', credentialPill(p.credential)),
       el('div', { class: 'actions' },
         chosen
-          ? el('button', {
-            class: 'btn ghost',
-            onclick: () => { S.authProfileId = null; renderWorkspace(); },
-          }, 'Clear selection')
+          ? el('button', { class: 'btn ghost', onclick: clear }, 'Clear selection')
           : el('button', {
             class: 'btn', disabled: p.selectable ? null : true,
             title: p.selectable ? '' : 'this build cannot present this mechanism',
-            onclick: () => { S.authProfileId = p.id; renderWorkspace(); },
+            onclick: () => select(p),
           }, `Use ${p.name}`))));
   }
   return nodes;
@@ -9125,6 +9307,7 @@ function payload() {
     project: S.projectId,
     saved_request: S.savedRequestId,
     auth_profile: S.authProfileId,
+    connection: S.connectionId,
   };
 }
 

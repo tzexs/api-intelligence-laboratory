@@ -337,7 +337,7 @@ What we can present to an API, by reference.
 | `parameter`, `scheme`, `scopes` | text, varchar(40), json | what a header, query or OAuth profile carries |
 | `secret_ref` | text | nullable. The reference the profile *says* — a string, never a value |
 | `secret_ref_id` | bigint FK → `secret_ref` (SET NULL) | nullable; resolved from `secret_ref` at write time, the row created on first sight |
-| `bound_api_key` | varchar(80) | nullable. The API the profile *says* it is bound to |
+| `bound_api_key` | varchar(80) | nullable. The API the profile *says* it is bound to. An `api` connection's `endpoints` is what this became (Proposal 0018 §3.1) |
 | `bound_api_id` | bigint FK → `api` (SET NULL) | nullable; resolved from `bound_api_key` when the corpus has been mirrored, and settled by the sync when it is mirrored later |
 | `description`, `notes` | text | nullable |
 | `tags` | json | nullable |
@@ -377,6 +377,13 @@ merged, for the reason the merge happened at all: keeping them apart made
 a warehouse could name its password. A source and a destination were always the
 same shape (an account, a user, some session context, a credential by reference);
 `direction` is the only thing that ever differed.
+
+`endpoints` (json, nullable) is the `api` kind's selection (Proposal 0018
+§3.2): which of the API's operations this credential is for, by endpoint id,
+NULL or empty meaning every operation. A selection over the API's definition,
+never a copy of it. `direction` is `source` \| `destination` \| `api`, and an
+`api` connection is the `api` type: its `config` carries the scheme (`api`,
+`auth`, `parameter`, `scheme`, `scopes`). Revision `4e830842f081`.
 
 ### `held_secret`
 A password somebody typed on a connection form, sealed. The one place a

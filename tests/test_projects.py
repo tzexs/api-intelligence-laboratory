@@ -205,9 +205,10 @@ def test_a_saved_request_holds_the_caller_layer_and_nothing_else(records: Record
         "id", "name", "description", "api_id", "endpoint_id", "target_id",
         "parameters", "headers", "accept", "body", "date_window",
         "experiments", "experiment_config", "created_at", "updated_at",
-        # A reference to a profile in this project, never the configuration and
-        # never a credential. `None` when nothing was selected.
-        "auth_profile_id",
+        # A reference to a profile, or to an api connection (Proposal 0018
+        # §3.1), never the configuration and never a credential. `None` when
+        # nothing was selected; never both.
+        "auth_profile_id", "connection_id",
     }
     # No key anywhere in the document may describe the API rather than the
     # intent, and no value may be a URL.

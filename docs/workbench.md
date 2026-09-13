@@ -438,11 +438,25 @@ refused and a reference is the only path, which is how a workspace that must
 not hold passwords says so. The Secrets screen shows the key's state.
 
 **New connection walks three steps.** Direction first — a source that datasets
-read from, or a destination that ingestion plans write to — then the system,
-each with its mark and a note when its driver is not installed, then the
-details: name, description, the system's own keys, the authentication method and
-what it needs, and the reference to the secret. Editing an existing connection
-opens the details directly; `change` beside the system goes back a step.
+read from, a destination that ingestion plans write to, or an API that requests
+call — then the system (or the API), each with its mark and a note when its
+driver is not installed, then the details: name, description, the system's own
+keys, the authentication method and what it needs, and the credential. Editing
+an existing connection opens the details directly; `change` beside the system
+goes back a step.
+
+**An API connection** (Proposal 0018 §3.1) is what an authentication profile
+was, on the entity it always belonged to: an API in this workspace, the
+scheme its requests carry — which header or query parameter, the word before a
+bearer token, the scopes — the credential, and **which of the API's operations
+this credential is for**. That selection is over the API's definition and
+never a copy of it; empty means every operation. It is enforced where the
+profile's binding never was: an endpoint outside the selection is not offered
+the connection, and a request that names one anyway is refused by name. On an
+endpoint, *Credential* offers profiles and covering connections side by side
+until stage 5 removes profiles; a saved request records the one it chose, and
+carries its own values — the connection says *which operations*, the request
+says *with what* (§3.2).
 
 There are two places to reach them, and the difference matters:
 
