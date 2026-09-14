@@ -3807,10 +3807,11 @@ class Workbench:
 
         added_to: str | None = None
         if project is not None:
-            projects_mod.add_member(
-                self._records(), project, result.api_id,
-                actor_key=self._holder_key(user),
-            )
+            # Through the same door the APIs tab uses, so the new API enters
+            # the project the way §3.5 says: through the connection it can
+            # have -- a `none` one made for an API that declares no
+            # authentication, a membership still needing one otherwise.
+            self.add_member(project, api_id=result.api_id, user=user)
             added_to = project
 
         return {
@@ -5648,10 +5649,11 @@ class Workbench:
 
         added_to: str | None = None
         if project is not None:
-            projects_mod.add_member(
-                self._records(), project, result.api_id,
-                actor_key=self._holder_key(user),
-            )
+            # Through the same door the APIs tab uses, so the new API enters
+            # the project the way §3.5 says: through the connection it can
+            # have -- a `none` one made for an API that declares no
+            # authentication, a membership still needing one otherwise.
+            self.add_member(project, api_id=result.api_id, user=user)
             added_to = project
 
         return {
