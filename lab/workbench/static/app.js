@@ -698,7 +698,46 @@ const MEMBER_STATE = {
   not_imported: { tone: 'unknown-val', note: 'no endpoints imported yet' },
   missing: { tone: 'cred-missing', note: 'not in Forge API' },
   invalid: { tone: 'cred-missing', note: 'the corpus entry does not load' },
+  // 0019 §3.5: a project calls an API through a connection, and until this
+  // membership has one nothing is sent through it.
+  no_connection: { tone: 'cred-missing', note: 'needs an API connection' },
+  connection_missing: { tone: 'cred-missing', note: 'its connection is gone' },
 };
+
+/** The connection config an API's declared auth block starts from. */
+function apiSchemeFrom(a) {
+  const ds = a && a.declared_scheme;
+  const config = { api: a ? a.id : '', auth: ds ? ds.type : 'api_key_header' };
+  if (ds && ds.parameter) config.parameter = ds.parameter;
+  if (ds && ds.scheme && ds.scheme !== 'Bearer') config.scheme = ds.scheme;
+  return config;
+}
+
+/** New API connection for `apiId`, from inside a project: the form opens at
+ *  the details with the API and its declared scheme filled in, and saving
+ *  adds the connection to the project and comes back to its APIs tab. */
+async function showNewApiConnection(apiId) {
+  const projectId = S.projectId;
+  if (!S.apis || !S.apis.length) {
+    try { S.apis = (await api('/api/apis')).apis; } catch { S.apis = []; }
+  }
+  const a = apiId ? (S.apis || []).find((x) => x.id === apiId) : null;
+  S.connAfterSave = async (saved) => {
+    S.projectId = projectId;
+    try {
+      S.project = await post(`/api/projects/${projectId}/apis`, { connection_id: saved.id });
+    } catch (e) { toast(e.message, { sticky: true }); }
+    S.view = 'project';
+    S.projectTab = 'apis';
+    await openProject(projectId);
+    toast(`"${saved.name}" added to ${S.project ? S.project.name : projectId}.`);
+  };
+  await showConnectionForm(null, 'api', a ? {
+    config: apiSchemeFrom(a),
+    name: a.name || a.id,
+    secret_ref: (a.declared_scheme && a.declared_scheme.secret_ref) || '',
+  } : { config: { api: '', auth: 'api_key_header' } });
+}
 
 // `library` is the APIs area: the corpus, browsable without going through a
 // project. It was already reachable by URL (`#/elexon`) and had no way in from
@@ -4174,16 +4213,19 @@ function renderProjectNav() {
   }
   for (const m of members) {
     const shape = MEMBER_STATE[m.state] || MEMBER_STATE.invalid;
+    // Named for the connection the project calls through, with the API
+    // under it; a membership still without one is named for the API.
     list.append(el('button', {
       class: 'api-item' + (m.api_id === S.apiId ? ' active' : ''),
-      'aria-label': `${m.api_id}, ${m.endpoint_count} endpoints`,
+      'aria-label': `${m.connection ? m.connection.name : m.api_id}, ${m.endpoint_count} endpoints`,
       onclick: () => {
         if (m.state === 'missing') { toast(m.detail); return; }
         selectApi(m.api_id);
       },
     },
-      el('span', { class: 'name' }, m.api_id),
+      el('span', { class: 'name' }, m.connection ? m.connection.name : m.api_id),
       el('span', { class: `meta ${shape.tone}` },
+        m.connection ? `${m.api_id} · ` : '',
         shape.note || `${m.endpoint_count} ep`,
         m.state === 'available' && m.run_count ? ` · ${m.run_count} runs` : '')));
   }
@@ -4508,27 +4550,40 @@ function showProjectOverview() {
             ? el('div', { class: 'tags', style: 'margin-top:6px' },
               ...p.tags.map((t) => el('span', { class: 'tag' }, t)))
             : null),
-        createAction('+ Add API', showAddApi)));
+        createAction('+ Add API connection', showAddApi)));
 
-  // -- the APIs this project calls ------------------------------------------
+  // -- the API connections this project calls through (0019 §3.5) -----------
   nodes.push(el('p', { class: 'muted' },
-    'The APIs this project calls. Each is a reference to an API already known '
-    + 'here — the base URL, host allowlist, budget and endpoints stay in the '
-    + 'corpus, so the same API can serve any number of projects. Which credential '
-    + 'a request presents is chosen per sync, from the API connections that '
-    + 'cover its endpoint.'));
+    'The API connections this project calls through. Each names an API already known '
+    + 'here — its base URL, host allowlist, budget and endpoints stay in the corpus — '
+    + 'and carries the scheme, the key and the operations it is for. A sync calls '
+    + 'through one of these; a call through a membership with no connection is refused '
+    + 'rather than sent without a key.'));
   if (!p.members.length) {
     nodes.push(el('p', { class: 'muted' },
-      'This project has no APIs yet. Add API picks one already known here; '
-      + 'the project stores a reference to it and nothing else.'));
+      'This project calls no API yet. Add an API connection: one that exists, or a new '
+      + 'one for an API in your library.'));
     nodes.push(el('div', { class: 'actions' },
-      el('button', { class: 'btn primary', onclick: showAddApi }, 'Add API')));
+      el('button', { class: 'btn primary', onclick: showAddApi }, 'Add API connection')));
   } else {
     nodes.push(el('table', { class: 'rows' },
       el('thead', {}, el('tr', {},
-        el('th', {}, 'API'), el('th', {}, 'endpoints'), el('th', {}, 'runs'),
-        el('th', {}, 'credential'), el('th', {}, ''))),
+        el('th', {}, 'connection'), el('th', {}, 'API'), el('th', {}, 'credential'),
+        el('th', {}, 'operations'), el('th', {}, 'runs'), el('th', {}, ''))),
       el('tbody', {}, p.members.map((m) => el('tr', {},
+        el('td', {},
+          m.connection
+            ? el('div', {}, m.connection.name,
+              el('div', { class: 'field-note mono' }, schemeSends(m.connection)))
+            : el('div', {},
+              el('span', { class: 'cred-missing' },
+                m.state === 'no_connection' ? 'no connection yet' : (m.detail || m.state)),
+              m.state === 'no_connection' || m.state === 'connection_missing'
+                ? el('div', {}, el('button', {
+                  class: 'btn', style: 'margin-top:4px',
+                  onclick: () => showNewApiConnection(m.api_id),
+                }, 'Add a connection'))
+                : null)),
         el('td', {},
           m.state === 'missing' || m.state === 'invalid'
             ? el('span', { class: 'unknown-val' }, m.api_id)
@@ -4536,24 +4591,37 @@ function showProjectOverview() {
               class: 'btn ghost', style: 'padding:1px 8px',
               onclick: () => selectApi(m.api_id),
             }, m.api_id),
-          m.state !== 'available'
+          m.state === 'missing' || m.state === 'invalid' || m.state === 'not_imported'
             ? el('div', { class: 'field-note' }, m.detail || m.state)
-            : el('div', { class: 'field-note' }, m.name)),
-        el('td', {}, String(m.endpoint_count)),
+            : el('div', { class: 'field-note' }, `${m.name} · ${m.endpoint_count} endpoints`)),
+        el('td', {}, m.connection
+          ? credentialPill(m.connection.credential.credential || {
+            status: m.connection.credential.state === 'ok' ? 'not_required' : 'absent',
+            detail: m.connection.credential.detail, ref: m.connection.credential.secret_ref })
+          : el('span', { class: 'unknown-val' }, '—')),
+        el('td', {}, m.connection
+          ? ((m.connection.endpoints || []).length
+            ? `${m.connection.endpoints.length} operation${m.connection.endpoints.length === 1 ? '' : 's'}`
+            : 'every operation')
+          : ''),
         el('td', {}, String(m.run_count)),
-        el('td', {}, m.auth ? credCell(m.auth) : el('span', { class: 'unknown-val' }, 'unknown')),
         el('td', {}, el('button', {
           class: 'btn ghost',
           onclick: async () => {
-            if (!confirm(`Remove ${m.api_id} from this project?\n\n`
-              + 'The API, its endpoints and its recorded runs are not touched — '
-              + 'only this project\'s reference to it.')) return;
-            S.project = await api(`/api/projects/${S.projectId}/apis/${m.api_id}`,
+            const what = m.connection ? `${m.connection.name} (${m.api_id})` : m.api_id;
+            if (!confirm(`Remove ${what} from this project?\n\n`
+              + 'The connection, the API, its endpoints and its recorded runs are not '
+              + 'touched — only this project\'s reference. Syncs calling through it are '
+              + 'kept and say what they lost.')) return;
+            const ref = m.connection_id || m.api_id;
+            S.project = await api(`/api/projects/${S.projectId}/apis/${encodeURIComponent(ref)}`,
               { method: 'DELETE' });
             renderProjectNav();
             showProjectOverview();
           },
         }, 'remove')))))));
+    nodes.push(el('div', { class: 'actions' },
+      el('button', { class: 'btn', onclick: showAddApi }, '+ Add API connection')));
   }
 
   // -- the source connection (Proposal 0018 §3.3: at most one) ---------------
@@ -4727,6 +4795,7 @@ function showProjectOverview() {
           el('td', { class: 'mono' },
             sy.endpoint_ref || el('span', { class: 'unknown-val' }, sy.endpoint_id),
             el('div', { class: 'field-note' }, sy.api_id
+              + (sy.connection_name ? ` · through ${sy.connection_name}` : '')
               + (overrides ? ` · ${overrides} override${overrides === 1 ? '' : 's'}` : ' · inherits everything'))),
           el('td', { class: 'mono' },
             sy.destination.state === 'ok'
@@ -5935,7 +6004,7 @@ async function showConnection(connectionId) {
  * are defaults for the session. The split is the form: everything in the second
  * group is a thing a query may name for itself, so asking for it up front makes
  * six optional questions look like six required ones. */
-async function showConnectionForm(existing = null, direction = 'source') {
+async function showConnectionForm(existing = null, direction = 'source', preset = null) {
   $('#welcome').hidden = true;
   const ws = $('#workspace');
   ws.hidden = false;
@@ -5959,6 +6028,15 @@ async function showConnectionForm(existing = null, direction = 'source') {
     // Which operations an api connection is for. Empty means every operation.
     endpoints: [...((existing && existing.endpoints) || [])],
   };
+  if (preset) {
+    // Opened for one API, from a project: the scheme its definition declares
+    // is the starting point, and the key is the person's to give.
+    S.connDraft.direction = 'api';
+    S.connDraft.type = 'api';
+    S.connDraft.config = { ...preset.config };
+    S.connDraft.name = preset.name || '';
+    if (preset.secret_ref) S.connDraft.secret_ref = preset.secret_ref;
+  }
   // Asked every time the form opens, not once per page load: an API added
   // under APIs a minute ago is the one this connection is most likely for,
   // and a list remembered from before it existed would leave it off the
@@ -5970,9 +6048,11 @@ async function showConnectionForm(existing = null, direction = 'source') {
     { id: 'details', label: 'Details' },
   ];
   // Editing goes straight to the details; a new connection walks the steps.
-  const wizard = { step: existing ? 'details' : 'direction' };
-  const leave = () => (existing ? showConnection(existing.id)
-    : showWorkspaceConnections(S.connFilter));
+  const wizard = { step: (existing || (preset && preset.config.api)) ? 'details' : 'direction' };
+  const leave = () => {
+    if (S.connAfterSave) { S.connAfterSave = null; }
+    return existing ? showConnection(existing.id) : showWorkspaceConnections(S.connFilter);
+  };
 
   /** What is still missing, in the order somebody would fill it in.
    *
@@ -6048,7 +6128,11 @@ async function showConnectionForm(existing = null, direction = 'source') {
             + 'and it works before you save.',
         d.direction === 'api'
           ? apiPicker((id) => {
-            if (id !== d.config.api) { d.config = { api: id, auth: 'api_key_header' }; d.endpoints = []; }
+            if (id !== d.config.api) {
+              // The scheme the API declares, as the starting point. Never a value.
+              d.config = apiSchemeFrom((S.apis || []).find((x) => x.id === id) || { id });
+              d.endpoints = [];
+            }
             d.type = 'api'; wizard.step = 'details'; render();
           }, d.config.api)
           : systemPicker((t) => {
@@ -6276,6 +6360,13 @@ async function saveConnection(existing) {
         body: JSON.stringify(connectionBody()),
       })
       : await post('/api/connections', connectionBody());
+    // Opened from a project's APIs tab: the connection goes into the project
+    // and the person lands back there.
+    if (S.connAfterSave) {
+      const after = S.connAfterSave; S.connAfterSave = null;
+      await after(saved);
+      return;
+    }
     // Land on the object, not back in the list: you almost always want to test
     // the thing you just described.
     await showConnection(saved.id);
@@ -6906,12 +6997,14 @@ function showSyncForm(existing = null) {
   const ws = $('#workspace');
   ws.hidden = false;
   const p = S.project;
-  // Only an API with endpoint definitions: a sync calls one of them.
-  const members = (p.members || []).filter((m) => m.state === 'available');
+  // A sync calls through one of the project's connections (0019 §3.5): only a
+  // membership with a connection and an API with endpoint definitions.
+  const members = (p.members || []).filter((m) => m.state === 'available' && m.connection);
   S.syncDraft = existing
     ? {
       name: existing.name || '',
       api_id: existing.api_id, endpoint_id: existing.endpoint_id,
+      connection_id: existing.connection_id || '',
       destination_id: existing.destination_id || '',
       record_path: existing.record_path || '',
       destination_table: existing.destination_table || '',
@@ -6919,6 +7012,7 @@ function showSyncForm(existing = null) {
     : {
       name: '',
       api_id: (members[0] || {}).api_id || '', endpoint_id: '',
+      connection_id: (members[0] || {}).connection_id || '',
       // The project's destination, when it has one: nine syncs in ten land
       // there, and a draft is one click away from a table anyway.
       destination_id: (p.destination && p.destination.state !== 'missing')
@@ -6949,6 +7043,10 @@ function showSyncForm(existing = null) {
           el('b', {}, 'Could not read the operations'), e.message)));
       return;
     }
+    // Only the operations the connection is for; empty means every operation.
+    const member = members.find((m) => m.connection_id === d.connection_id);
+    const selected = new Set((member && member.connection.endpoints) || []);
+    const offered = selected.size ? list.filter((x) => selected.has(x.id)) : list;
     endpointBox.replaceChildren(
       el('select', {
         id: 'sy-endpoint',
@@ -6961,7 +7059,7 @@ function showSyncForm(existing = null) {
         },
       },
       el('option', { value: '', selected: d.endpoint_id ? null : '' }, '— choose —'),
-      ...list.map((x) => el('option', {
+      ...offered.map((x) => el('option', {
         value: x.id, selected: x.id === d.endpoint_id ? '' : null,
       }, `${x.method} ${x.path}${x.summary ? ` — ${x.summary}` : ''}`))),
       el('div', { class: 'field-note' },
@@ -6981,18 +7079,24 @@ function showSyncForm(existing = null) {
             onclick: () => openSync(existing.id) }, 'Open the call'))),
     ]
     : [
-      el('label', {}, 'API'),
+      el('label', {}, 'API connection'),
       el('div', {},
         el('select', {
           id: 'sy-api',
-          onchange: (e) => { d.api_id = e.target.value; d.endpoint_id = ''; renderEndpoints(); },
+          onchange: (e) => {
+            const m = members.find((x) => x.connection_id === e.target.value);
+            d.connection_id = e.target.value;
+            d.api_id = m ? m.api_id : '';
+            d.endpoint_id = '';
+            renderEndpoints();
+          },
         }, ...members.map((m) => el('option', {
-          value: m.api_id, selected: m.api_id === d.api_id ? '' : null,
-        }, m.name || m.api_id))),
+          value: m.connection_id, selected: m.connection_id === d.connection_id ? '' : null,
+        }, `${m.connection.name} — ${m.api_id}`))),
         el('div', { class: 'field-note' },
           members.length
-            ? 'One of this project\'s APIs.'
-            : 'This project has no API with endpoint definitions. Add one under APIs first.')),
+            ? 'One of this project\'s API connections: the API and the key the call presents.'
+            : 'This project has no API connection with endpoint definitions. Add one under APIs first.')),
       el('label', {}, 'Endpoint'),
       endpointBox,
     ];
@@ -7114,7 +7218,7 @@ async function saveSync(existing) {
     } else {
       if (!d.endpoint_id) throw new Error('choose the endpoint this sync calls');
       await post(`/api/projects/${S.projectId}/syncs`,
-        { ...body, api_id: d.api_id, endpoint_id: d.endpoint_id });
+        { ...body, api_id: d.api_id, endpoint_id: d.endpoint_id, connection_id: d.connection_id || null });
     }
     S.project = await api(`/api/projects/${S.projectId}`);
     S.projectTab = 'syncs';
@@ -7355,35 +7459,91 @@ async function showAddApi() {
   const ws = $('#workspace');
   ws.hidden = false;
   ws.replaceChildren(el('div', { class: 'workspace' },
-    el('p', { class: 'muted' }, 'Loading the library…')));
+    el('p', { class: 'muted' }, 'Loading…')));
 
-  // Your library, and only the half of it that can be called: a catalog entry
-  // has no endpoints, so a project could do nothing with it yet. An API that is
-  // in the Store and not in your library is one click away, and the note says so.
-  const mine = await api('/api/library/mine?kind=corpus&sort=name');
+  // What a project imports is an API connection (0019 §3.5): the API, the
+  // scheme, the key, the operations. The library is the second way in, kept
+  // for an API that has no connection yet: adding it resolves to the
+  // workspace's connection when there is one, makes a `none` connection when
+  // the API declares no authentication, and otherwise adds the membership as
+  // one still needing a connection.
+  const [conns, mine] = await Promise.all([
+    api('/api/connections?direction=api'),
+    api('/api/library/mine?kind=corpus&sort=name'),
+  ]);
   const apis = mine.apis.map((a) => ({ ...a, id: a.api_id }));
-  const members = new Set((S.project?.members || []).map((m) => m.api_id));
+  const members = S.project ? S.project.members : [];
+  const inProject = new Set(members.map((m) => m.connection_id).filter(Boolean));
+  const apisInProject = new Set(members.map((m) => m.api_id));
+  const available = (conns.connections || []).filter((c) => !inProject.has(c.id));
+
+  const addConnection = async (c) => {
+    try {
+      S.project = await post(`/api/projects/${S.projectId}/apis`, { connection_id: c.id });
+      renderProjectNav();
+      S.projectTab = 'apis';
+      showProjectOverview();
+      toast(`${c.name} added to ${S.project.name}.`);
+    } catch (e) { toast(e.message, { sticky: true }); }
+  };
+  const addApi = async (a) => {
+    try {
+      S.project = await post(`/api/projects/${S.projectId}/apis`, { api_id: a.id });
+      renderProjectNav();
+      S.projectTab = 'apis';
+      showProjectOverview();
+      const member = (S.project.members || []).find((m) => m.api_id === a.id);
+      toast(member && member.state === 'no_connection'
+        ? `${a.id} added; it still needs an API connection — its key goes on the connection.`
+        : `${a.id} added to ${S.project.name}.`, { sticky: Boolean(member && member.state === 'no_connection') });
+    } catch (e) { toast(e.message, { sticky: true }); }
+  };
 
   ws.replaceChildren(el('div', { class: 'workspace' },
     el('div', { class: 'ws-head' },
-      el('div', { class: 'ws-title' }, 'Add API'),
+      el('div', { class: 'ws-title' }, 'Add API connection'),
       el('div', { class: 'ws-sub' },
         `to ${S.project ? S.project.name : S.projectId}`)),
     addApiTabs('library'),
     el('p', { class: 'muted' },
-      'The APIs in your library that are ready to call. Adding one stores a reference '
-      + 'to it in the project — its base URL, host allowlist, budget, credential '
-      + 'reference, endpoints and targets stay where they are defined and are not copied.'),
+      'A project calls an API through a connection: the API, the scheme its requests '
+      + 'carry, the key — typed, or a reference to a Secret — and which of its '
+      + 'operations that key is for. Adding one stores a reference to it; nothing is copied.'),
+    el('div', { class: 'actions' },
+      el('button', { class: 'btn primary', onclick: () => showNewApiConnection(null) },
+        '+ New API connection')),
+    el('h3', {}, 'API connections in this workspace'),
+    available.length
+      ? el('table', { class: 'rows' },
+        el('thead', {}, el('tr', {},
+          el('th', {}, 'connection'), el('th', {}, 'API'), el('th', {}, 'scheme'),
+          el('th', {}, 'operations'), el('th', {}, ''))),
+        el('tbody', {}, available.map((c) => el('tr', {},
+          el('td', {}, c.name,
+            c.description ? el('div', { class: 'field-note' }, c.description) : null),
+          el('td', { class: 'mono' }, c.api || (c.config || {}).api || '?'),
+          el('td', { class: 'mono' }, c.sends || '—'),
+          el('td', {}, (c.endpoints || []).length
+            ? `${c.endpoints.length} operation${c.endpoints.length === 1 ? '' : 's'}`
+            : 'every operation'),
+          el('td', {}, el('button', { class: 'btn', onclick: () => addConnection(c) }, 'add'))))))
+      : el('p', { class: 'muted' },
+        (conns.connections || []).length
+          ? 'Every API connection in this workspace is already in this project.'
+          : 'No API connection in this workspace yet. Create one above.'),
+    el('h3', {}, 'Or an API from your library'),
     el('p', { class: 'muted' },
-      'Not here? ',
+      'An API with no connection here yet. Adding it takes the workspace\'s connection '
+      + 'for it when there is exactly one, makes a connection with no authentication '
+      + 'when the API declares none, and otherwise adds it as needing a connection. ',
       el('button', { class: 'link-button', onclick: () => showApis('store') },
-        'Take it from the Store first'),
+        'Not here? Take it from the Store first'),
       ' — a catalog entry with no endpoints has to be built from its documentation '
       + 'before a project can use it.'),
     el('table', { class: 'rows' },
       el('thead', {}, el('tr', {},
         el('th', {}, 'API'), el('th', {}, 'provider'), el('th', {}, 'endpoints'),
-        el('th', {}, 'credential'), el('th', {}, ''))),
+        el('th', {}, 'declares'), el('th', {}, ''))),
       el('tbody', {}, apis.map((a) => el('tr', {},
         el('td', {}, a.id, a.name ? el('div', { class: 'field-note' }, a.name) : null),
         el('td', {}, a.provider || el('span', { class: 'unknown-val' }, 'unknown')),
@@ -7395,20 +7555,13 @@ async function showAddApi() {
             ? el('div', { class: 'field-note' },
               'no endpoints imported; bench import first')
             : null),
-        el('td', {}, a.auth ? credCell(a.auth) : ''),
-        el('td', {}, members.has(a.id)
+        el('td', { class: 'mono' },
+          a.declared_scheme ? a.declared_scheme.type : (a.auth ? credCell(a.auth) : '')),
+        el('td', {}, apisInProject.has(a.id)
           ? el('span', { class: 'muted' }, 'in this project')
           : el('button', {
             class: 'btn', disabled: a.error ? true : null,
-            onclick: async () => {
-              try {
-                S.project = await post(
-                  `/api/projects/${S.projectId}/apis`, { api_id: a.id });
-                renderProjectNav();
-                showProjectOverview();
-                toast(`${a.id} added to ${S.project.name}.`);
-              } catch (e) { toast(e.message); }
-            },
+            onclick: () => addApi(a),
           }, 'add')))))),
     el('div', { class: 'actions' },
       el('button', { class: 'btn ghost', onclick: showProjectOverview }, '← back to project')),
@@ -8353,7 +8506,11 @@ async function openEndpoint(endpointId, saved = null) {
   // why an empty override set is a perfectly ordinary sync.
   S.syncId = saved ? saved.id : null;
   S.syncName = saved ? saved.name : null;
-  S.connectionId = saved ? (saved.connection_id || null) : null;
+  // The connection the call goes through: the sync's, else the one of the
+  // project's that is for this operation when there is exactly one (0019
+  // §3.5). Several, or none: no selection, and the page says which.
+  const offered = S.detail.credentials || {};
+  S.connectionId = (saved && saved.connection_id) || offered.default || null;
   S.values = saved ? { ...saved.parameters } : {};
   S.headers = saved
     ? Object.entries(saved.headers || {}).map(([name, value]) => ({ name, value }))
@@ -8425,7 +8582,7 @@ function renderWorkspace() {
       // one is how a preview stops matching the request it describes.
       await openEndpoint(S.endpointId);
     }),
-    credentialBanner(d),
+    callBanner(d),
     d.disabled ? el('div', { class: 'banner warn' },
       el('b', {}, 'Disabled for batch runs'),
       'This endpoint is excluded from `--all` by bench.yaml. It remains fully '
@@ -8531,6 +8688,36 @@ function targetsCard(a) {
           el('td', {}, el('span', { class: c.status === 'present' ? '' : 'unknown-val' },
             c.status)));
       }))));
+}
+
+/** Inside a project, which connection this call goes through (0019 §3.5);
+ *  outside one, the API's own credential, as it always was. */
+function callBanner(d) {
+  const offered = d.credentials;
+  if (!offered || !offered.project || offered.blocked_by_target) return credentialBanner(d);
+  const through = (offered.offered || []).find((c) => c.id === S.connectionId);
+  if (through) {
+    return el('div', { class: 'banner info' },
+      el('b', {}, `Calls through ${through.name}`),
+      ` · ${schemeSends(through)} · credential `, credentialPill(through.credential),
+      el('div', { class: 'field-note' },
+        offered.offered.length > 1
+          ? 'Chosen among this project\'s connections for this API; change it under '
+            + 'Documentation → Credential.'
+          : 'The project\'s connection for this API. The key is resolved at the transport '
+            + 'and never displayed, logged or recorded.'));
+  }
+  return el('div', { class: 'banner warn' },
+    el('b', {}, offered.offered.length
+      ? 'Choose which connection this call goes through'
+      : 'This project has no connection for this call'),
+    offered.detail || 'No API connection of this project covers this endpoint.',
+    el('div', { class: 'actions' },
+      offered.offered.length
+        ? el('button', { class: 'btn', onclick: () => { S.tab = 'documentation'; renderWorkspace(); } },
+          'Choose a credential')
+        : el('button', { class: 'btn', onclick: () => showNewApiConnection(S.apiId) },
+          'Add an API connection')));
 }
 
 function credentialBanner(d) {
@@ -8694,18 +8881,37 @@ function credentialChooser(d) {
   }
 
   if (!offered.offered.length) {
-    nodes.push(el('p', { class: 'muted' },
-      'No API connection covers this endpoint yet. Create one under Connections: '
-      + 'the API, the scheme its requests carry, the credential, and which of its '
-      + 'operations that credential is for.'));
+    // Nothing of this project's is for this operation. Said in the sentence a
+    // run would refuse with, and with the way to fix it.
+    nodes.push(el('div', { class: 'banner warn' },
+      el('b', {}, 'This project has no connection for this call'),
+      offered.detail || 'No API connection of this project covers this endpoint.',
+      el('div', { class: 'actions' },
+        el('button', { class: 'btn', onclick: () => showNewApiConnection(S.apiId) },
+          'Add an API connection'))));
+    return nodes;
+  }
+
+  if (offered.offered.length === 1 && offered.default && S.connectionId === offered.default) {
+    // The common case: one connection of the project's is for this operation,
+    // and the call goes through it. Not a choice, so not a chooser.
+    const c = offered.offered[0];
+    nodes.push(el('div', { class: 'card tight chosen' },
+      el('div', { style: 'display:flex;gap:10px;align-items:baseline;flex-wrap:wrap' },
+        el('strong', {}, 'Calls through ', c.name),
+        el('span', { class: 'mono dim' }, schemeSends(c)),
+        el('span', { class: 'field-note' }, 'credential ', credentialPill(c.credential))),
+      el('div', { class: 'field-note' },
+        'The project\'s connection for this API. Another one added under APIs would '
+        + 'make this a choice.')));
     return nodes;
   }
 
   nodes.push(el('p', { class: 'muted' },
     S.connectionId
       ? 'The selection travels with this request and is saved with it.'
-      : 'No credential selected — the API\'s own configuration acts, which is what '
-        + 'happened before a credential could be chosen.'));
+      : 'Several of this project\'s connections are for this operation. Choose one — '
+        + 'a call through none of them is refused rather than sent without a key.'));
 
   const verdictShape = {
     compatible: ['will-send', '✓ compatible'],

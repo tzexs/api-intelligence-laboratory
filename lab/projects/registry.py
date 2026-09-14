@@ -236,8 +236,11 @@ def _project_model(row: Any) -> Project:
         tags=tuple(row.tags or ()),
         notes=row.notes,
         members=tuple(
-            Membership(api=m.api_key, added_at=_aware(m.added_at), notes=m.notes)
-            for m in sorted(row.apis, key=lambda m: (m.added_at, m.api_key))
+            Membership(
+                api=m.api_key, connection=m.connection_key,
+                added_at=_aware(m.added_at), notes=m.notes,
+            )
+            for m in sorted(row.apis, key=lambda m: (m.added_at, m.api_key, m.connection_key or ""))
         ),
         destinations=tuple(
             DestinationRef(
@@ -539,20 +542,29 @@ def save_project(
         for name, value in _project_values(project).items():
             setattr(row, name, value)
 
-        wanted = {m.api: m for m in project.members}
+        wanted = {m.key: m for m in project.members}
         for existing in list(row.apis):
-            if existing.api_key not in wanted:
+            key = existing.connection_key or f"api:{existing.api_key}"
+            if key not in wanted:
                 session.delete(existing)
             else:
-                member = wanted.pop(existing.api_key)
+                member = wanted.pop(key)
                 existing.added_at = member.added_at
                 existing.notes = member.notes
                 existing.api_id = _api_id(session, records.workspace_id, member.api)
+                existing.connection_id = _connection_id(
+                    session, records.workspace_id, member.connection
+                )
+        # Deletions first, then additions: a membership that resolves an
+        # unresolved one of the same API leaves and arrives in one save, and
+        # the unique key on the connection must see the old row go first.
+        session.flush()
         for member in wanted.values():
             session.add(ProjectApi(
-                project_id=row.id, api_key=member.api, added_at=member.added_at,
-                notes=member.notes,
+                project_id=row.id, api_key=member.api, connection_key=member.connection,
+                added_at=member.added_at, notes=member.notes,
                 api_id=_api_id(session, records.workspace_id, member.api),
+                connection_id=_connection_id(session, records.workspace_id, member.connection),
             ))
 
         chosen = {d.destination: d for d in project.destinations}
@@ -622,26 +634,33 @@ def delete_project(
 
 
 def add_member(
-    records: Records, project_id: str, api_id: str, *, actor_key: str | None = None
+    records: Records, project_id: str, api_id: str, connection_id: str | None = None, *,
+    actor_key: str | None = None,
 ) -> Project:
-    """Add an API to a project. Idempotent, and never a copy.
+    """Add a membership of ``api_id`` to a project, through ``connection_id``
+    when one is given. Idempotent, and never a copy.
 
-    Whether ``api_id`` exists in the corpus is not checked here. A project may
-    legitimately outlive an API's presence -- and reporting a dangling reference
-    as ``missing`` is the interface's job, which it can only do if the reference
-    is allowed to exist.
+    Whether either exists is not checked here. A project may legitimately
+    outlive an API's presence or a connection's -- and reporting a dangling
+    reference as ``missing`` is the interface's job, which it can only do if
+    the reference is allowed to exist. Which connection a membership should
+    take when none is given is the service's question (0019 §3.5).
     """
     project = load_project(records, project_id)
-    return save_project(records, project.with_member(api_id), actor_key=actor_key)
+    return save_project(
+        records, project.with_member(api_id, connection_id), actor_key=actor_key
+    )
 
 
 def remove_member(
-    records: Records, project_id: str, api_id: str, *, actor_key: str | None = None
+    records: Records, project_id: str, ref: str, *, actor_key: str | None = None
 ) -> Project:
+    """Remove the membership ``ref`` names: a connection id, or the API id of
+    one that has no connection yet."""
     project = load_project(records, project_id)
-    if not project.has(api_id):
-        raise ProjectError(f"{api_id!r} is not a member of project {project_id!r}")
-    return save_project(records, project.without_member(api_id), actor_key=actor_key)
+    if project.member(ref) is None:
+        raise ProjectError(f"{ref!r} is not a member of project {project_id!r}")
+    return save_project(records, project.without_member(ref), actor_key=actor_key)
 
 
 def add_destination(
@@ -954,14 +973,17 @@ def adopt_files(records: Records, root: Path) -> AdoptionReport:
                 setattr(row, name, value)
             session.flush()
 
-            seen_apis = {m.api_key for m in row.apis}
+            seen = {m.connection_key or f"api:{m.api_key}" for m in row.apis}
             for member in project.members:
-                if member.api in seen_apis:
+                if member.key in seen:
                     continue
                 session.add(ProjectApi(
-                    project_id=row.id, api_key=member.api, added_at=member.added_at,
-                    notes=member.notes,
+                    project_id=row.id, api_key=member.api, connection_key=member.connection,
+                    added_at=member.added_at, notes=member.notes,
                     api_id=_api_id(session, records.workspace_id, member.api),
+                    connection_id=_connection_id(
+                        session, records.workspace_id, member.connection
+                    ),
                 ))
             seen_destinations = {d.destination_key for d in row.destinations}
             for reference in project.destinations:

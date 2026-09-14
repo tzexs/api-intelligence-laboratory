@@ -77,24 +77,39 @@ def slugify(name: str) -> str:
 
 
 class Membership(BaseModel):
-    """One API this project works with. A reference, never a copy.
+    """One API connection this project calls through. A reference, never a copy.
 
-    ``api`` is a corpus id and nothing else. The API's base URL, allowlist,
-    budget, auth block, endpoints and targets stay where they are defined, so
-    the same API can belong to any number of projects without a byte being
-    duplicated and without two projects being able to disagree about what the
-    API *is*.
+    ``connection`` is the id of an ``api`` connection in the workspace (Proposal
+    0019 §3.5): the API, the scheme, the key and the operations it is for. The
+    API it is for is written beside it as ``api``, because that is what a
+    listing shows and what an endpoint resolves against -- it is the
+    connection's API, never a second answer. The API's base URL, allowlist,
+    budget, endpoints and targets stay where they are defined, so the same API
+    can belong to any number of projects without a byte being duplicated and
+    without two projects being able to disagree about what the API *is*.
 
-    A reference can dangle. That is a state to render, not an error to raise:
-    an api_id no longer in the corpus makes the membership ``missing``, and the
-    project still opens.
+    ``connection`` may be ``None``: a membership from before 0019 stage 2 whose
+    API declares a key the migration could not place, or one added by API from
+    the library when the workspace has no connection for it yet. That is a
+    state to render -- *needs an API connection* -- not an error to raise, and
+    a call through such a membership is refused rather than sent bare.
+
+    A reference can dangle. An api_id no longer in the corpus, or a connection
+    since deleted, makes the membership ``missing``, and the project still
+    opens.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     api: str
+    connection: str | None = None
     added_at: datetime = Field(default_factory=now)
     notes: str | None = None
+
+    @property
+    def key(self) -> str:
+        """What identifies this membership: its connection, or its API until it has one."""
+        return self.connection if self.connection is not None else f"api:{self.api}"
 
 
 class DestinationRef(BaseModel):
@@ -352,7 +367,28 @@ class Project(BaseModel):
         return tuple(out)
 
     def has(self, api_id: str) -> bool:
+        """Whether this project calls ``api_id``, through any of its connections."""
         return any(m.api == api_id for m in self.members)
+
+    def has_connection(self, connection_id: str) -> bool:
+        return any(m.connection == connection_id for m in self.members)
+
+    def connections_for(self, api_id: str) -> tuple[str, ...]:
+        """The connections this project calls ``api_id`` through, by id, in order."""
+        return tuple(m.connection for m in self.members if m.api == api_id and m.connection)
+
+    def member(self, ref: str) -> Membership | None:
+        """The membership ``ref`` names: a connection id, or an API id.
+
+        By API id only when it is unambiguous -- the project calls that API
+        through one connection, or through none yet. Two connections for one
+        API are two memberships, and "remove demo" would then not say which.
+        """
+        for m in self.members:
+            if m.key == ref:
+                return m
+        of_api = [m for m in self.members if m.api == ref]
+        return of_api[0] if len(of_api) == 1 else None
 
     def has_destination(self, destination_id: str) -> bool:
         return any(d.destination == destination_id for d in self.destinations)
@@ -422,33 +458,45 @@ class Project(BaseModel):
             }
         )
 
-    def with_member(self, api_id: str) -> Project:
-        """This project plus ``api_id``. Idempotent.
+    def with_member(self, api_id: str, connection_id: str | None = None) -> Project:
+        """This project plus a membership of ``api_id``. Idempotent.
 
-        Adding an API twice is a no-op rather than an error: from the interface
-        it is a button that has already been pressed, and duplicating the
-        membership would make the count wrong for no gain.
+        With a connection: plus that connection, once -- a project may call one
+        API through two connections, and adding the same connection twice is a
+        button already pressed. Without one: plus an unresolved membership of
+        the API, unless the project already calls it -- an API that has a
+        connection here needs no placeholder beside it.
         """
-        if self.has(api_id):
-            return self
+        if connection_id is not None:
+            if self.has_connection(connection_id):
+                return self
+            # An unresolved membership of the same API is what this resolves.
+            kept = tuple(m for m in self.members if not (m.connection is None and m.api == api_id))
+            member = Membership(api=api_id, connection=connection_id)
+        else:
+            if self.has(api_id):
+                return self
+            kept = self.members
+            member = Membership(api=api_id)
         return self.model_copy(
             update={
-                "members": (*self.members, Membership(api=api_id)),
+                "members": (*kept, member),
                 "updated_at": now(),
             }
         )
 
-    def without_member(self, api_id: str) -> Project:
-        """This project minus ``api_id``.
+    def without_member(self, ref: str) -> Project:
+        """This project minus the membership ``ref`` names (see :meth:`member`).
 
-        Removes the membership only. Saved requests pointing at that API are
+        Removes the membership only. Syncs calling through that connection are
         left alone and become unresolvable-by-membership, which the interface
         reports -- deleting a person's saved work as a side effect of tidying a
         list is not a thing this should do quietly.
         """
+        gone = self.member(ref)
         return self.model_copy(
             update={
-                "members": tuple(m for m in self.members if m.api != api_id),
+                "members": tuple(m for m in self.members if m is not gone),
                 "updated_at": now(),
             }
         )

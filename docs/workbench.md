@@ -411,7 +411,7 @@ calls are as many as it needs, and each sync names the one it calls.
 
 ```text
 Project
-├── APIs                      → the APIs this investigation concerns
+├── APIs                      → the API connections this project calls through
 ├── Source Connection         → at most one workspace connection that reads
 ├── Destination Connection    → exactly one workspace connection that writes
 ├── Syncs                     → one call each, and where its records land
@@ -422,9 +422,16 @@ A project that referenced two destinations before the narrowing keeps both:
 the screen names the count, marks every reference after the first as one to
 remove, and refuses to add another until one is left.
 
-**Source Connections** is the APIs section under its product name. An API's base
-URL, host allowlist, budget and endpoints stay in the corpus, and which
-credential a request presents is chosen per sync.
+**APIs** lists the API connections this project calls through (Proposal 0019
+§3.5). An API's base URL, host allowlist, budget and endpoints stay in the
+corpus; the connection carries the scheme, the key and the operations it is for,
+and a sync calls through one of them. *Add API connection* offers the
+workspace's API connections the project has not imported, a *New API
+connection* form opened with the API's declared scheme filled in, and the
+library — adding an API from there takes the workspace's connection for it when
+there is exactly one, makes a connection of scheme `none` when the API declares
+no authentication, and otherwise adds the membership as one that still *needs an
+API connection*, through which nothing is sent.
 
 **Destination Connections** are defined once for the whole workspace and
 referenced from a project, for the reason connections are: two projects pointing at
@@ -470,9 +477,14 @@ credential, and **which of the API's operations this credential is for**. That
 selection is over the API's definition and never a copy of it; empty means
 every operation, and it is enforced: an endpoint outside the selection is not
 offered the connection, and a request that names one anyway is refused by
-name. On an endpoint, *Credential* offers the connections that cover it; a
-sync records the one it chose, and carries its own values — the connection
-says *which operations*, the sync says *with what* (§3.2).
+name. On an endpoint inside a project, the call goes through the project's
+connection for that API when exactly one is for the operation — *Calls
+through …*, not a choice; with several, *Credential* offers them and a call
+through none is refused rather than sent without a key; with none, the page
+says so and offers to add one. A sync records the connection it calls through,
+and carries its own values — the connection says *which operations*, the sync
+says *with what* (§3.2). Outside a project the API's own configuration acts,
+as it always has.
 Authentication profiles, which used to carry the scheme, were turned into API
 connections by stage 5 and are gone.
 

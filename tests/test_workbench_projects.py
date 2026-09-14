@@ -174,10 +174,17 @@ def test_add_api_stores_a_reference_and_the_counts_come_from_the_corpus(
     # project. Adding an endpoint on disk changes them with no project edit.
     assert member["endpoint_count"] == 2
     assert member["name"] == "Demo API"
+    # `demo` declares no authentication, so the project calls it through a
+    # connection of scheme `none`, made and named after the API (0019 §3.5).
+    assert member["connection_id"] == "demo-api"
+    assert member["connection"]["type"] == "none"
+    assert client.get("/api/connections/demo-api").json()["config"] == {
+        "api": "demo", "auth": "none"}
 
     stored = _stored_project(corpus, "my-api-tests")
     assert stored["members"] == [
-        {"api": "demo", "added_at": stored["members"][0]["added_at"], "notes": None}
+        {"api": "demo", "connection": "demo-api",
+         "added_at": stored["members"][0]["added_at"], "notes": None}
     ]
 
 

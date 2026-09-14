@@ -138,7 +138,12 @@ def test_several_projects_each_hold_their_own_connections(client: TestClient, co
 
     # One definition on disk, referenced from one project so far — and no
     # profile was created, because a destination names its own credential.
-    assert len(connections_mod.load_connections(Records.local(corpus)).connections) == 1
+    # One destination -- beside the `none` api connection the project calls
+    # `demo` through, which is a connection too (0019 §3.5).
+    assert len([
+        c for c in connections_mod.load_connections(Records.local(corpus)).connections
+        if c.direction == "destination"
+    ]) == 1
     assert not (corpus / "profiles").exists()
 
 
@@ -151,7 +156,12 @@ def test_one_destination_serves_several_projects_without_being_copied(
     client.post(f"/api/projects/{beta}/destinations",
                 json={"destination_id": warehouse["id"]})
 
-    assert len(connections_mod.load_connections(Records.local(corpus)).connections) == 1
+    # One destination -- beside the `none` api connection the project calls
+    # `demo` through, which is a connection too (0019 §3.5).
+    assert len([
+        c for c in connections_mod.load_connections(Records.local(corpus)).connections
+        if c.direction == "destination"
+    ]) == 1
     for project_id in (alpha, beta):
         view = client.get(f"/api/projects/{project_id}").json()
         assert [d["destination_id"] for d in view["destinations"]] == [warehouse["id"]]
