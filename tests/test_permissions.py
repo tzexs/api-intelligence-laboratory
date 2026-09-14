@@ -210,7 +210,7 @@ def test_no_account_anywhere_means_one_local_operator():
         ("GET", "/api/platform/payments", P.VIEW_ESTATE),
         # Looks like a read; runs SQL on the customer's warehouse.
         ("POST", "/api/datasets/d1/preview", Capability.EXECUTE),
-        ("POST", "/api/projects/p/plans/x/run", Capability.EXECUTE),
+        ("POST", "/api/projects/p/syncs/x/run", Capability.EXECUTE),
         ("POST", "/api/secrets", Capability.MANAGE_SECRETS),
         ("DELETE", "/api/secrets/s1", Capability.MANAGE_SECRETS),
         ("GET", "/api/secrets/browse", Capability.MANAGE_SECRETS),

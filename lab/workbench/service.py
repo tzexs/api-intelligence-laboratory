@@ -2959,9 +2959,9 @@ class Workbench:
                 "load": {
                     "status": load_mod.BLOCKED,
                     "loaded": False,
-                    "detail": (
-                        "the source returned no JSON body, so there was nothing to "
-                        "extract. Nothing was written"
+                    "detail": _nothing_to_extract(
+                        evidence_mod.read_interactions(run_dir),
+                        evidence_mod.read_manifest(run_dir),
                     ),
                     "rows_offered": 0, "rows_loaded": 0,
                     "table": sync.destination_table, "mode": mode,
@@ -5979,6 +5979,33 @@ _PROJECT_STATES: dict[str, tuple[str, str]] = {
     "missing_destination": ("Missing Destination", "warn"),
     "missing_source_and_destination": ("Missing Source and Destination", "warn"),
 }
+
+
+def _nothing_to_extract(interactions: Any, manifest: dict[str, Any]) -> str:
+    """Why a sync had nothing to extract: the cause before the effect.
+
+    "No JSON body" is what happened to the extractor; what happened to the
+    person is that the API said 403 to a call that carried no key. The
+    recorded interaction has the status and the content type, and the
+    manifest says whether a credential was presented, so the sentence can
+    name those and say where the fix is.
+    """
+    first = next(iter(interactions), None)
+    if first is None:
+        return "no request was recorded, so there was nothing to extract. Nothing was written"
+    response = first.get("response") or {}
+    status = response.get("status")
+    headers = {str(k).lower(): v for k, v in (response.get("headers") or {}).items()}
+    kind = headers.get("content-type")
+    said = f"the API answered {status}" if status is not None else "the API answered"
+    said += f" ({kind})" if kind else ""
+    said += " with no JSON body, so there was nothing to extract"
+    if status in (401, 403) and not (manifest.get("bench") or {}).get("credential"):
+        said += (
+            "; the call presented no credential — open the call and choose one under "
+            "Credential"
+        )
+    return said + ". Nothing was written"
 
 
 def _project_state(

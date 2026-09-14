@@ -545,16 +545,16 @@ def test_a_newly_created_api_executes_through_the_same_pipeline(
     # Same evidence tree, same manifest shape, same attribution as any other API.
     manifest = evidence_mod.read_manifest(evidence_mod.run_dirs(root, "acme_weather")[0])
     assert manifest["bench"]["origin"] == {
-        "kind": "ad_hoc", "project": project, "saved_request": None
+        "kind": "ad_hoc", "project": project, "sync": None
     }
 
 
-def test_a_saved_request_works_against_a_newly_created_api(
+def test_a_sync_works_against_a_newly_created_api(
     client: TestClient, project: str, specs
 ):
     """The whole point: created APIs are not a second class of API."""
     _create(client, _analyze(client), project=project)
-    saved = client.post(f"/api/projects/{project}/requests", json={
+    saved = client.post(f"/api/projects/{project}/syncs", json={
         "name": "Berlin forecast",
         "api_id": "acme_weather",
         "endpoint_id": "get__forecast",

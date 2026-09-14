@@ -178,7 +178,7 @@ def test_a_run_that_only_just_started_is_left_alone(workspace):
 
 def test_describe_says_what_it_is_about_to_do(workspace):
     engine, wid = workspace
-    line = describe(_run(wid, "run-x", plan_key="nightly-load"))
+    line = describe(_run(wid, "run-x", sync_key="nightly-load"))
     assert "run-x" in line and "nightly-load" in line and "scheduled" in line
 
 

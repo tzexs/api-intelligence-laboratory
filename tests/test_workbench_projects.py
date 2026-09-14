@@ -1,17 +1,21 @@
-"""Projects and saved requests through the Workbench's HTTP surface.
+"""Projects and syncs through the Workbench's HTTP surface.
 
 Two claims matter more than the rest.
 
-:func:`test_a_saved_request_wins_the_precedence_and_changes_nothing_below_it`
-is the resolution claim. A saved request is the planner's ``caller`` layer and
-must behave exactly as a value typed by hand does -- above the endpoint file,
-above bench.yaml, above the specification's default -- and it must not become a
+:func:`test_a_sync_wins_the_precedence_and_changes_nothing_below_it` is the
+resolution claim. A sync's call is the planner's ``caller`` layer and must
+behave exactly as a value typed by hand does -- above the endpoint file, above
+bench.yaml, above the specification's default -- and it must not become a
 fifth thing with rules of its own.
 
-:func:`test_editing_or_deleting_a_saved_request_leaves_recorded_runs_alone` is
-the immutability claim. A run records what it sent; the saved request id in its
-origin is provenance of intent and is never dereferenced. That is what makes it
-safe for a mutable, deletable artifact to be the origin of a permanent one.
+:func:`test_editing_or_deleting_a_sync_leaves_recorded_runs_alone` is the
+immutability claim. A run records what it sent; the sync id in its origin is
+provenance of intent and is never dereferenced. That is what makes it safe
+for a mutable, deletable artifact to be the origin of a permanent one.
+
+A sync saved from the endpoint page names no destination yet: it is a draft
+(Proposal 0019 §3.1), and everything here holds for a draft as much as for a
+sync that lands.
 """
 
 from __future__ import annotations
@@ -37,10 +41,10 @@ def _stored_project(corpus: Path, project_id: str) -> dict:
     return yaml.safe_load(projects_mod.dump_project(project).split("\n\n", 1)[1])
 
 
-def _stored_request(corpus: Path, project_id: str, request_id: str) -> dict:
-    """The same, for a saved request."""
-    request = projects_mod.load_request(Records.local(corpus), project_id, request_id)
-    return yaml.safe_load(projects_mod.dump_request(request).split("\n\n", 1)[1])
+def _stored_sync(corpus: Path, project_id: str, sync_id: str) -> dict:
+    """The same, for a sync."""
+    sync = projects_mod.load_sync(Records.local(corpus), project_id, sync_id)
+    return yaml.safe_load(projects_mod.dump_sync(sync).split("\n\n", 1)[1])
 
 BASE = "https://api.demo.invalid"
 
@@ -118,8 +122,9 @@ def project(client: TestClient) -> str:
 
 
 def _save(client: TestClient, project_id: str, **request) -> dict:
+    """Save a call as a sync, the way the endpoint page does: no destination yet."""
     response = client.post(
-        f"/api/projects/{project_id}/requests",
+        f"/api/projects/{project_id}/syncs",
         json={
             "name": request.pop("name", "Current Generation"),
             "api_id": request.pop("api_id", "demo"),
@@ -144,14 +149,14 @@ def test_create_a_project_and_open_it(client: TestClient):
     listed = client.get("/api/projects").json()["projects"]
     assert [p["id"] for p in listed] == ["my-api-tests"]
     assert listed[0]["api_count"] == 0
-    assert listed[0]["saved_request_count"] == 0
+    assert listed[0]["sync_count"] == 0
 
 
 def test_a_project_starts_empty_and_that_is_not_an_error(client: TestClient):
     client.post("/api/projects", json={"name": "Empty"})
     detail = client.get("/api/projects/empty").json()
     assert detail["members"] == []
-    assert detail["saved_requests"] == []
+    assert detail["syncs"] == []
 
 
 def test_add_api_stores_a_reference_and_the_counts_come_from_the_corpus(
@@ -224,22 +229,25 @@ def test_an_unknown_project_is_refused_readably(client: TestClient):
 
 
 # ---------------------------------------------------------------------------
-# Saved requests
+# Syncs
 # ---------------------------------------------------------------------------
 
 
-def test_save_a_request_and_find_it_in_the_project(client: TestClient, project: str):
+def test_save_a_sync_and_find_it_in_the_project(client: TestClient, project: str):
     saved = _save(client, project, parameters={"format": "csv"})
     assert saved["id"] == "current-generation"
     assert saved["state"] == "ok"
     assert saved["endpoint_ref"] == "GET /things"
+    # Saved from the endpoint page, so nowhere to land yet: a draft, said so.
+    assert saved["draft"] is True
+    assert saved["destination"]["state"] == "unset"
 
     detail = client.get(f"/api/projects/{project}").json()
-    assert [r["name"] for r in detail["saved_requests"]] == ["Current Generation"]
-    assert detail["saved_requests"][0]["parameters"] == {"format": "csv"}
+    assert [r["name"] for r in detail["syncs"]] == ["Current Generation"]
+    assert detail["syncs"][0]["parameters"] == {"format": "csv"}
 
 
-def test_a_saved_request_stores_only_what_was_overridden(
+def test_a_sync_stores_only_what_was_overridden(
     client: TestClient, corpus: Path, project: str
 ):
     """The delta rule, at the storage layer.
@@ -250,11 +258,11 @@ def test_a_saved_request_stores_only_what_was_overridden(
     their sources.
     """
     _save(client, project, parameters={"shape": "from-caller"})
-    stored = _stored_request(corpus, project, "current-generation")
+    stored = _stored_sync(corpus, project, "current-generation")
     assert stored["parameters"] == {"shape": "from-caller"}
 
 
-def test_an_empty_saved_request_is_valid_and_inherits_everything(
+def test_an_empty_sync_is_valid_and_inherits_everything(
     client: TestClient, project: str
 ):
     saved = _save(client, project, parameters={})
@@ -269,50 +277,56 @@ def test_an_empty_saved_request_is_valid_and_inherits_everything(
     }
 
 
-def test_several_saved_requests_can_address_one_endpoint(client: TestClient, project: str):
+def test_several_syncs_can_address_one_endpoint(client: TestClient, project: str):
     a = _save(client, project, name="As JSON", parameters={"format": "json"})
     b = _save(client, project, name="As CSV", parameters={"format": "csv"}, accept="text/csv")
     assert a["id"] != b["id"]
     assert a["endpoint_id"] == b["endpoint_id"] == "get__things"
 
     detail = client.get(f"/api/projects/{project}").json()
-    assert len(detail["saved_requests"]) == 2
+    assert len(detail["syncs"]) == 2
 
 
-def test_update_a_saved_request(client: TestClient, project: str):
+def test_update_a_sync_s_call(client: TestClient, project: str):
+    """The endpoint page sends the call and nothing else. What it does not
+    send -- the name, the landing -- keeps its value."""
     saved = _save(client, project, parameters={"format": "json"})
     updated = client.put(
-        f"/api/projects/{project}/requests/{saved['id']}",
-        json={"name": "Current Generation", "request": {"parameters": {"format": "csv"}}},
+        f"/api/projects/{project}/syncs/{saved['id']}",
+        json={"request": {"parameters": {"format": "csv"}}},
     ).json()
     assert updated["parameters"] == {"format": "csv"}
-    assert len(client.get(f"/api/projects/{project}").json()["saved_requests"]) == 1
+    assert updated["name"] == "Current Generation"
+    assert len(client.get(f"/api/projects/{project}").json()["syncs"]) == 1
 
 
-def test_delete_a_saved_request(client: TestClient, project: str):
+def test_delete_a_sync(client: TestClient, project: str):
     saved = _save(client, project)
-    detail = client.delete(f"/api/projects/{project}/requests/{saved['id']}").json()
-    assert detail["saved_requests"] == []
+    detail = client.delete(f"/api/projects/{project}/syncs/{saved['id']}").json()
+    assert detail["syncs"] == []
 
 
-def test_a_saved_request_pointing_at_a_vanished_endpoint_is_reported_not_dropped(
+def test_a_sync_pointing_at_a_vanished_endpoint_is_reported_not_dropped(
     client: TestClient, corpus: Path, project: str
 ):
     """The intent survives the endpoint disappearing. It is never auto-repaired."""
     saved = _save(client, project)
     (corpus / "corpus" / "demo" / "endpoints" / "get__things.yaml").unlink()
 
-    reopened = client.get(f"/api/projects/{project}/requests/{saved['id']}").json()
+    reopened = client.get(f"/api/projects/{project}/syncs/{saved['id']}").json()
     assert reopened["state"] == "endpoint_missing"
     assert reopened["name"] == "Current Generation"
     assert reopened["parameters"] == saved["parameters"]
+    # And it cannot run until the call resolves again: the first gap named.
+    assert reopened["ready_to_run"] is False
+    assert reopened["missing"][0] == "a call that resolves"
 
 
-def test_a_saved_request_cannot_be_created_for_an_endpoint_that_does_not_exist(
+def test_a_sync_cannot_be_created_for_an_endpoint_that_does_not_exist(
     client: TestClient, project: str
 ):
     response = client.post(
-        f"/api/projects/{project}/requests",
+        f"/api/projects/{project}/syncs",
         json={"name": "Nope", "api_id": "demo", "endpoint_id": "get__nothing",
               "request": {}},
     )
@@ -321,7 +335,7 @@ def test_a_saved_request_cannot_be_created_for_an_endpoint_that_does_not_exist(
 
 def test_credential_headers_are_refused_at_save_time(client: TestClient, project: str):
     response = client.post(
-        f"/api/projects/{project}/requests",
+        f"/api/projects/{project}/syncs",
         json={
             "name": "Leaky", "api_id": "demo", "endpoint_id": "get__things",
             "request": {"headers": {"Authorization": "Bearer sekrit-value"}},
@@ -334,28 +348,28 @@ def test_credential_headers_are_refused_at_save_time(client: TestClient, project
 def test_allow_evaluation_is_not_persisted_even_when_posted(
     client: TestClient, corpus: Path, project: str
 ):
-    """The guard cannot be armed permanently by saving a request.
+    """The guard cannot be armed permanently by saving a sync.
 
     The payload accepts it because the same shape is used to execute, where it
     is a legitimate per-act decision. What must not happen is it surviving into
     the record.
     """
     _save(client, project, allow_evaluation=True)
-    stored = _stored_request(corpus, project, "current-generation")
+    stored = _stored_sync(corpus, project, "current-generation")
     assert "allow_evaluation" not in stored
 
 
 # ---------------------------------------------------------------------------
-# Resolution: a saved request is the caller layer, and only that
+# Resolution: a sync's call is the caller layer, and only that
 # ---------------------------------------------------------------------------
 
 
-def test_a_saved_request_wins_the_precedence_and_changes_nothing_below_it(
+def test_a_sync_wins_the_precedence_and_changes_nothing_below_it(
     client: TestClient, project: str
 ):
     """spec_default < bench.yaml < endpoint runtime < caller, unchanged.
 
-    The saved request's values are replayed through the same preview route a
+    The sync's values are replayed through the same preview route a
     hand-typed value goes through, because they are the same layer. If this ever
     needed its own resolution path, the abstraction would have leaked.
     """
@@ -369,21 +383,21 @@ def test_a_saved_request_wins_the_precedence_and_changes_nothing_below_it(
     assert preview["query"] == {
         "format": "csv",              # beat the specification default
         "region": "from-caller",      # beat bench.yaml
-        "shape": "from-endpoint-file",  # untouched: the saved request said nothing
+        "shape": "from-endpoint-file",  # untouched: the sync said nothing
     }
     assert preview["provenance"]["format"] == "caller"
     assert preview["provenance"]["region"] == "caller"
     assert preview["provenance"]["shape"] == "endpoint"
 
 
-def test_previewing_a_saved_request_creates_no_run(
+def test_previewing_a_sync_creates_no_run(
     client: TestClient, corpus: Path, project: str
 ):
     saved = _save(client, project, parameters={"format": "csv"})
     client.post(
         "/api/apis/demo/endpoints/get__things/preview",
         json={"parameters": saved["parameters"], "project": project,
-              "saved_request": saved["id"]},
+              "sync": saved["id"]},
     )
     assert not evidence_mod.run_dirs(corpus, "demo")
 
@@ -405,11 +419,11 @@ def test_an_ad_hoc_execution_records_that_it_was_ad_hoc(
         "/api/apis/demo/endpoints/get__things/execute", json={"experiments": ["basic"]}
     )
     assert _manifest(corpus)["bench"]["origin"] == {
-        "kind": "ad_hoc", "project": None, "saved_request": None
+        "kind": "ad_hoc", "project": None, "sync": None
     }
 
 
-def test_executing_a_saved_request_records_project_and_request(
+def test_executing_a_sync_records_project_and_sync(
     client: TestClient, corpus: Path, project: str, upstream
 ):
     saved = _save(client, project, parameters={"format": "csv"})
@@ -419,13 +433,13 @@ def test_executing_a_saved_request_records_project_and_request(
             "parameters": saved["parameters"],
             "experiments": ["basic"],
             "project": project,
-            "saved_request": saved["id"],
+            "sync": saved["id"],
         },
     )
     assert _manifest(corpus)["bench"]["origin"] == {
-        "kind": "saved_request",
+        "kind": "sync",
         "project": "my-api-tests",
-        "saved_request": "current-generation",
+        "sync": "current-generation",
     }
 
 
@@ -436,7 +450,7 @@ def test_origin_does_not_reach_the_request(
     saved = _save(client, project)
     client.post(
         "/api/apis/demo/endpoints/get__things/execute",
-        json={"experiments": ["basic"], "project": project, "saved_request": saved["id"]},
+        json={"experiments": ["basic"], "project": project, "sync": saved["id"]},
     )
     run_dir = evidence_mod.run_dirs(corpus, "demo")[-1]
     sent = evidence_mod.read_interactions(run_dir)[0]["request"]
@@ -469,7 +483,7 @@ def test_project_activity_lists_only_runs_attributed_to_it(
     saved = _save(client, project)
     client.post(  # attributed
         "/api/apis/demo/endpoints/get__things/execute",
-        json={"experiments": ["basic"], "project": project, "saved_request": saved["id"]},
+        json={"experiments": ["basic"], "project": project, "sync": saved["id"]},
     )
     client.post(  # not attributed to any project
         "/api/apis/demo/endpoints/get__things/execute", json={"experiments": ["basic"]}
@@ -477,17 +491,17 @@ def test_project_activity_lists_only_runs_attributed_to_it(
 
     runs = client.get(f"/api/projects/{project}/runs").json()["runs"]
     assert len(runs) == 1
-    assert runs[0]["origin"]["saved_request"] == saved["id"]
+    assert runs[0]["origin"]["sync"] == saved["id"]
     # Evidence itself stays whole and partitioned by API, not by project.
     assert len(evidence_mod.run_dirs(corpus, "demo")) == 2
 
 
-def test_editing_or_deleting_a_saved_request_leaves_recorded_runs_alone(
+def test_editing_or_deleting_a_sync_leaves_recorded_runs_alone(
     client: TestClient, corpus: Path, project: str, upstream
 ):
     """The immutability claim.
 
-    A run stores what it sent. The origin names the saved request but is never
+    A run stores what it sent. The origin names the sync but is never
     dereferenced to reconstruct it, so a mutable artifact can safely be the
     origin of a permanent one.
     """
@@ -495,7 +509,7 @@ def test_editing_or_deleting_a_saved_request_leaves_recorded_runs_alone(
     client.post(
         "/api/apis/demo/endpoints/get__things/execute",
         json={"parameters": saved["parameters"], "experiments": ["basic"],
-              "project": project, "saved_request": saved["id"]},
+              "project": project, "sync": saved["id"]},
     )
     run_dir = evidence_mod.run_dirs(corpus, "demo")[-1]
     before = (run_dir / "manifest.json").read_text("utf-8")
@@ -503,20 +517,20 @@ def test_editing_or_deleting_a_saved_request_leaves_recorded_runs_alone(
     assert "format=csv" in json.loads(interactions_before.splitlines()[0])["request"]["url"]
 
     client.put(
-        f"/api/projects/{project}/requests/{saved['id']}",
+        f"/api/projects/{project}/syncs/{saved['id']}",
         json={"name": "Renamed", "request": {"parameters": {"format": "json"}}},
     )
-    client.delete(f"/api/projects/{project}/requests/{saved['id']}")
+    client.delete(f"/api/projects/{project}/syncs/{saved['id']}")
 
     assert (run_dir / "manifest.json").read_text("utf-8") == before
     assert (run_dir / "interactions.jsonl").read_text("utf-8") == interactions_before
 
 
-def test_the_saved_request_survives_a_restart(client: TestClient, corpus: Path, project: str):
+def test_the_sync_survives_a_restart(client: TestClient, corpus: Path, project: str):
     """Persistence is the point: this is a product, not browser state."""
     _save(client, project, parameters={"format": "csv"})
 
     fresh = TestClient(create_app(corpus))  # a new process would see exactly this
     detail = fresh.get(f"/api/projects/{project}").json()
     assert [m["api_id"] for m in detail["members"]] == ["demo"]
-    assert detail["saved_requests"][0]["parameters"] == {"format": "csv"}
+    assert detail["syncs"][0]["parameters"] == {"format": "csv"}

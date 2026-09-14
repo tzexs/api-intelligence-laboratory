@@ -2,8 +2,8 @@
 
 *Status: design, agreed in conversation on 2026-09-14, the same day the owner
 first used stage 5 of Proposal 0018 and read the project's tabs one by one.
-Stage 1 of §6 landed the same day and is described in §8; stages 2–4 are not
-implemented. Every definition here is either the owner's words, something the
+Stage 1 of §6 landed the same day and is described in §8; §3.5 was added
+that evening from the first run; stages 2–5 are not implemented. Every definition here is either the owner's words, something the
 code already does under another name, or a question answered before the first
 line is written.*
 
@@ -43,6 +43,16 @@ Four questions were put to the owner and answered the same day:
 3. *One ingestion plan per project?* — **Sim.**
 4. *Where do datasets live in the navigation?* — Connections opens **Source,
    Destination, API**; opening Source shows **Datasets** under it.
+
+And, the same evening, after running the first sync and reading a 403:
+
+> Acho que precisamos colocar a chave da API em algum lugar ou salvar como
+> secret, da mesma forma que fizemos nas connections, entendeu? Entendeu
+> também porque tô transformando as APIs em connections?
+
+Confirmed as §3.5: a project imports **API connections**, a sync **calls
+through one**, and the credential is the connection's rather than a choice
+made per call.
 
 ---
 
@@ -137,6 +147,48 @@ Unchanged as a thing: a read-only query on a connection, and the source a task
 starts from when the ids come from a warehouse rather than from a search. What
 changes is where it is found (§4).
 
+### 3.5 A sync calls through an API connection
+
+The gap the first run found. A project's *APIs* tab imported the API from the
+corpus; a sync named that API; the credential was a separate choice, made on
+the call's page under *Credential*, and a sync made without that choice went
+out without a key. Open Charge Map answered 403 to it.
+
+The owner's reading, confirmed: an API is a system you reach with a
+credential, exactly as a warehouse is. So the thing a project imports is an
+**API connection** (0018 §3.2: the API, the scheme, the key typed or a
+Secret, and which operations it is for), and a sync **calls through one**:
+
+```
+project
+ └── api connections              (was: apis)
+      └── sync                    → calls through one of them
+           ├── connection         — required; the API and the credential come from it
+           └── endpoint, values, landing
+```
+
+- `project_api` references a connection, not an API. The API it is for is
+  still written beside it, because that is what a listing shows and what an
+  endpoint resolves against.
+- A sync's `connection_id` is required at creation. The API is the
+  connection's; an endpoint outside the connection's selection is refused by
+  name, as 0018 §3.2 already does.
+- On an endpoint page inside a project, *Credential* is not a choice when the
+  project has exactly one connection for that API covering the operation —
+  the common case — and is one only when it has several. With none, the page
+  says the project has no connection for this API, and a run inside the
+  project is blocked rather than sent bare.
+- A public API is not exempt: it enters a project through an API connection
+  with scheme `none`. One rule, one more connection to create.
+
+**Migration.** Every membership gets a connection: the workspace's connection
+for that API when there is exactly one; when there are several, the first by
+key, said in the log; when there is none, one made from the API's own auth
+block — scheme `none` for an API that declares no authentication, the API's
+declared scheme and secret reference otherwise — named after the API, the
+same conversion 02f30fd8f45b applied to profiles. Every sync without a
+connection takes its project's connection for its API.
+
 ---
 
 ## 4. What the interface becomes
@@ -198,9 +250,10 @@ application whole.
 | # | Stage | What lands | Why in this order |
 |---|---|---|---|
 | 1 | **A sync absorbs the saved request** | One migration: every `saved_request` column onto `plan`; each sync takes its request's values; a request no sync used becomes a draft sync under the request's own key; `saved_request` dropped. `IngestionPlan` → `Sync`; `/requests` and `/plans` routes → `/syncs`; the *Saved requests* tab goes; *Save as sync* on the endpoint page; export writes `syncs/`; tests and docs follow | The layer that confused the owner goes first, and everything after it names one thing fewer |
-| 2 | **A task** | `lab/projects/ingestion.py` and its tables renamed to task; step kinds `sync` and `dataset`; the `write` kind removed and every sync-step lands; a step's `runs` points at a sync; the panel says "task" | The graph is already built; this stage is a rename plus one kind fewer |
-| 3 | **One ingestion plan per project** | The tab lists the project's tasks in order, a sync in no task drawn as a one-step task; no plan row to create | Depends on 2 for the word and on 1 for the rows |
-| 4 | **The navigation** | Connections opens Source / Destination / API; Datasets under Source; the Workspace list loses *Datasets* | Independent of the rest; last because it is the cheapest to revisit after the owner has used 1–3 |
+| 2 | **A sync calls through an API connection** (§3.5) | `project_api` references a connection; a sync's connection is required; the project's *APIs* tab lists and adds API connections; *Credential* on an endpoint page is a choice only among several; the migration gives every membership and every sync a connection | Found by the first run; a task chains syncs, so the sync's shape settles before the chain does |
+| 3 | **A task** | `lab/projects/ingestion.py` and its tables renamed to task; step kinds `sync` and `dataset`; the `write` kind removed and every sync-step lands; a step's `runs` points at a sync; the panel says "task" | The graph is already built; this stage is a rename plus one kind fewer |
+| 4 | **One ingestion plan per project** | The tab lists the project's tasks in order, a sync in no task drawn as a one-step task; no plan row to create | Depends on 3 for the word and on 1 for the rows |
+| 5 | **The navigation** | Connections opens Source / Destination / API; Datasets under Source; the Workspace list loses *Datasets* | Independent of the rest; last because it is the cheapest to revisit after the owner has used 1–4 |
 
 Execution of a task (0015 stage 5) is not in this proposal.
 

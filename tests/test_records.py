@@ -404,14 +404,22 @@ def test_the_0018_revision_keeps_a_destination_profile_as_a_profile(root: Path):
 
 
 # ---------------------------------------------------------------------------
-# Step 3: a project, its saved requests and its plans
+# Step 3: a project and its syncs
 # ---------------------------------------------------------------------------
 
 
+STAMP_TEXT = "2026-01-01T00:00:00+00:00"
+
+
 def _project_files(root: Path) -> None:
-    """One project tree as a workspace had it before the flip."""
+    """One project tree as a workspace had it before Proposal 0019.
+
+    Written by hand in the shape an export had then -- a ``requests/`` file
+    for the call and a ``plans/`` file for where it lands -- because nothing
+    writes that shape any more, and adoption still has to read it.
+    """
     from lab.projects import registry as projects_mod
-    from lab.projects.model import IngestionPlan, Project, SavedRequest
+    from lab.projects.model import Project
 
     base = root / "projects" / "rent-roll"
     (base / "requests").mkdir(parents=True)
@@ -419,14 +427,16 @@ def _project_files(root: Path) -> None:
     (base / "project.yaml").write_text(projects_mod.dump_project(Project(
         id="rent-roll", name="Rent roll", notes="kept from the file",
     ).with_member("demo").with_destination("analytics")), encoding="utf-8")
-    (base / "requests" / "things.yaml").write_text(projects_mod.dump_request(
-        SavedRequest(id="things", name="Things", api_id="demo",
-                     endpoint_id="get__things", parameters={"page": 2}),
-    ), encoding="utf-8")
-    (base / "plans" / "nightly.yaml").write_text(projects_mod.dump_plan(IngestionPlan(
-        id="nightly", name="Nightly", saved_request_id="things",
-        destination_id="analytics", record_path="$.data",
-    )), encoding="utf-8")
+    (base / "requests" / "things.yaml").write_text(yaml.safe_dump({
+        "id": "things", "name": "Things", "api_id": "demo",
+        "endpoint_id": "get__things", "parameters": {"page": 2},
+        "created_at": STAMP_TEXT, "updated_at": STAMP_TEXT,
+    }), encoding="utf-8")
+    (base / "plans" / "nightly.yaml").write_text(yaml.safe_dump({
+        "id": "nightly", "name": "Nightly", "saved_request_id": "things",
+        "destination_id": "analytics", "record_path": "$.data",
+        "created_at": STAMP_TEXT, "updated_at": STAMP_TEXT,
+    }), encoding="utf-8")
 
 
 def test_a_project_tree_is_adopted_once_and_the_files_stop_mattering(root: Path):
@@ -441,8 +451,12 @@ def test_a_project_tree_is_adopted_once_and_the_files_stop_mattering(root: Path)
     assert project.notes == "kept from the file"
     assert [m.api for m in project.members] == ["demo"]
     assert [d.destination for d in project.destinations] == ["analytics"]
-    assert projects_mod.load_request(records, "rent-roll", "things").parameters == {"page": 2}
-    assert projects_mod.load_plan(records, "rent-roll", "nightly").record_path == "$.data"
+    # The plan took its request's call, under the plan's own key, and the
+    # request it named did not also become a draft: one act, one sync.
+    (sync,) = projects_mod.load_syncs(records, "rent-roll").syncs
+    assert sync.id == "nightly"
+    assert sync.parameters == {"page": 2}
+    assert (sync.destination_id, sync.record_path) == ("analytics", "$.data")
 
     # Once. The files are never read again, in either direction.
     import shutil
@@ -452,11 +466,54 @@ def test_a_project_tree_is_adopted_once_and_the_files_stop_mattering(root: Path)
     assert projects_mod.project_ids(records) == ["rent-roll"]
 
 
-def test_deleting_a_project_takes_its_requests_and_plans(root: Path):
+def test_a_request_no_plan_named_is_adopted_as_a_draft_sync(root: Path):
+    """Proposal 0019 §7.2: the call survives under its own key, with nowhere to land yet."""
+    from lab.projects import registry as projects_mod
+
+    _project_files(root)
+    (root / "projects" / "rent-roll" / "requests" / "others.yaml").write_text(yaml.safe_dump({
+        "id": "others", "name": "Others", "api_id": "demo", "endpoint_id": "get__others",
+        "created_at": STAMP_TEXT, "updated_at": STAMP_TEXT,
+    }), encoding="utf-8")
+    records = Records.local(root)
+    assert projects_mod.adopt_files(records, root).errors == ()
+
+    draft = projects_mod.load_sync(records, "rent-roll", "others")
+    assert draft.endpoint_id == "get__others"
+    assert draft.lands is False
+    assert {s.id for s in projects_mod.load_syncs(records, "rent-roll").syncs} == {
+        "nightly", "others"}
+
+
+def test_a_plan_whose_request_is_gone_is_named_at_adoption_not_invented(root: Path):
+    """A sync IS the call, so a landing with no call is not a sync.
+
+    The only place that gap can still appear is a tree written before 0019,
+    and there it is reported -- file named, request named -- rather than
+    filled in with a call nobody chose. The rest of the project arrives.
+    """
+    from lab.projects import registry as projects_mod
+
+    _project_files(root)
+    (root / "projects" / "rent-roll" / "plans" / "ghost.yaml").write_text(yaml.safe_dump({
+        "id": "ghost", "name": "Ghost", "saved_request_id": "gone",
+        "destination_id": "analytics", "record_path": "$.data",
+        "created_at": STAMP_TEXT, "updated_at": STAMP_TEXT,
+    }), encoding="utf-8")
+    records = Records.local(root)
+    report = projects_mod.adopt_files(records, root)
+
+    assert report.adopted == 1
+    (error,) = report.errors
+    assert "plans/ghost.yaml" in error and "'gone'" in error
+    assert [s.id for s in projects_mod.load_syncs(records, "rent-roll").syncs] == ["nightly"]
+
+
+def test_deleting_a_project_takes_its_syncs(root: Path):
     from sqlalchemy import func, select
 
-    from lab.db.models import Plan, ProjectApi, ProjectDestination
-    from lab.db.models import SavedRequest as RequestRow
+    from lab.db.models import ProjectApi, ProjectDestination
+    from lab.db.models import Sync as SyncRow
     from lab.projects import registry as projects_mod
 
     _project_files(root)
@@ -465,20 +522,9 @@ def test_deleting_a_project_takes_its_requests_and_plans(root: Path):
     projects_mod.delete_project(records, "rent-roll")
 
     with records.session() as session:
-        for model in (RequestRow, Plan, ProjectApi, ProjectDestination):
+        for model in (SyncRow, ProjectApi, ProjectDestination):
             assert session.execute(
                 select(func.count()).select_from(model)).scalar_one() == 0
-
-
-def test_a_plan_cannot_name_a_saved_request_that_is_not_there(root: Path):
-    from lab.projects import registry as projects_mod
-    from lab.projects.model import IngestionPlan
-
-    records = Records.local(root)
-    projects_mod.create_project(records, "Rent roll")
-    with pytest.raises(projects_mod.ProjectError, match="no saved request"):
-        projects_mod.create_plan(records, "rent-roll", IngestionPlan(
-            id="pending", name="Nightly", saved_request_id="nope"))
 
 
 def test_a_project_write_is_attributed_to_whoever_signed_in(
@@ -505,7 +551,12 @@ def test_a_project_write_is_attributed_to_whoever_signed_in(
 
 
 def test_the_step_three_revision_fills_a_plan_from_what_it_references(root: Path):
-    """A mirrored plan knows its source by id only; the record needs the key."""
+    """A mirrored plan knows its source by id only; the record needs the key.
+
+    And at head the plan is a sync that carries the call itself (Proposal
+    0019): the key the step-three revision filled is what the 0019 revision
+    joins on, so a plan mirrored before either comes out as one whole sync.
+    """
     url = f"sqlite:///{(root / 'before3.sqlite3').resolve()}"
     upgrade(url, "c4e8b1d7a9f2")
 
@@ -541,11 +592,338 @@ def test_the_step_three_revision_fills_a_plan_from_what_it_references(root: Path
     engine = engine_for(url=url)
     with engine.connect() as connection:
         row = connection.execute(text(
-            "SELECT saved_request_key, destination_key, updated_at FROM plan WHERE id = 4"
+            "SELECT sync_key, api_key, endpoint_key, destination_key, record_path, "
+            "experiments, updated_at FROM sync WHERE id = 4"
         )).one()
-        assert (row.saved_request_key, row.destination_key) == ("things", None)
+        assert (row.sync_key, row.api_key, row.endpoint_key) == (
+            "nightly", "demo", "get__things")
+        assert (row.destination_key, row.record_path) == (None, "$.data")
         assert row.updated_at is not None
-        assert connection.execute(text(
-            "SELECT experiments FROM saved_request WHERE id = 3"
-        )).scalar_one() == '["basic"]'
+        # Step three filled `experiments` on the request; 0019 moved it here.
+        assert row.experiments == '["basic"]'
+        # One sync: the request the plan named did not also become a draft.
+        assert connection.execute(text("SELECT count(*) FROM sync")).scalar_one() == 1
+    assert "saved_request" not in inspect(engine).get_table_names()
+    engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Proposal 0019 stage 1: the saved request folds into the sync
+# ---------------------------------------------------------------------------
+
+
+def _typed_tables():
+    """The columns the 0019 test writes and reads, typed so timestamps and JSON
+    go through SQLAlchemy rather than as text. Lightweight ``sa.table`` objects
+    rather than the models: the models describe head, and this writes the
+    shape before it."""
+    import sqlalchemy as sa
+
+    id_ = sa.Integer
+    stamp = sa.DateTime(timezone=True)
+    return {
+        "organisation": sa.table(
+            "organisation", sa.column("id", id_), sa.column("name", sa.Text),
+            sa.column("slug", sa.String), sa.column("created_at", stamp),
+        ),
+        "workspace": sa.table(
+            "workspace", sa.column("id", id_), sa.column("organisation_id", id_),
+            sa.column("name", sa.Text), sa.column("slug", sa.String),
+            sa.column("created_at", stamp),
+        ),
+        "project": sa.table(
+            "project", sa.column("id", id_), sa.column("workspace_id", id_),
+            sa.column("project_key", sa.String), sa.column("name", sa.Text),
+            sa.column("status", sa.String), sa.column("created_at", stamp),
+            sa.column("updated_at", stamp),
+        ),
+        "connection": sa.table(
+            "connection", sa.column("id", id_), sa.column("workspace_id", id_),
+            sa.column("connection_key", sa.String), sa.column("name", sa.Text),
+            sa.column("direction", sa.String), sa.column("type", sa.String),
+            sa.column("config", sa.JSON), sa.column("created_at", stamp),
+            sa.column("updated_at", stamp),
+        ),
+        "saved_request": sa.table(
+            "saved_request", sa.column("id", id_), sa.column("project_id", id_),
+            sa.column("request_key", sa.String), sa.column("name", sa.Text),
+            sa.column("api_key", sa.String), sa.column("endpoint_key", sa.String),
+            sa.column("connection_key", sa.String), sa.column("connection_id", id_),
+            sa.column("parameters", sa.JSON), sa.column("experiments", sa.JSON),
+            sa.column("created_at", stamp), sa.column("updated_at", stamp),
+        ),
+        "plan": sa.table(
+            "plan", sa.column("id", id_), sa.column("project_id", id_),
+            sa.column("plan_key", sa.String), sa.column("name", sa.Text),
+            sa.column("saved_request_id", id_), sa.column("saved_request_key", sa.String),
+            sa.column("destination_key", sa.String), sa.column("destination_id", id_),
+            sa.column("record_path", sa.Text), sa.column("destination_table", sa.Text),
+            sa.column("created_at", stamp), sa.column("updated_at", stamp),
+        ),
+        "sync": sa.table(
+            "sync", sa.column("id", id_), sa.column("project_id", id_),
+            sa.column("sync_key", sa.String), sa.column("name", sa.Text),
+            sa.column("api_key", sa.String), sa.column("endpoint_key", sa.String),
+            sa.column("connection_key", sa.String), sa.column("connection_id", id_),
+            sa.column("parameters", sa.JSON), sa.column("experiments", sa.JSON),
+            sa.column("destination_key", sa.String), sa.column("destination_id", id_),
+            sa.column("record_path", sa.Text), sa.column("destination_table", sa.Text),
+            sa.column("created_at", stamp), sa.column("updated_at", stamp),
+        ),
+        "ingestion_plan": sa.table(
+            "ingestion_plan", sa.column("id", id_), sa.column("project_id", id_),
+            sa.column("plan_key", sa.String), sa.column("name", sa.Text),
+            sa.column("created_at", stamp), sa.column("updated_at", stamp),
+        ),
+        "ingestion_step": sa.table(
+            "ingestion_step", sa.column("id", id_), sa.column("plan_id", id_),
+            sa.column("step_key", sa.String), sa.column("position", sa.Integer),
+            sa.column("kind", sa.String), sa.column("runs_key", sa.String),
+            sa.column("saved_request_id", id_), sa.column("sync_id", id_),
+        ),
+        "run": sa.table(
+            "run", sa.column("id", id_), sa.column("workspace_id", id_),
+            sa.column("api_key", sa.String), sa.column("run_key", sa.String),
+            sa.column("dry_run", sa.Boolean), sa.column("request_count", sa.Integer),
+            sa.column("status", sa.String), sa.column("trigger", sa.String),
+            sa.column("plan_key", sa.String), sa.column("saved_request_key", sa.String),
+            sa.column("sync_key", sa.String),
+        ),
+    }
+
+
+def _before_0019(url: str) -> None:
+    """Every shape a workspace's rows could be in the day before 0019.
+
+    Project 2 holds, on the request side, ``things`` (one plan), ``orphan``
+    (no plan), ``shared`` (two plans) and ``nightly`` (no plan, and its key is
+    already a plan's); on the plan side ``nightly``, ``alpha-load`` and
+    ``beta-load`` over the two requests, and ``ghost`` over a request that is
+    gone. One task step names ``shared``, another ``orphan``. Three runs: one
+    from a plan, one from a request only, one from neither.
+    """
+    from datetime import UTC, datetime
+
+    tables = _typed_tables()
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    engine = engine_for(url=url)
+    with engine.begin() as connection:
+        connection.execute(tables["organisation"].insert().values(
+            id=1, name="Acme", slug="acme", created_at=at))
+        connection.execute(tables["workspace"].insert().values(
+            id=7, organisation_id=1, name="Lab", slug="acme-lab", created_at=at))
+        connection.execute(tables["project"].insert().values(
+            id=2, workspace_id=7, project_key="rent-roll", name="Rent roll",
+            status="active", created_at=at, updated_at=at))
+        connection.execute(tables["connection"].insert().values([
+            {"id": 5, "workspace_id": 7, "connection_key": "demo-key", "name": "Demo key",
+             "direction": "api", "type": "api", "config": {"api": "demo"},
+             "created_at": at, "updated_at": at},
+            {"id": 12, "workspace_id": 7, "connection_key": "warehouse", "name": "Warehouse",
+             "direction": "destination", "type": "snowflake", "config": {"account": "a"},
+             "created_at": at, "updated_at": at},
+        ]))
+        # One statement per row: the rows differ in which columns they carry,
+        # and a multi-row VALUES needs every row to name the same columns.
+        for row in [
+            {"id": 3, "project_id": 2, "request_key": "things", "name": "Things",
+             "api_key": "demo", "endpoint_key": "get__things",
+             "connection_key": "demo-key", "connection_id": 5,
+             "parameters": {"page": 2}, "experiments": ["basic"],
+             "created_at": at, "updated_at": at},
+            {"id": 6, "project_id": 2, "request_key": "orphan", "name": "Orphan",
+             "api_key": "demo", "endpoint_key": "get__others",
+             "created_at": at, "updated_at": at},
+            {"id": 7, "project_id": 2, "request_key": "shared", "name": "Shared",
+             "api_key": "demo", "endpoint_key": "get__others",
+             "parameters": {"page": 3}, "created_at": at, "updated_at": at},
+            {"id": 11, "project_id": 2, "request_key": "nightly", "name": "Nightly call",
+             "api_key": "demo", "endpoint_key": "get__things",
+             "created_at": at, "updated_at": at},
+        ]:
+            connection.execute(tables["saved_request"].insert().values(**row))
+        connection.execute(tables["plan"].insert().values([
+            {"id": 4, "project_id": 2, "plan_key": "nightly", "name": "Nightly",
+             "saved_request_id": 3, "saved_request_key": "things",
+             "destination_key": "warehouse", "destination_id": 12,
+             "record_path": "$.data", "destination_table": "RAW.PUBLIC.THINGS",
+             "created_at": at, "updated_at": at},
+            {"id": 8, "project_id": 2, "plan_key": "alpha-load", "name": "Alpha load",
+             "saved_request_id": 7, "saved_request_key": "shared",
+             "destination_key": "warehouse", "destination_id": 12,
+             "record_path": "$.a", "destination_table": "A",
+             "created_at": at, "updated_at": at},
+            {"id": 9, "project_id": 2, "plan_key": "beta-load", "name": "Beta load",
+             "saved_request_id": 7, "saved_request_key": "shared",
+             "destination_key": "warehouse", "destination_id": 12,
+             "record_path": "$.b", "destination_table": "B",
+             "created_at": at, "updated_at": at},
+            {"id": 10, "project_id": 2, "plan_key": "ghost", "name": "Ghost",
+             "saved_request_id": None, "saved_request_key": "gone",
+             "destination_key": "warehouse", "destination_id": 12,
+             "record_path": "$.x", "destination_table": "X",
+             "created_at": at, "updated_at": at},
+        ]))
+        connection.execute(tables["ingestion_plan"].insert().values(
+            id=20, project_id=2, plan_key="chain", name="Chain",
+            created_at=at, updated_at=at))
+        connection.execute(tables["ingestion_step"].insert().values([
+            {"id": 21, "plan_id": 20, "step_key": "s", "position": 0, "kind": "request",
+             "runs_key": "shared", "saved_request_id": 7},
+            {"id": 22, "plan_id": 20, "step_key": "t", "position": 1, "kind": "request",
+             "runs_key": "orphan", "saved_request_id": 6},
+        ]))
+        connection.execute(tables["run"].insert().values([
+            {"id": 30, "workspace_id": 7, "api_key": "demo", "run_key": "run-a",
+             "dry_run": False, "request_count": 1, "status": "succeeded",
+             "trigger": "manual", "plan_key": "nightly", "saved_request_key": "things"},
+            {"id": 31, "workspace_id": 7, "api_key": "demo", "run_key": "run-b",
+             "dry_run": False, "request_count": 1, "status": "succeeded",
+             "trigger": "manual", "plan_key": None, "saved_request_key": "orphan"},
+            {"id": 32, "workspace_id": 7, "api_key": "demo", "run_key": "run-c",
+             "dry_run": False, "request_count": 1, "status": "succeeded",
+             "trigger": "manual", "plan_key": None, "saved_request_key": None},
+        ]))
+    engine.dispose()
+
+
+def test_the_0019_revision_folds_the_saved_request_into_the_sync(root: Path):
+    """One row for the call and its landing, and every shape a workspace's rows
+    could have been in goes where Proposal 0019 §7 said it would.
+
+    A plan takes its request's call under the plan's key; a request no plan
+    named becomes a draft under its own key, suffixed only if that key is
+    taken; a request two plans shared is copied into both, and a task step
+    that named the request names the first of those syncs by key; a plan
+    whose request was already gone is written to the change log and dropped;
+    a run keeps one key for the sync it was from or for. Then the way back.
+    """
+    import sqlalchemy as sa
+
+    from lab.db.migrate import downgrade
+
+    url = f"sqlite:///{(root / 'before0019.sqlite3').resolve()}"
+    upgrade(url, "02f30fd8f45b")
+    _before_0019(url)
+
+    upgrade(url, "head")
+
+    tables = _typed_tables()
+    sync_t, step_t, run_t = tables["sync"], tables["ingestion_step"], tables["run"]
+    engine = engine_for(url=url)
+    names = inspect(engine).get_table_names()
+    assert "sync" in names and "saved_request" not in names and "plan" not in names
+    with engine.connect() as connection:
+        syncs = {
+            row["sync_key"]: row
+            for row in connection.execute(sa.select(sync_t)).mappings().all()
+        }
+        assert set(syncs) == {"nightly", "orphan", "alpha-load", "beta-load", "nightly-2"}
+
+        # The plan's row, under the plan's key, now carrying the request's call.
+        nightly = syncs["nightly"]
+        assert nightly["id"] == 4
+        assert (nightly["api_key"], nightly["endpoint_key"]) == ("demo", "get__things")
+        assert nightly["parameters"] == {"page": 2}
+        assert (nightly["connection_key"], nightly["connection_id"]) == ("demo-key", 5)
+        assert (nightly["destination_key"], nightly["destination_id"]) == ("warehouse", 12)
+        assert nightly["record_path"] == "$.data"
+
+        # A request no plan named: a draft, under the request's key.
+        orphan = syncs["orphan"]
+        assert orphan["name"] == "Orphan" and orphan["endpoint_key"] == "get__others"
+        assert orphan["destination_key"] is None and orphan["destination_id"] is None
+        assert orphan["record_path"] is None and orphan["destination_table"] is None
+
+        # A request whose own key a plan already had: the same draft, suffixed.
+        assert syncs["nightly-2"]["name"] == "Nightly call"
+        assert syncs["nightly-2"]["destination_key"] is None
+
+        # A request two plans shared: each sync has its own copy of the call.
+        for key in ("alpha-load", "beta-load"):
+            assert syncs[key]["endpoint_key"] == "get__others"
+            assert syncs[key]["parameters"] == {"page": 3}
+        assert syncs["alpha-load"]["record_path"] == "$.a"
+        assert syncs["beta-load"]["record_path"] == "$.b"
+
+        # A step that named the request names the first of those syncs by key,
+        # and one that named a request nobody planned names its draft.
+        # Named columns: the typed table declares both `saved_request_id` and
+        # `sync_id`, and at this point only one of them exists.
+        steps = {
+            row["id"]: row
+            for row in connection.execute(sa.select(
+                step_t.c.id, step_t.c.kind, step_t.c.runs_key, step_t.c.sync_id
+            )).mappings().all()
+        }
+        assert (steps[21]["kind"], steps[21]["runs_key"], steps[21]["sync_id"]) == (
+            "sync", "alpha-load", 8)
+        assert (steps[22]["kind"], steps[22]["runs_key"], steps[22]["sync_id"]) == (
+            "sync", "orphan", orphan["id"])
+
+        # A plan whose request was gone had no call to make: on the record,
+        # field by field, and not a row.
+        event = connection.execute(text(
+            "SELECT id, action, workspace_id FROM change_event "
+            "WHERE object_type = 'sync' AND object_key = 'ghost'"
+        )).one()
+        assert (event.action, event.workspace_id) == ("deleted", 7)
+        fields = {
+            r.field: r for r in connection.execute(text(
+                "SELECT field, from_value, from_hash FROM change_field WHERE event_id = :id"
+            ), {"id": event.id}).all()
+        }
+        assert {"id", "name", "saved_request_id", "destination_id", "record_path",
+                "destination_table"} <= set(fields)
+        assert fields["id"].from_value == "ghost"
+        assert fields["saved_request_id"].from_value == "gone"
+
+        # One key on a run: the plan's when it had one, else the request's.
+        runs = {
+            row["id"]: row["sync_key"]
+            for row in connection.execute(sa.select(run_t.c.id, run_t.c.sync_key)).mappings()
+        }
+        assert runs == {30: "nightly", 31: "orphan", 32: None}
+    columns = {c["name"] for c in inspect(engine).get_columns("run")}
+    assert "sync_key" in columns and not {"plan_key", "saved_request_key"} & columns
+    columns = {c["name"] for c in inspect(engine).get_columns("ingestion_step")}
+    assert "sync_id" in columns and "saved_request_id" not in columns
+    engine.dispose()
+
+    # And back: one request per sync, under the sync's key, and a plan
+    # pointing at it -- so the day-before shape can be read again.
+    downgrade(url, "02f30fd8f45b")
+
+    request_t, plan_t = tables["saved_request"], tables["plan"]
+    engine = engine_for(url=url)
+    names = inspect(engine).get_table_names()
+    assert {"saved_request", "plan"} <= set(names) and "sync" not in names
+    with engine.connect() as connection:
+        requests = {
+            row["request_key"]: row
+            for row in connection.execute(sa.select(request_t)).mappings().all()
+        }
+        plans = {
+            row["plan_key"]: row
+            for row in connection.execute(sa.select(plan_t)).mappings().all()
+        }
+        assert set(requests) == set(plans) == {
+            "nightly", "orphan", "alpha-load", "beta-load", "nightly-2"}
+        for key, plan in plans.items():
+            assert plan["saved_request_key"] == key
+            assert plan["saved_request_id"] == requests[key]["id"]
+        assert requests["nightly"]["parameters"] == {"page": 2}
+        assert requests["nightly"]["connection_key"] == "demo-key"
+        assert plans["nightly"]["record_path"] == "$.data"
+
+        step = connection.execute(
+            sa.select(step_t.c.kind, step_t.c.runs_key, step_t.c.saved_request_id)
+            .where(step_t.c.id == 21)).mappings().one()
+        assert (step["kind"], step["runs_key"]) == ("request", "alpha-load")
+        assert step["saved_request_id"] == requests["alpha-load"]["id"]
+
+        run = connection.execute(
+            sa.select(run_t.c.plan_key, run_t.c.saved_request_key).where(run_t.c.id == 30)
+        ).one()
+        assert tuple(run) == ("nightly", "nightly")
     engine.dispose()

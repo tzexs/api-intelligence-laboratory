@@ -16,7 +16,11 @@ step's output, and step one has no previous step.
 
 **A step's target has to exist when the plan is written**, and may go
 missing afterwards. The first is refused; the second is a state rendered on
-the screen -- the same rule a sync's references follow.
+the screen -- the same rule a sync's own references follow.
+
+A step of kind ``sync`` runs one of the project's syncs (Proposal 0019): the
+call that was a saved request is the sync itself now, so that is what a step
+names.
 """
 
 from __future__ import annotations
@@ -33,7 +37,7 @@ from lab.db.records import Records
 from lab.projects import ingestion
 from lab.projects import registry as projects_mod
 from lab.projects.ingestion import Binding, Plan, Step
-from lab.projects.model import SavedRequest
+from lab.projects.model import Sync
 from lab.workbench.app import create_app
 
 SEARCH = "post__api_1_search_civil_litigation"
@@ -46,14 +50,18 @@ def client(root: Path) -> TestClient:
     return TestClient(create_app(root))
 
 
-def _project_with_requests(records: Records) -> None:
-    """A project holding the two halves of the CasePortal chain."""
+def _project_with_syncs(records: Records) -> None:
+    """A project holding the two calls of the CasePortal chain.
+
+    Drafts, both: a step runs a sync for its records, and where those records
+    also land is the sync's business, not the plan's.
+    """
     projects_mod.create_project(records, "Civil lawsuits")
-    projects_mod.create_request(records, "civil-lawsuits", SavedRequest(
+    projects_mod.create_sync(records, "civil-lawsuits", Sync(
         id="pending", name="Search", api_id="case_portal", endpoint_id=SEARCH,
         parameters={"PageSize": 20},
     ))
-    projects_mod.create_request(records, "civil-lawsuits", SavedRequest(
+    projects_mod.create_sync(records, "civil-lawsuits", Sync(
         id="pending", name="Detail", api_id="case_portal", endpoint_id=DETAIL,
     ))
 
@@ -63,9 +71,9 @@ def _chain(**over) -> Plan:
     fields = {
         "id": "pending", "name": "Lawsuits and their details",
         "steps": (
-            Step(id="search", kind="request", runs="search"),
+            Step(id="search", kind="sync", runs="search"),
             Step(
-                id="detail", kind="request", runs="detail",
+                id="detail", kind="sync", runs="detail",
                 for_each="$.responseData[]",
                 bindings=(Binding(
                     into="civilLawsuitId", from_step="search",
@@ -92,21 +100,21 @@ def test_the_chain_is_a_valid_plan():
 def test_a_binding_from_a_later_step_is_refused_and_named():
     with pytest.raises(ValueError, match="'search' binds 'x' from 'detail', which runs after"):
         Plan(id="p", name="P", steps=(
-            Step(id="search", kind="request", runs="search",
+            Step(id="search", kind="sync", runs="search",
                  bindings=(Binding(into="x", from_step="detail", path="$.id"),)),
-            Step(id="detail", kind="request", runs="detail"),
+            Step(id="detail", kind="sync", runs="detail"),
         ))
 
 
 def test_a_binding_from_itself_or_from_nowhere_is_refused():
     with pytest.raises(ValueError, match="from its own output"):
         Plan(id="p", name="P", steps=(
-            Step(id="only", kind="request", runs="search",
+            Step(id="only", kind="sync", runs="search",
                  bindings=(Binding(into="x", from_step="only", path="$.id"),)),
         ))
     with pytest.raises(ValueError, match="is not a step of this plan"):
         Plan(id="p", name="P", steps=(
-            Step(id="only", kind="request", runs="search",
+            Step(id="only", kind="sync", runs="search",
                  bindings=(Binding(into="x", from_step="ghost", path="$.id"),)),
         ))
 
@@ -114,7 +122,7 @@ def test_a_binding_from_itself_or_from_nowhere_is_refused():
 def test_the_first_step_has_nothing_to_loop_over():
     with pytest.raises(ValueError, match="is first and loops over"):
         Plan(id="p", name="P", steps=(
-            Step(id="search", kind="request", runs="search", for_each="$.responseData[]"),
+            Step(id="search", kind="sync", runs="search", for_each="$.responseData[]"),
         ))
 
 
@@ -123,16 +131,16 @@ def test_a_path_is_a_normalised_record_path_or_nothing():
     with pytest.raises(ValueError, match="not a normalised record path"):
         Binding(into="x", from_step="s", path="responseData.civilLawsuitId")
     with pytest.raises(ValueError, match="not a normalised record path"):
-        Step(id="s", kind="request", runs="r", for_each="data[]")
+        Step(id="s", kind="sync", runs="r", for_each="data[]")
 
 
 def test_two_steps_cannot_share_a_name_and_a_parameter_takes_one_value():
     with pytest.raises(ValueError, match="two steps are called 'a'"):
         Plan(id="p", name="P", steps=(
-            Step(id="a", kind="request", runs="r"), Step(id="a", kind="request", runs="r"),
+            Step(id="a", kind="sync", runs="r"), Step(id="a", kind="sync", runs="r"),
         ))
     with pytest.raises(ValueError, match="binds 'x' twice"):
-        Step(id="b", kind="request", runs="r", bindings=(
+        Step(id="b", kind="sync", runs="r", bindings=(
             Binding(into="x", from_step="a", path="$.id"),
             Binding(into="x", from_step="a", path="$.other"),
         ))
@@ -150,7 +158,7 @@ def test_a_step_runs_one_of_three_kinds():
 
 def test_a_plan_is_rows_and_comes_back_in_order(root: Path):
     records = Records.local(root)
-    _project_with_requests(records)
+    _project_with_syncs(records)
     created = ingestion.create_ingestion_plan(records, "civil-lawsuits", _chain())
     assert created.id == "lawsuits-and-their-details"
 
@@ -165,18 +173,18 @@ def test_a_plan_is_rows_and_comes_back_in_order(root: Path):
         rows = session.execute(
             select(IngestionStep).order_by(IngestionStep.position)).scalars().all()
         assert [(r.step_key, r.position, r.kind) for r in rows] == [
-            ("search", 0, "request"), ("detail", 1, "request")]
+            ("search", 0, "sync"), ("detail", 1, "sync")]
         # The key is what the step says; the id is what the database resolved.
-        assert all(r.saved_request_id is not None for r in rows)
+        assert all(r.sync_id is not None for r in rows)
         assert all(r.dataset_id is None and r.connection_id is None for r in rows)
 
 
 def test_a_step_naming_an_absent_target_is_refused_at_write_time(root: Path):
     records = Records.local(root)
-    _project_with_requests(records)
+    _project_with_syncs(records)
     with pytest.raises(projects_mod.ProjectError, match="'nope', which is not in this project"):
         ingestion.create_ingestion_plan(records, "civil-lawsuits", _chain(steps=(
-            Step(id="search", kind="request", runs="nope"),)))
+            Step(id="search", kind="sync", runs="nope"),)))
     with pytest.raises(projects_mod.ProjectError, match="dataset 'ghost', which does not exist"):
         ingestion.create_ingestion_plan(records, "civil-lawsuits", _chain(steps=(
             Step(id="rows", kind="dataset", runs="ghost"),)))
@@ -187,10 +195,10 @@ def test_a_step_naming_an_absent_target_is_refused_at_write_time(root: Path):
 
 def test_an_update_replaces_the_steps_and_is_recorded(root: Path):
     records = Records.local(root)
-    _project_with_requests(records)
+    _project_with_syncs(records)
     created = ingestion.create_ingestion_plan(records, "civil-lawsuits", _chain())
 
-    shorter = created.touched(steps=(Step(id="search", kind="request", runs="search"),))
+    shorter = created.touched(steps=(Step(id="search", kind="sync", runs="search"),))
     ingestion.update_ingestion_plan(records, "civil-lawsuits", shorter)
     assert [s.id for s in ingestion.load_ingestion_plan(
         records, "civil-lawsuits", created.id).steps] == ["search"]
@@ -207,7 +215,7 @@ def test_an_update_replaces_the_steps_and_is_recorded(root: Path):
 
 def test_deleting_the_project_takes_its_plans_steps_and_bindings(root: Path):
     records = Records.local(root)
-    _project_with_requests(records)
+    _project_with_syncs(records)
     ingestion.create_ingestion_plan(records, "civil-lawsuits", _chain())
     projects_mod.delete_project(records, "civil-lawsuits")
     with records.session() as session:
@@ -218,9 +226,9 @@ def test_deleting_the_project_takes_its_plans_steps_and_bindings(root: Path):
 def test_a_target_deleted_afterwards_is_a_state_not_a_lost_plan(root: Path, client: TestClient):
     """The picture shows a line ending in nothing; nobody's plan disappears."""
     records = Records.local(root)
-    _project_with_requests(records)
+    _project_with_syncs(records)
     ingestion.create_ingestion_plan(records, "civil-lawsuits", _chain())
-    projects_mod.delete_request(records, "civil-lawsuits", "detail")
+    projects_mod.delete_sync(records, "civil-lawsuits", "detail")
 
     detail = client.get("/api/projects/civil-lawsuits").json()
     (plan,) = detail["ingestion_plans"]
@@ -228,15 +236,15 @@ def test_a_target_deleted_afterwards_is_a_state_not_a_lost_plan(root: Path, clie
     assert search["runs"]["state"] == "ok"
     assert search["runs"]["endpoint_id"] == SEARCH
     assert missing["runs"] == {
-        "kind": "request", "key": "detail", "state": "missing",
-        "detail": "no saved request 'detail' in this project",
+        "kind": "sync", "key": "detail", "state": "missing",
+        "detail": "no sync 'detail' in this project",
     }
     assert missing["loops"] is True
 
 
 def test_a_plan_exports_beside_the_syncs(root: Path):
     records = Records.local(root)
-    _project_with_requests(records)
+    _project_with_syncs(records)
     created = ingestion.create_ingestion_plan(records, "civil-lawsuits", _chain())
     out = root / "export"
     projects_mod.export_project(records, out, "civil-lawsuits")
@@ -256,8 +264,8 @@ def _payload() -> dict:
     return {
         "name": "Lawsuits and their details",
         "steps": [
-            {"id": "search", "kind": "request", "runs": "search"},
-            {"id": "detail", "kind": "request", "runs": "detail",
+            {"id": "search", "kind": "sync", "runs": "search"},
+            {"id": "detail", "kind": "sync", "runs": "detail",
              "for_each": "$.responseData[]",
              "bindings": [{"into": "civilLawsuitId", "from_step": "search",
                            "path": "$.responseData[].civilLawsuitId"}]},
@@ -266,7 +274,7 @@ def _payload() -> dict:
 
 
 def test_the_routes_write_read_and_delete_a_plan(client: TestClient, root: Path):
-    _project_with_requests(Records.local(root))
+    _project_with_syncs(Records.local(root))
     created = client.post("/api/projects/civil-lawsuits/ingestion-plans", json=_payload())
     assert created.status_code == 200, created.text
     plan_id = created.json()["id"]
@@ -288,11 +296,11 @@ def test_the_routes_write_read_and_delete_a_plan(client: TestClient, root: Path)
 
 def test_the_model_s_own_sentence_reaches_the_screen(client: TestClient, root: Path):
     """Not pydantic's report of it. The person reading wants the sentence."""
-    _project_with_requests(Records.local(root))
+    _project_with_syncs(Records.local(root))
     bad = {**_payload(), "steps": [
-        {"id": "search", "kind": "request", "runs": "search",
+        {"id": "search", "kind": "sync", "runs": "search",
          "bindings": [{"into": "x", "from_step": "detail", "path": "$.id"}]},
-        {"id": "detail", "kind": "request", "runs": "detail"},
+        {"id": "detail", "kind": "sync", "runs": "detail"},
     ]}
     response = client.post("/api/projects/civil-lawsuits/ingestion-plans", json=bad)
     assert response.status_code >= 400
@@ -302,7 +310,7 @@ def test_the_model_s_own_sentence_reaches_the_screen(client: TestClient, root: P
 
 def test_a_write_step_may_only_name_a_destination_of_its_project(client: TestClient, root: Path):
     records = Records.local(root)
-    _project_with_requests(records)
+    _project_with_syncs(records)
     client.post("/api/connections", json={
         "name": "Warehouse", "type": "snowflake", "secret_ref": "env:SNOWFLAKE_PASSWORD",
         "config": {"account": "ab12345.eu-west-1", "user": "READER",
@@ -384,14 +392,14 @@ def _demo_api(root: Path) -> None:
 def _demo_plan(records: Records, *, path="$.items[].id", into="id") -> Plan:
     projects_mod.create_project(records, "Things")
     projects_mod.add_member(records, "things", "demo")
-    projects_mod.create_request(records, "things", SavedRequest(
+    projects_mod.create_sync(records, "things", Sync(
         id="pending", name="Search", api_id="demo", endpoint_id="get__things"))
-    projects_mod.create_request(records, "things", SavedRequest(
+    projects_mod.create_sync(records, "things", Sync(
         id="pending", name="Detail", api_id="demo", endpoint_id="get__thing_id"))
     return ingestion.create_ingestion_plan(records, "things", Plan(
         id="pending", name="Things and details", steps=(
-            Step(id="search", kind="request", runs="search"),
-            Step(id="detail", kind="request", runs="detail", for_each="$.items[]",
+            Step(id="search", kind="sync", runs="search"),
+            Step(id="detail", kind="sync", runs="detail", for_each="$.items[]",
                  bindings=(Binding(into=into, from_step="search", path=path),)),
         )))
 

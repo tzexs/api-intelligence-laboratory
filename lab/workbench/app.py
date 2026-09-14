@@ -667,7 +667,7 @@ def _payment_json(row: Any) -> dict[str, Any]:
         "id": row.id,
         "organisation_slug": row.organisation_slug,
         "owner_email": row.owner_email,
-        "sync_key": row.sync_key,
+        "plan_key": row.plan_key,
         "amount_cents": row.amount_cents,
         "currency": row.currency,
         "seat_limit": row.seat_limit,
@@ -2397,10 +2397,12 @@ def create_app(root: Path | None = None) -> FastAPI:
         project_id: str, payload: SyncPayload, request: Request
     ) -> dict[str, Any]:
         """Create a sync: the call under a name, and where it lands if known."""
+        # The service's own refusal shape (`{"error": ...}`, 400), so the
+        # screen reads it the way it reads every other refusal.
         if not payload.name:
-            raise HTTPException(400, "a sync needs a name")
+            raise WorkbenchError("a sync needs a name")
         if not payload.api_id or not payload.endpoint_id:
-            raise HTTPException(400, "a sync needs api_id and endpoint_id")
+            raise WorkbenchError("a sync needs api_id and endpoint_id")
         return workbench.create_sync(
             project_id,
             name=payload.name,
