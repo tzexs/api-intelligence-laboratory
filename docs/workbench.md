@@ -407,15 +407,15 @@ a working request into a rejection that reads like the endpoint's fault.
 A project associates a source side and a destination side. Both are references;
 neither is a copy. Since Proposal 0018 §3.3 a project writes to **one**
 destination and reads from **at most one** source connection; the APIs it
-calls are as many as it needs, and each saved request names the one it asks.
+calls are as many as it needs, and each sync names the one it calls.
 
 ```text
 Project
 ├── APIs                      → the APIs this investigation concerns
-├── Saved Requests            → one question each, to one endpoint, through one credential
 ├── Source Connection         → at most one workspace connection that reads
 ├── Destination Connection    → exactly one workspace connection that writes
-└── Syncs / Ingestion Plans   → one saved request + the destination
+├── Syncs                     → one call each, and where its records land
+└── Ingestion Plan            → the syncs in order, with the values that flow between them
 ```
 
 A project that referenced two destinations before the narrowing keeps both:
@@ -424,7 +424,7 @@ remove, and refuses to add another until one is left.
 
 **Source Connections** is the APIs section under its product name. An API's base
 URL, host allowlist, budget and endpoints stay in the corpus, and which
-credential a request presents is chosen per saved request.
+credential a request presents is chosen per sync.
 
 **Destination Connections** are defined once for the whole workspace and
 referenced from a project, for the reason connections are: two projects pointing at
@@ -456,7 +456,7 @@ every thread of the server this way — costs one sentence on the screen and
 nothing else.
 
 **New connection walks three steps.** Direction first — a source that datasets
-read from, a destination that ingestion plans write to, or an API that requests
+read from, a destination that syncs write to, or an API that requests
 call — then the system (or the API), each with its mark and a note when its
 driver is not installed, then the details: name, description, the system's own
 keys, the authentication method and what it needs, and the credential. Editing
@@ -471,8 +471,8 @@ selection is over the API's definition and never a copy of it; empty means
 every operation, and it is enforced: an endpoint outside the selection is not
 offered the connection, and a request that names one anyway is refused by
 name. On an endpoint, *Credential* offers the connections that cover it; a
-saved request records the one it chose, and carries its own values — the
-connection says *which operations*, the request says *with what* (§3.2).
+sync records the one it chose, and carries its own values — the connection
+says *which operations*, the sync says *with what* (§3.2).
 Authentication profiles, which used to carry the scheme, were turned into API
 connections by stage 5 and are gone.
 
@@ -482,10 +482,10 @@ There are two places to reach them, and the difference matters:
 |---|---|
 | **Workspace → Destinations** | every destination, including ones no project has adopted. Create, edit, test, delete. Creating here associates nothing. |
 | **Project → Destination Connections** | only this project's. Creating here also adds the reference to the project; `Add existing destination` adopts one that already exists. |
-| **Workspace → Syncs** | every sync in the workspace, whichever project owns it, with its source, its destination and what it still needs; run or delete from the row. *New sync* asks which project first, because the two references a sync holds are the project's, then opens that project's sync form. The Ingestion Plan orders these. |
+| **Workspace → Syncs** | every sync in the workspace, whichever project owns it, with its call, its destination and what it still needs; open the call, run or delete from the row. *New sync* asks which project first, because the references a sync holds are the project's, then opens that project's sync form: the API, the endpoint and where the records land. The Ingestion Plan orders these. |
 
 A destination deleted from the workspace screen is reported as `missing` by every
-project and plan that referenced it, rather than silently removed from them.
+project and sync that referenced it, rather than silently removed from them.
 
 
 Setting Snowflake up — the user, the role, the warehouse, and who grants what —
@@ -514,11 +514,19 @@ after the system, and `bin/serve` prints which are installed:
 uv sync --extra snowflake
 ```
 
-**Ingestion plans** hold two references and one decision. The record path is
-what *you* confirm: Phases 3.2–3.7 established that structure, documentation,
-repeated observation, containment and identifier evidence together still do not
-identify which record candidate a person wants. A plan is not executable — it
-records what would move, from where, to where.
+**A sync** (Proposal 0019 §3.1) is one call and one landing. The call is the
+endpoint, the values you typed on its page, the target and the credential it
+presents — only what you overrode is stored, and every layer below is resolved
+fresh on every preview. The landing is the project's destination, the table
+and the record path. The record path is what *you* confirm: Phases 3.2–3.7
+established that structure, documentation, repeated observation, containment
+and identifier evidence together still do not identify which record candidate
+a person wants. *Save as sync* on an endpoint page lands the call in the
+project's destination when it has one, in a table named after the endpoint,
+and waits for the record path; without a destination it is a draft, and the
+Syncs tab says so. *Run* on a ready sync makes the call and loads the records;
+nothing runs on save. Until 0019 a sync pointed at a separate "saved request";
+the two are one row now.
 
 ## 14. The Store, and My Library
 

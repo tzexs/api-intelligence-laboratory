@@ -10,7 +10,7 @@ copy would drift from it the first time somebody fixed an account identifier.
 deliberately *not* ``Model`` — that word already means too many things here.
 The one other place "dataset" had a meaning here — the JSON path inside an API
 response where the records live (``$.data``) — is
-:attr:`lab.projects.model.IngestionPlan.record_path` now, renamed from
+:attr:`lab.projects.model.Sync.record_path` now, renamed from
 ``dataset_path`` so the word means one thing in this codebase.
 
 **Read-only, by construction where it can be and by refusal where it cannot.**

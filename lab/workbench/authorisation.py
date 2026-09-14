@@ -96,7 +96,7 @@ RULES: tuple[Rule, ...] = (
     _rule(W, "apis/*/endpoints/*/reads-despite-method", _C.EDIT),
     # Resolving a plan is the preview over several requests, and sends nothing.
     _rule(W, "projects/*/ingestion-plans/*/resolve", _C.PLAN),
-    _rule(W, "projects/*/plans/*/run", _C.EXECUTE),
+    _rule(W, "projects/*/syncs/*/run", _C.EXECUTE),
     _rule(W, "datasets/preview", _C.EXECUTE),
     _rule(W, "datasets/*/preview", _C.EXECUTE),
 

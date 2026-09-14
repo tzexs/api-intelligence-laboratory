@@ -44,8 +44,11 @@ EVIDENCE_DIRNAME = "evidence"
 #: ``sanity_check`` is the small, budgeted batch of Proposal 0016 §4.2 -- a
 #: person pressed "Test this API". Its runs are read for a pattern, and the
 #: manifest should say that is why they exist.
+#: ``saved_request`` is what a manifest written before Proposal 0019 says where
+#: a newer one says ``sync``. Evidence is append-only, so the old word stays
+#: readable; nothing writes it any more.
 ORIGIN_KINDS: frozenset[str] = frozenset(
-    {"ad_hoc", "saved_request", "cli", "automation", "sanity_check"}
+    {"ad_hoc", "sync", "saved_request", "cli", "automation", "sanity_check"}
 )
 
 
@@ -54,25 +57,25 @@ class RunOrigin:
     """What caused this run. Provenance of intent, never of content.
 
     A run does not need one. Four things can issue a request -- a person in the
-    workbench, a saved request, the CLI, an automated investigation -- and only
-    the second has a project and a saved request to name. So this is optional
-    everywhere, and a manifest without it means *nobody recorded who asked*,
-    which is ``unknown`` and specifically not "no project". Runs recorded before
-    this existed are in exactly that state and are left alone.
+    workbench, a sync, the CLI, an automated investigation -- and only the
+    second has a project and a sync to name. So this is optional everywhere,
+    and a manifest without it means *nobody recorded who asked*, which is
+    ``unknown`` and specifically not "no project". Runs recorded before this
+    existed are in exactly that state and are left alone.
 
     Attribution is recorded here, at write time, because it cannot be recovered
     later: a run that did not say which project asked for it is unattributed
     forever, and inferring one afterwards would be inventing history.
 
-    ``saved_request`` is an id, and it is never dereferenced to work out what a
-    run sent. What was sent is in this run's own interactions and plans. That is
-    what lets a saved request be edited or deleted without disturbing a single
-    recorded run.
+    ``sync`` is an id, and it is never dereferenced to work out what a run
+    sent. What was sent is in this run's own interactions and plans. That is
+    what lets a sync be edited or deleted without disturbing a single recorded
+    run.
     """
 
     kind: str = "ad_hoc"
     project: str | None = None
-    saved_request: str | None = None
+    sync: str | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in ORIGIN_KINDS:
@@ -88,14 +91,14 @@ class RunOrigin:
         return RunOrigin(kind="ad_hoc", project=project)
 
     @staticmethod
-    def from_saved_request(project: str, saved_request: str) -> RunOrigin:
-        return RunOrigin(kind="saved_request", project=project, saved_request=saved_request)
+    def from_sync(project: str, sync: str) -> RunOrigin:
+        return RunOrigin(kind="sync", project=project, sync=sync)
 
     def to_json(self) -> dict[str, Any]:
         return {
             "kind": self.kind,
             "project": self.project,
-            "saved_request": self.saved_request,
+            "sync": self.sync,
         }
 
 

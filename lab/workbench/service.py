@@ -114,13 +114,7 @@ from lab.library.model import PERSONAL, PUBLISHED, REJECTED, SUBMITTED, LibraryE
 from lab.library.registry import LibraryError
 from lab.projects import ingestion as ingestion_mod
 from lab.projects import registry as projects_mod
-from lab.projects.model import (
-    PROJECT_STATUSES,
-    DateWindow,
-    IngestionPlan,
-    Project,
-    SavedRequest,
-)
+from lab.projects.model import PROJECT_STATUSES, DateWindow, Project, Sync
 from lab.projects.registry import ProjectError
 from lab.runtime.auth import AuthConfig, AuthMode
 from lab.runtime.secrets import SecretStatus
@@ -1752,7 +1746,7 @@ class Workbench:
                 out.append({"id": project_id, "name": project_id, "error": str(exc)})
                 continue
             members = [self._member(m.api, cache) for m in project.members]
-            requests = projects_mod.load_requests(self._records(), project_id).requests
+            syncs = projects_mod.load_syncs(self._records(), project_id).syncs
             out.append(
                 {
                     "id": project.id,
@@ -1761,7 +1755,7 @@ class Workbench:
                     "tags": list(project.tags),
                     "notes": project.notes,
                     "status": project.status,
-                    "state": _project_state(project, members, requests),
+                    "state": _project_state(project, members, syncs),
                     # Which APIs, not just how many. A count answers "is this
                     # project empty"; the names answer "is this the project I am
                     # looking for", which is the question a list is read to
@@ -1775,7 +1769,7 @@ class Workbench:
                     "api_count": len(members),
                     "endpoint_count": sum(m["endpoint_count"] for m in members),
                     "run_count": sum(m["run_count"] for m in members),
-                    "saved_request_count": len(requests),
+                    "sync_count": len(syncs),
                     "destination_count": len(project.destinations),
                     "created_at": project.created_at.isoformat(),
                     "updated_at": project.updated_at.isoformat(),
@@ -1788,7 +1782,7 @@ class Workbench:
     ) -> dict[str, Any]:
         """Lock or unlock a project. The lock is checked where sending happens.
 
-        Pausing is not a label on a list. ``execute`` and ``run_plan`` both refuse
+        Pausing is not a label on a list. ``execute`` and ``run_sync`` both refuse
         for a paused project, so the guarantee holds for anything that runs on
         the project's behalf -- including a scheduler that does not exist yet,
         because the check lives with the thing being stopped rather than with the
@@ -1807,7 +1801,7 @@ class Workbench:
         return {"id": stored.id, "status": stored.status}
 
     def delete_project(self, project_id: str, user: Any = None) -> dict[str, Any]:
-        """Remove a project, its saved requests and its plans. Runs are kept.
+        """Remove a project and its syncs. Runs are kept.
 
         Evidence is not the project's to delete: a run recorded what was actually
         sent and what actually came back, and the project was only who asked.
@@ -1838,8 +1832,7 @@ class Workbench:
         and what is returned is that reference resolved to a state.
         """
         project = self.project(project_id)
-        loaded = projects_mod.load_requests(self._records(), project_id)
-        plans = projects_mod.load_plans(self._records(), project_id)
+        loaded = projects_mod.load_syncs(self._records(), project_id)
         ingestion = ingestion_mod.load_ingestion_plans(self._records(), project_id)
         cache: dict[str, Any] = {}
         members = [self._member(m.api, cache) for m in project.members]
@@ -1850,7 +1843,7 @@ class Workbench:
             "tags": list(project.tags),
             "notes": project.notes,
             "status": project.status,
-            "state": _project_state(project, members, loaded.requests),
+            "state": _project_state(project, members, loaded.syncs),
             "created_at": project.created_at.isoformat(),
             "updated_at": project.updated_at.isoformat(),
             "members": [
@@ -1858,9 +1851,9 @@ class Workbench:
                  "added_at": m.added_at.isoformat(), "notes": m.notes}
                 for m in project.members
             ],
-            "saved_requests": [
-                self._saved_request(project_id, r, project, cache) for r in loaded.requests
-            ],
+            # Every sync, drafts included: a call saved from the endpoint page
+            # with no destination yet is a sync that is not ready, and said so.
+            "syncs": [self._sync(project_id, r, project, cache) for r in loaded.syncs],
             # The destination side of this project, by reference. Same ownership
             # as a profile and same rendering as a membership. One (Proposal
             # 0018 §3.3): the first is the destination, any others are from
@@ -1889,17 +1882,15 @@ class Workbench:
             # The source side (0018 §3.3): at most one connection this project
             # reads from. `None` is a project with no source side.
             "source": self._project_source(project.source) if project.source else None,
-            "plans": [self._plan(project_id, p, project) for p in plans.plans],
-            "plan_errors": list(plans.errors),
-            # Proposal 0015: the graph, beside the one-call syncs. Stage 1 is
-            # rows and this listing; the panel that draws them is stage 2.
+            # Proposal 0015: the graph, beside the syncs. Stage 1 is rows and
+            # this listing; the panel that draws them is stage 2.
             "ingestion_plans": [
                 self._ingestion_plan(project_id, p, project) for p in ingestion.plans
             ],
             "ingestion_plan_errors": list(ingestion.errors),
-            # A file a hand edit broke is named rather than hidden, so the one
-            # thing to repair is visible from the screen you would repair it on.
-            "saved_request_errors": list(loaded.errors),
+            # A row that could not be read is named rather than hidden, so the
+            # one thing to repair is visible from the screen you would repair it on.
+            "sync_errors": list(loaded.errors),
         }
 
     def _project_destination(self, destination_id: str) -> dict[str, Any]:
@@ -2004,94 +1995,6 @@ class Workbench:
             ),
         }
 
-    def _saved_request(
-        self, project_id: str, request: SavedRequest, project: Project | None = None,
-        cache: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """A saved request, plus whether its pointers still resolve.
-
-        Never repaired and never dropped. An endpoint that has gone is reported
-        as such, with the saved request intact, because the value in it is the
-        person's intent and that survives the endpoint disappearing.
-        """
-        cache = cache if cache is not None else {}
-        state, detail = "ok", None
-        endpoint_ref: str | None = None
-        if not self._api_exists(request.api_id):
-            state, detail = "api_missing", f"no API {request.api_id!r} in this workspace"
-        else:
-            try:
-                api = self._cached_api(request.api_id, cache)
-                endpoint_ref = api.endpoint(request.endpoint_id).ref
-            except (WorkbenchError, BenchError) as exc:
-                state, detail = "endpoint_missing", str(exc)
-
-        if state == "ok" and request.target_id:
-            api = self._cached_api(request.api_id, cache)
-            if request.target_id not in {t.id for t in api.targets}:
-                # Never silently fall back to the API's own configuration: that
-                # would send a request built for one peer to a different host
-                # with a different credential.
-                state = "target_missing"
-                detail = (
-                    f"{request.api_id} no longer declares target {request.target_id!r}. "
-                    f"This request will not be sent against a different connection by "
-                    f"default; choose one deliberately."
-                )
-        if state == "ok" and request.connection_id:
-            try:
-                connection = connections_mod.load_connection(
-                    self._records(), request.connection_id
-                )
-            except ConnectionError_:
-                connection = None
-            if connection is None:
-                # Kept, and said, for the reason a vanished profile is.
-                state = "connection_missing"
-                detail = (
-                    f"this request calls through the connection "
-                    f"{request.connection_id!r}, which no longer exists in this "
-                    f"workspace. The selection is kept; choose a credential before "
-                    f"executing."
-                )
-            elif not connection.covers(request.endpoint_id):
-                state = "outside_selection"
-                detail = (
-                    f"connection {request.connection_id!r} is no longer for "
-                    f"{request.endpoint_id!r}: the operations it is for were narrowed. "
-                    f"Widen them on the connection, or choose another credential."
-                )
-
-        if state == "ok" and project is not None and not project.has(request.api_id):
-            state = "not_a_member"
-            detail = f"{request.api_id} is no longer an API in this project"
-
-        return {
-            "id": request.id,
-            "name": request.name,
-            "description": request.description,
-            "project_id": project_id,
-            "api_id": request.api_id,
-            "endpoint_id": request.endpoint_id,
-            "endpoint_ref": endpoint_ref,
-            "target_id": request.target_id,
-            "parameters": dict(request.parameters),
-            "headers": dict(request.headers),
-            "accept": request.accept,
-            "body": request.body,
-            "date_window": {
-                "start": request.date_window.start,
-                "end": request.date_window.end,
-            },
-            "experiments": list(request.experiments),
-            "experiment_config": {k: dict(v) for k, v in request.experiment_config.items()},
-            "connection_id": request.connection_id,
-            "created_at": request.created_at.isoformat(),
-            "updated_at": request.updated_at.isoformat(),
-            "state": state,
-            "detail": detail,
-        }
-
     # -- destinations -------------------------------------------------------
     #
     # Workspace-level, exactly like profiles, and surfaced *through* a project
@@ -2167,11 +2070,11 @@ class Workbench:
         return self._destination(updated)
 
     def delete_destination(self, destination_id: str, user: Any = None) -> dict[str, Any]:
-        """Remove a destination. Projects and plans naming it keep the reference.
+        """Remove a destination. Projects and syncs naming it keep the reference.
 
         They report it as missing rather than losing the selection, for the same
-        reason a saved request survives a deleted profile: the intent outlives
-        the configuration it pointed at.
+        reason a sync survives a deleted connection: the intent outlives the
+        configuration it pointed at.
         """
         try:
             connections_mod.delete_connection(
@@ -2517,13 +2420,13 @@ class Workbench:
     def syncs(self) -> dict[str, Any]:
         """Every sync in the workspace, whichever project owns it.
 
-        A sync belongs to a project -- it is one of that project's saved
-        requests moving into that project's destination -- and until now the
-        only way to one was through its project. This is the other door: the
-        same rows, resolved the same way (:meth:`_plan`), listed together so
-        "what moves where, tonight" is one screen. Creating one still starts
-        by choosing the project, because the two references a sync holds are
-        the project's; the projects that can hold one are listed here so the
+        A sync belongs to a project -- one call through one of that project's
+        APIs, landing in that project's destination -- and until now the only
+        way to one was through its project. This is the other door: the same
+        rows, resolved the same way (:meth:`_sync`), listed together so "what
+        moves where, tonight" is one screen. Creating one still starts by
+        choosing the project, because the references a sync holds are the
+        project's; the projects that can hold one are listed here so the
         choice is made from what exists.
         """
         out: list[dict[str, Any]] = []
@@ -2533,15 +2436,17 @@ class Workbench:
                 project = projects_mod.load_project(self._records(), project_id)
             except ProjectError:
                 continue
-            requests = projects_mod.load_requests(self._records(), project_id).requests
+            syncs = projects_mod.load_syncs(self._records(), project_id).syncs
             candidates.append({
                 "id": project.id, "name": project.name, "status": project.status,
-                "saved_request_count": len(requests),
+                "sync_count": len(syncs),
+                "api_count": len(project.members),
                 "destination_id": project.destination,
             })
-            for plan in projects_mod.load_plans(self._records(), project_id).plans:
+            cache: dict[str, Any] = {}
+            for sync in syncs:
                 out.append({
-                    **self._plan(project_id, plan, project),
+                    **self._sync(project_id, sync, project, cache),
                     "project_id": project.id,
                     "project_name": project.name,
                     "project_status": project.status,
@@ -2655,139 +2560,435 @@ class Workbench:
         return run_preview(connection, statement).to_json()
 
     # -- syncs ---------------------------------------------------------------
+    #
+    # One call a person wants made, and where its records land (Proposal 0019
+    # §3.1). The call was a "saved request" and the landing a "plan" -- called
+    # a sync on the screen -- until 0019 stage 1. One row now, one serialiser,
+    # and one set of routes.
 
-    def _plan(
-        self, project_id: str, plan: IngestionPlan, project: Project
+    def _sync(
+        self, project_id: str, sync: Sync, project: Project,
+        cache: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """One plan, with both of its references resolved to a state.
+        """One sync, with every pointer resolved to a state.
 
-        Neither side is copied in. A dangling reference on either end is a state
-        to render, exactly as a membership's is -- deleting a person's plan
-        because a warehouse was removed would be repairing a list by destroying
-        work.
+        Never repaired and never dropped. An endpoint that has gone is reported
+        as such, with the sync intact, because the value in it is the person's
+        intent and that survives the endpoint disappearing. The same for the
+        destination: deleting a person's sync because a warehouse was removed
+        would be repairing a list by destroying work.
         """
-        source: dict[str, Any] = {"saved_request_id": plan.saved_request_id}
-        try:
-            request = projects_mod.load_request(self._records(), project_id, plan.saved_request_id)
-            source |= {
-                "state": "ok", "name": request.name,
-                "api_id": request.api_id, "endpoint_id": request.endpoint_id,
-            }
-        except ProjectError:
-            source |= {
-                "state": "missing",
-                "detail": f"no saved request {plan.saved_request_id!r} in this project",
-            }
+        cache = cache if cache is not None else {}
+        state, detail = "ok", None
+        endpoint_ref: str | None = None
+        if not self._api_exists(sync.api_id):
+            state, detail = "api_missing", f"no API {sync.api_id!r} in this workspace"
+        else:
+            try:
+                api = self._cached_api(sync.api_id, cache)
+                endpoint_ref = api.endpoint(sync.endpoint_id).ref
+            except (WorkbenchError, BenchError) as exc:
+                state, detail = "endpoint_missing", str(exc)
 
-        destination: dict[str, Any] = {"destination_id": plan.destination_id}
-        if plan.destination_id is None:
-            destination |= {
-                "state": "unset",
-                "detail": "no destination selected yet",
-            }
-        elif not project.has_destination(plan.destination_id):
+        if state == "ok" and sync.target_id:
+            api = self._cached_api(sync.api_id, cache)
+            if sync.target_id not in {t.id for t in api.targets}:
+                # Never silently fall back to the API's own configuration: that
+                # would send a request built for one peer to a different host
+                # with a different credential.
+                state = "target_missing"
+                detail = (
+                    f"{sync.api_id} no longer declares target {sync.target_id!r}. "
+                    f"This sync will not be sent against a different connection by "
+                    f"default; choose one deliberately."
+                )
+        if state == "ok" and sync.connection_id:
+            try:
+                connection = connections_mod.load_connection(
+                    self._records(), sync.connection_id
+                )
+            except ConnectionError_:
+                connection = None
+            if connection is None:
+                # Kept, and said, for the reason a vanished destination is.
+                state = "connection_missing"
+                detail = (
+                    f"this sync calls through the connection {sync.connection_id!r}, "
+                    f"which no longer exists in this workspace. The selection is "
+                    f"kept; choose a credential before running."
+                )
+            elif not connection.covers(sync.endpoint_id):
+                state = "outside_selection"
+                detail = (
+                    f"connection {sync.connection_id!r} is no longer for "
+                    f"{sync.endpoint_id!r}: the operations it is for were narrowed. "
+                    f"Widen them on the connection, or choose another credential."
+                )
+
+        if state == "ok" and not project.has(sync.api_id):
+            state = "not_a_member"
+            detail = f"{sync.api_id} is no longer an API in this project"
+
+        destination = self._sync_destination(sync, project)
+
+        # What a person still has to link before running is worth answering
+        # here rather than after they press the button: the interface can then
+        # say what is missing instead of refusing an action that looked
+        # available. Whether the credential actually resolves is deliberately
+        # NOT checked: it is a property of this machine rather than of the
+        # sync, and answering it would mean reading the secret provider on
+        # every project view. A sync with everything linked is ready; a run
+        # with no credential reports `blocked` and sends nothing.
+        missing: list[str] = []
+        if state != "ok":
+            missing.append("a call that resolves")
+        if sync.destination_id is None:
+            missing.append("a destination")
+        elif destination.get("state") != "ok":
+            missing.append("a destination that resolves")
+        if not sync.record_path:
+            missing.append("a confirmed record path")
+        if not sync.destination_table:
+            missing.append("a destination table")
+
+        return {
+            "id": sync.id,
+            "name": sync.name,
+            "description": sync.description,
+            "project_id": project_id,
+            "api_id": sync.api_id,
+            "endpoint_id": sync.endpoint_id,
+            "endpoint_ref": endpoint_ref,
+            "target_id": sync.target_id,
+            "parameters": dict(sync.parameters),
+            "headers": dict(sync.headers),
+            "accept": sync.accept,
+            "body": sync.body,
+            "date_window": {
+                "start": sync.date_window.start,
+                "end": sync.date_window.end,
+            },
+            "experiments": list(sync.experiments),
+            "experiment_config": {k: dict(v) for k, v in sync.experiment_config.items()},
+            "connection_id": sync.connection_id,
+            "destination_id": sync.destination_id,
+            "record_path": sync.record_path,
+            "destination_table": sync.destination_table,
+            "notes": sync.notes,
+            "destination": destination,
+            "state": state,
+            "detail": detail,
+            "draft": sync.destination_id is None,
+            "missing": missing,
+            "ready_to_run": not missing,
+            "created_at": sync.created_at.isoformat(),
+            "updated_at": sync.updated_at.isoformat(),
+        }
+
+    def _sync_destination(self, sync: Sync, project: Project) -> dict[str, Any]:
+        """The landing half of a sync, resolved to a state."""
+        destination: dict[str, Any] = {"destination_id": sync.destination_id}
+        if sync.destination_id is None:
+            destination |= {"state": "unset", "detail": "no destination selected yet"}
+        elif not project.has_destination(sync.destination_id):
             destination |= {
                 "state": "not_in_project",
                 "detail": (
-                    f"{plan.destination_id!r} is not one of this project's "
-                    f"destinations"
+                    f"{sync.destination_id!r} is not one of this project's destinations"
                 ),
             }
         else:
             try:
-                found = connections_mod.load_connection(self._records(), plan.destination_id)
-                destination |= {
-                    "state": "ok", "name": found.name, "type": found.type,
-                }
+                found = connections_mod.load_connection(self._records(), sync.destination_id)
+                destination |= {"state": "ok", "name": found.name, "type": found.type}
             except ConnectionError_:
                 destination |= {
                     "state": "missing",
                     "detail": (
-                        f"destination {plan.destination_id!r} is no longer in the "
+                        f"destination {sync.destination_id!r} is no longer in the "
                         f"workspace. The reference is kept rather than cleared"
                     ),
                 }
+        return destination
 
-        # What a person still has to link before running is worth answering here
-        # rather than after they press the button: the interface can then say
-        # what is missing instead of refusing an action that looked available.
-        missing: list[str] = []
-        if source.get("state") != "ok":
-            missing.append("a source that resolves")
-        if plan.destination_id is None:
-            missing.append("a destination")
-        elif destination.get("state") != "ok":
-            missing.append("a destination that resolves")
-        if not plan.record_path:
-            missing.append("a confirmed record path")
-        if not plan.destination_table:
-            missing.append("a destination table")
-        # Whether the credential actually resolves is deliberately NOT checked
-        # here. It is a property of this machine rather than of the plan -- and
-        # answering it would mean reading the secret provider on every project
-        # view, which is the one thing the profile view is careful never to do.
-        # A plan with everything linked is ready; a run with no credential
-        # reports `blocked` and sends nothing.
-
-        return {
-            "id": plan.id,
-            "name": plan.name,
-            "description": plan.description,
-            "saved_request_id": plan.saved_request_id,
-            "destination_id": plan.destination_id,
-            "record_path": plan.record_path,
-            "destination_table": plan.destination_table,
-            "notes": plan.notes,
-            "source": source,
-            "destination": destination,
-            "missing": missing,
-            "ready_to_run": not missing,
-            "created_at": plan.created_at.isoformat(),
-            "updated_at": plan.updated_at.isoformat(),
-        }
-
-    def create_plan(
-        self, project_id: str, config: dict[str, Any], user: Any = None
-    ) -> dict[str, Any]:
-        project = self.project(project_id)
-        plan = self._to_plan("pending", config)
-        self._check_destination_choice(project, plan.destination_id)
-        try:
-            created = projects_mod.create_plan(
-                self._records(), project_id, plan, actor_key=self._holder_key(user)
-            )
-        except (ProjectError, ValueError) as exc:
-            raise WorkbenchError(str(exc)) from exc
-        return self._plan(project_id, created, project)
-
-    def update_plan(
-        self, project_id: str, plan_id: str, config: dict[str, Any], user: Any = None
-    ) -> dict[str, Any]:
+    def sync(self, project_id: str, sync_id: str) -> dict[str, Any]:
         project = self.project(project_id)
         try:
-            existing = projects_mod.load_plan(self._records(), project_id, plan_id)
+            sync = projects_mod.load_sync(self._records(), project_id, sync_id)
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
-        plan = self._to_plan(existing.id, config, created_at=existing.created_at)
-        self._check_destination_choice(project, plan.destination_id)
+        return self._sync(project_id, sync, project)
+
+    def create_sync(
+        self, project_id: str, *, name: str, api_id: str, endpoint_id: str,
+        request: RunRequest | None = None, description: str | None = None,
+        destination_id: str | None = None, destination_table: str | None = None,
+        record_path: str | None = None, notes: str | None = None, user: Any = None,
+    ) -> dict[str, Any]:
+        """Persist a call under a name, and where it lands if that is known.
+
+        What is stored is exactly what was typed. The effective request is
+        resolved by the planner every time, from the four layers below this
+        one, so a default corrected in ``bench.yaml`` corrects this sync too
+        instead of leaving a stale copy behind. ``request`` may be absent: a
+        sync made from the Syncs screen starts with no overrides, and its
+        values are filled in on the endpoint page.
+        """
+        if not name.strip():
+            raise WorkbenchError("a sync needs a name")
+        project = self.project(project_id)
+        self.endpoint(api_id, endpoint_id)  # refuses a pointer that does not resolve
+        self._check_destination_choice(project, destination_id or None)
+        sync = self._to_sync(
+            sync_id="pending", name=name, description=description, api_id=api_id,
+            endpoint_id=endpoint_id, request=request, destination_id=destination_id,
+            destination_table=destination_table, record_path=record_path, notes=notes,
+        )
         try:
-            updated = projects_mod.update_plan(
-                self._records(), project_id, plan, actor_key=self._holder_key(user)
+            stored = projects_mod.create_sync(
+                self._records(), project_id, sync, actor_key=self._holder_key(user)
             )
         except (ProjectError, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
-        return self._plan(project_id, updated, project)
+        return self._sync(project_id, stored, project)
 
-    def delete_plan(
-        self, project_id: str, plan_id: str, user: Any = None
+    #: The fields an update may carry. The call's pointers -- which API, which
+    #: endpoint -- are not among them: a sync of a different endpoint is a
+    #: different sync, made from that endpoint's page.
+    SYNC_FIELDS: frozenset[str] = frozenset({
+        "name", "description", "destination_id", "destination_table", "record_path", "notes",
+    })
+
+    def update_sync(
+        self, project_id: str, sync_id: str, *, request: RunRequest | None = None,
+        user: Any = None, **changes: Any,
     ) -> dict[str, Any]:
+        """Change a sync in place. What is not sent is not changed.
+
+        Two screens edit a sync: the endpoint page, which sends the call
+        (``request``) and perhaps a name, and the sync form, which sends where
+        it lands. Neither has to repeat what the other owns, so a field that is
+        absent keeps its value. No recorded run is affected.
+        """
+        unknown = set(changes) - self.SYNC_FIELDS
+        if unknown:
+            raise WorkbenchError(f"a sync has no field {sorted(unknown)[0]!r}")
+        project = self.project(project_id)
         try:
-            projects_mod.delete_plan(
-                self._records(), project_id, plan_id, actor_key=self._holder_key(user)
+            existing = projects_mod.load_sync(self._records(), project_id, sync_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        if "name" in changes and not str(changes["name"] or "").strip():
+            raise WorkbenchError("a sync needs a name")
+        merged = {
+            field: changes.get(field, getattr(existing, field)) for field in self.SYNC_FIELDS
+        }
+        self._check_destination_choice(project, merged["destination_id"] or None)
+        sync = self._to_sync(
+            sync_id=existing.id, api_id=existing.api_id, endpoint_id=existing.endpoint_id,
+            request=request, existing=existing, created_at=existing.created_at, **merged,
+        )
+        try:
+            stored = projects_mod.update_sync(
+                self._records(), project_id, sync, actor_key=self._holder_key(user)
+            )
+        except (ProjectError, ValueError) as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self._sync(project_id, stored, project)
+
+    def delete_sync(self, project_id: str, sync_id: str, user: Any = None) -> dict[str, Any]:
+        """Remove a sync. Recorded runs are untouched.
+
+        A run stores what it actually sent; the sync id in its origin is
+        provenance of intent and is never dereferenced. So deleting one cannot
+        change a single byte of evidence.
+        """
+        try:
+            projects_mod.delete_sync(
+                self._records(), project_id, sync_id, actor_key=self._holder_key(user)
             )
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
+
+    @staticmethod
+    def _to_sync(
+        *, sync_id: str, name: str, api_id: str, endpoint_id: str,
+        request: RunRequest | None, description: str | None,
+        destination_id: str | None, destination_table: str | None,
+        record_path: str | None, notes: str | None, existing: Sync | None = None,
+        created_at: Any = None,
+    ) -> Sync:
+        """What the screens sent, as the thing that gets persisted.
+
+        Two fields of ``RunRequest`` deliberately do not survive the trip.
+        ``allow_evaluation`` is a per-act safety decision guarding the
+        evaluation corpus, and a persisted one would be a standing bypass of it
+        -- the model has no field for it, so this is structural rather than a
+        line that could be deleted. ``target`` does survive, because which
+        connection a question addresses is part of the question.
+
+        With no ``request``, the call is the existing sync's, or empty: every
+        override inherited, which is a valid and common sync.
+        """
+        call: dict[str, Any]
+        if request is not None:
+            request.reject_refused_headers()
+            call = {
+                "target_id": request.target,
+                "parameters": dict(request.parameters),
+                "headers": dict(request.headers),
+                "accept": request.accept,
+                "date_window": DateWindow(start=request.start, end=request.end),
+                "experiments": tuple(request.experiments or ()),
+                "experiment_config": {
+                    k: dict(v) for k, v in (request.experiment_config or {}).items()
+                },
+                # Which api connection answers this endpoint's requirement, for
+                # this call. A reference out of the project; never the
+                # configuration and never a credential.
+                "connection_id": request.connection,
+            }
+        elif existing is not None:
+            call = {
+                "target_id": existing.target_id,
+                "parameters": dict(existing.parameters),
+                "headers": dict(existing.headers),
+                "accept": existing.accept,
+                "body": existing.body,
+                "date_window": existing.date_window,
+                "experiments": existing.experiments,
+                "experiment_config": dict(existing.experiment_config),
+                "connection_id": existing.connection_id,
+            }
+        else:
+            call = {}
+        fields: dict[str, Any] = {
+            "id": sync_id,
+            "name": str(name).strip(),
+            "description": description or None,
+            "api_id": api_id,
+            "endpoint_id": endpoint_id,
+            **call,
+            "destination_id": destination_id or None,
+            "destination_table": (destination_table or "").strip() or None,
+            "record_path": (record_path or "").strip() or None,
+            "notes": notes or None,
+        }
+        if created_at is not None:
+            fields["created_at"] = created_at
+        return Sync(**fields)
+
+    def run_sync(
+        self, project_id: str, sync_id: str, *, mode: str = load_mod.APPEND
+    ) -> dict[str, Any]:
+        """Make the sync's call and load the result into its destination.
+
+        The whole pipeline, in the only shape the evidence so far supports: one
+        request, one extraction, one write, on an explicit request. Every step
+        reuses what already exists -- the call goes through ``execute``, which
+        means budget, host allowlist, redactor and recorder exactly as any other
+        run; the extraction is ``lab.core.paths``; the write is
+        ``lab.connections.load.load``.
+
+        What it deliberately is not: incremental, scheduled, retried or
+        deduplicated. Phases 3.4-3.7 measured that the evidence needed to do
+        those correctly is not available yet, and a load that guesses record
+        identity silently duplicates or drops rows.
+        """
+        project = self.project(project_id)
+        # Before anything is read, planned or connected to. A sync run spends a
+        # request *and* writes to a warehouse, which is exactly the pair of
+        # consequences the lock exists to prevent.
+        self._refuse_if_paused(project_id)
+        try:
+            sync = projects_mod.load_sync(self._records(), project_id, sync_id)
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+
+        # Everything the sync needs before anything leaves the machine. Refused
+        # up front rather than after a request has been spent.
+        if not sync.destination_id:
+            raise WorkbenchError(
+                f"sync {sync.id!r} has no destination selected, so there is nowhere "
+                f"to load into"
+            )
+        if not project.has_destination(sync.destination_id):
+            raise WorkbenchError(
+                f"{sync.destination_id!r} is not a destination of project {project_id!r}"
+            )
+        if not sync.record_path:
+            raise WorkbenchError(
+                f"sync {sync.id!r} has no record path confirmed. Which records to "
+                f"move is your decision, and Forge API will not guess it"
+            )
+        if not sync.destination_table:
+            raise WorkbenchError(f"sync {sync.id!r} names no destination table")
+
+        destination = self._destination_model(sync.destination_id)
+
+        run = self.execute(sync.api_id, sync.endpoint_id, RunRequest(
+            parameters=dict(sync.parameters),
+            headers=dict(sync.headers),
+            accept=sync.accept,
+            start=sync.date_window.start,
+            end=sync.date_window.end,
+            # Only the experiment that fetches the body. A sync is a load, not
+            # an investigation, and spending the budget on probes nobody asked
+            # for would make running one more expensive than it is.
+            experiments=["basic"],
+            target=sync.target_id,
+            project=project_id,
+            sync=sync.id,
+            connection=sync.connection_id,
+        ))
+
+        # Read back from interactions.jsonl rather than from the run payload:
+        # that payload is a *display* projection, which carries a formatted
+        # preview string instead of the parsed body. The recorded interaction is
+        # the source of truth for what came back -- the same bytes the evidence
+        # tree holds, already through the redactor.
+        run_dir = self.root / evidence_mod.EVIDENCE_DIRNAME / run["api_id"] / run["run_id"]
+        usable = [
+            i for i in evidence_mod.read_interactions(run_dir)
+            if (i.get("response") or {}).get("json_body") is not None
+        ]
+        if not usable:
+            return {
+                "sync_id": sync.id, "run_id": run["run_id"], "api_id": run["api_id"],
+                "load": {
+                    "status": load_mod.BLOCKED,
+                    "loaded": False,
+                    "detail": (
+                        "the source returned no JSON body, so there was nothing to "
+                        "extract. Nothing was written"
+                    ),
+                    "rows_offered": 0, "rows_loaded": 0,
+                    "table": sync.destination_table, "mode": mode,
+                },
+                "evidence_path": run["evidence_path"],
+            }
+
+        interaction = usable[0]
+        records = records_at(interaction["response"]["json_body"], sync.record_path)
+
+        result = load_mod.load(
+            destination, records,
+            table=sync.destination_table,
+            mode=mode,
+            source_api=sync.api_id,
+            source_endpoint=sync.endpoint_id,
+            run_id=run["run_id"],
+            interaction_id=interaction.get("id"),
+            dataset_path=sync.record_path,
+        )
+        return {
+            "sync_id": sync.id,
+            "run_id": run["run_id"],
+            "api_id": run["api_id"],
+            "load": result.to_json(),
+            "evidence_path": run["evidence_path"],
+        }
 
     # -- ingestion plans (Proposal 0015, stage 1) ----------------------------
 
@@ -2804,17 +3005,17 @@ class Workbench:
         steps = []
         for step in plan.steps:
             runs: dict[str, Any] = {"kind": step.kind, "key": step.runs}
-            if step.kind == ingestion_mod.REQUEST:
+            if step.kind == ingestion_mod.SYNC:
                 try:
-                    request = projects_mod.load_request(self._records(), project_id, step.runs)
+                    sync = projects_mod.load_sync(self._records(), project_id, step.runs)
                     runs |= {
-                        "state": "ok", "name": request.name,
-                        "api_id": request.api_id, "endpoint_id": request.endpoint_id,
+                        "state": "ok", "name": sync.name,
+                        "api_id": sync.api_id, "endpoint_id": sync.endpoint_id,
                     }
                 except ProjectError:
                     runs |= {
                         "state": "missing",
-                        "detail": f"no saved request {step.runs!r} in this project",
+                        "detail": f"no sync {step.runs!r} in this project",
                     }
             elif step.kind == ingestion_mod.DATASET:
                 if ingestion_mod.dataset_exists(self._records(), step.runs):
@@ -2933,8 +3134,8 @@ class Workbench:
             raise WorkbenchError(str(exc)) from exc
 
         cache: dict[str, Any] = {}
-        # Each request step's endpoint, once resolved, for the steps after it
-        # to check their bindings against.
+        # Each sync step's endpoint, once resolved, for the steps after it to
+        # check their bindings against.
         endpoints_by_step: dict[str, Any] = {}
         steps: list[dict[str, Any]] = []
         problems: list[str] = []
@@ -2951,7 +3152,7 @@ class Workbench:
                 out["for_each"] = {
                     "path": step.for_each,
                     "of_step": plan.steps[position - 1].id,
-                    # `None` when the earlier step is not a request, or did not
+                    # `None` when the earlier step is not a sync, or did not
                     # resolve: nothing to check against, which is not "wrong".
                     "documented": declared,
                 }
@@ -2961,7 +3162,7 @@ class Workbench:
                         f"of step {plan.steps[position - 1].id!r} does not declare"
                     )
 
-            if step.kind != ingestion_mod.REQUEST:
+            if step.kind != ingestion_mod.SYNC:
                 out["preview"] = {
                     "state": "not_resolved",
                     "detail": (
@@ -2973,7 +3174,7 @@ class Workbench:
                 continue
 
             try:
-                request = projects_mod.load_request(self._records(), project_id, step.runs)
+                request = projects_mod.load_sync(self._records(), project_id, step.runs)
                 api = self._cached_api(request.api_id, cache)
                 endpoint = api.endpoint(request.endpoint_id)
             except (ProjectError, WorkbenchError, BenchError) as exc:
@@ -3010,7 +3211,7 @@ class Workbench:
             preview = self.preview(request.api_id, request.endpoint_id, RunRequest(
                 parameters=overrides, headers=dict(request.headers), accept=request.accept,
                 start=request.date_window.start, end=request.date_window.end,
-                target=request.target_id, project=project_id, saved_request=request.id,
+                target=request.target_id, project=project_id, sync=request.id,
                 connection=request.connection_id,
             ))
             out["preview"] = {
@@ -3080,7 +3281,7 @@ class Workbench:
             raise WorkbenchError(_plain_validation_message(exc)) from exc
 
     def _check_destination_choice(self, project: Project, destination_id: str | None) -> None:
-        """A plan may only choose a destination its project has associated.
+        """A sync may only choose a destination its project has associated.
 
         Refused at write time rather than rendered afterwards, unlike a dangling
         reference: choosing from another project's warehouse is not a state that
@@ -3091,146 +3292,8 @@ class Workbench:
         if not project.has_destination(destination_id):
             raise WorkbenchError(
                 f"{destination_id!r} is not a destination of project {project.id!r}. "
-                f"Add it to the project before a plan can select it"
+                f"Add it to the project before a sync can select it"
             )
-
-    @staticmethod
-    def _to_plan(
-        plan_id: str, config: dict[str, Any], created_at: Any = None
-    ) -> IngestionPlan:
-        name = str(config.get("name") or "").strip()
-        if not name:
-            raise WorkbenchError("a sync needs a name")
-        saved_request_id = str(config.get("saved_request_id") or "").strip()
-        if not saved_request_id:
-            raise WorkbenchError("a sync needs a source saved request")
-        fields: dict[str, Any] = {
-            "id": plan_id,
-            "name": name,
-            "description": config.get("description") or None,
-            "saved_request_id": saved_request_id,
-            "destination_id": config.get("destination_id") or None,
-            "record_path": config.get("record_path") or None,
-            "destination_table": config.get("destination_table") or None,
-            "notes": config.get("notes") or None,
-        }
-        if created_at is not None:
-            fields["created_at"] = created_at
-        return IngestionPlan(**fields)
-
-    def run_plan(
-        self, project_id: str, plan_id: str, *, mode: str = load_mod.APPEND
-    ) -> dict[str, Any]:
-        """Execute a plan's source and load the result into its destination.
-
-        The whole pipeline, in the only shape the evidence so far supports: one
-        request, one extraction, one write, on an explicit request. Every step
-        reuses what already exists -- the source goes through ``execute``, which
-        means budget, host allowlist, redactor and recorder exactly as any other
-        run; the extraction is ``lab.core.paths``; the write is
-        ``lab.connections.load.load``.
-
-        What it deliberately is not: incremental, scheduled, retried or
-        deduplicated. Phases 3.4-3.7 measured that the evidence needed to do
-        those correctly is not available yet, and a load that guesses record
-        identity silently duplicates or drops rows.
-        """
-        project = self.project(project_id)
-        # Before anything is read, planned or connected to. A plan run spends a
-        # request *and* writes to a warehouse, which is exactly the pair of
-        # consequences the lock exists to prevent.
-        self._refuse_if_paused(project_id)
-        try:
-            plan = projects_mod.load_plan(self._records(), project_id, plan_id)
-        except ProjectError as exc:
-            raise WorkbenchError(str(exc)) from exc
-
-        # Everything the plan needs before anything leaves the machine. Refused
-        # up front rather than after a request has been spent.
-        if not plan.destination_id:
-            raise WorkbenchError(
-                f"plan {plan.id!r} has no destination selected, so there is nowhere "
-                f"to load into"
-            )
-        if not project.has_destination(plan.destination_id):
-            raise WorkbenchError(
-                f"{plan.destination_id!r} is not a destination of project {project_id!r}"
-            )
-        if not plan.record_path:
-            raise WorkbenchError(
-                f"plan {plan.id!r} has no record path confirmed. Which records to "
-                f"move is your decision, and Forge API will not guess it"
-            )
-        if not plan.destination_table:
-            raise WorkbenchError(
-                f"plan {plan.id!r} names no destination table"
-            )
-
-        destination = self._destination_model(plan.destination_id)
-
-        request = projects_mod.load_request(self._records(), project_id, plan.saved_request_id)
-        run = self.execute(request.api_id, request.endpoint_id, RunRequest(
-            parameters=dict(request.parameters),
-            headers=dict(request.headers),
-            accept=request.accept,
-            start=request.date_window.start,
-            end=request.date_window.end,
-            # Only the experiment that fetches the body. A plan is a load, not an
-            # investigation, and spending the budget on probes nobody asked for
-            # would make running one more expensive than it is.
-            experiments=["basic"],
-            target=request.target_id,
-            project=project_id,
-            saved_request=request.id,
-            connection=request.connection_id,
-        ))
-
-        # Read back from interactions.jsonl rather than from the run payload:
-        # that payload is a *display* projection, which carries a formatted
-        # preview string instead of the parsed body. The recorded interaction is
-        # the source of truth for what came back -- the same bytes the evidence
-        # tree holds, already through the redactor.
-        run_dir = self.root / evidence_mod.EVIDENCE_DIRNAME / run["api_id"] / run["run_id"]
-        usable = [
-            i for i in evidence_mod.read_interactions(run_dir)
-            if (i.get("response") or {}).get("json_body") is not None
-        ]
-        if not usable:
-            return {
-                "plan_id": plan.id, "run_id": run["run_id"], "api_id": run["api_id"],
-                "load": {
-                    "status": load_mod.BLOCKED,
-                    "loaded": False,
-                    "detail": (
-                        "the source returned no JSON body, so there was nothing to "
-                        "extract. Nothing was written"
-                    ),
-                    "rows_offered": 0, "rows_loaded": 0,
-                    "table": plan.destination_table, "mode": mode,
-                },
-                "evidence_path": run["evidence_path"],
-            }
-
-        interaction = usable[0]
-        records = records_at(interaction["response"]["json_body"], plan.record_path)
-
-        result = load_mod.load(
-            destination, records,
-            table=plan.destination_table,
-            mode=mode,
-            source_api=request.api_id,
-            source_endpoint=request.endpoint_id,
-            run_id=run["run_id"],
-            interaction_id=interaction.get("id"),
-            dataset_path=plan.record_path,
-        )
-        return {
-            "plan_id": plan.id,
-            "run_id": run["run_id"],
-            "api_id": run["api_id"],
-            "load": result.to_json(),
-            "evidence_path": run["evidence_path"],
-        }
 
     def add_project_destination(
         self, project_id: str, destination_id: str, user: Any = None
@@ -3311,126 +3374,6 @@ class Workbench:
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
-
-    def saved_request(self, project_id: str, request_id: str) -> dict[str, Any]:
-        try:
-            request = projects_mod.load_request(self._records(), project_id, request_id)
-        except ProjectError as exc:
-            raise WorkbenchError(str(exc)) from exc
-        return self._saved_request(project_id, request, self.project(project_id))
-
-    def create_saved_request(
-        self, project_id: str, *, name: str, api_id: str, endpoint_id: str, request: RunRequest,
-        description: str | None = None, user: Any = None,
-    ) -> dict[str, Any]:
-        """Persist the caller layer under a name.
-
-        What is stored is exactly what was typed. The effective request is
-        resolved by the planner every time, from the four layers below this one,
-        so a default corrected in ``bench.yaml`` corrects this request too
-        instead of leaving a stale copy behind.
-        """
-        if not name.strip():
-            raise WorkbenchError("a saved request needs a name")
-        self.project(project_id)
-        self.endpoint(api_id, endpoint_id)  # refuses a pointer that does not resolve
-        try:
-            stored = projects_mod.create_request(
-                self._records(),
-                project_id,
-                self._to_saved_request(
-                    request_id="pending",
-                    name=name,
-                    description=description,
-                    api_id=api_id,
-                    endpoint_id=endpoint_id,
-                    request=request,
-                ),
-                actor_key=self._holder_key(user),
-            )
-        except (ProjectError, ValueError) as exc:
-            raise WorkbenchError(str(exc)) from exc
-        return self._saved_request(project_id, stored, self.project(project_id))
-
-    def update_saved_request(
-        self, project_id: str, request_id: str, *, request: RunRequest,
-        name: str | None = None, description: str | None = None, user: Any = None,
-    ) -> dict[str, Any]:
-        existing = projects_mod.load_request(self._records(), project_id, request_id)
-        try:
-            stored = projects_mod.update_request(
-                self._records(),
-                project_id,
-                self._to_saved_request(
-                    request_id=existing.id,
-                    name=name or existing.name,
-                    description=description if description is not None else existing.description,
-                    api_id=existing.api_id,
-                    endpoint_id=existing.endpoint_id,
-                    request=request,
-                    created_at=existing.created_at,
-                ),
-                actor_key=self._holder_key(user),
-            )
-        except (ProjectError, ValueError) as exc:
-            raise WorkbenchError(str(exc)) from exc
-        return self._saved_request(project_id, stored, self.project(project_id))
-
-    def delete_saved_request(
-        self, project_id: str, request_id: str, user: Any = None
-    ) -> dict[str, Any]:
-        """Remove a saved request. Recorded runs are untouched.
-
-        A run stores what it actually sent; the saved request id in its origin
-        is provenance of intent and is never dereferenced. So deleting one
-        cannot change a single byte of evidence.
-        """
-        try:
-            projects_mod.delete_request(
-                self._records(), project_id, request_id,
-                actor_key=self._holder_key(user),
-            )
-        except ProjectError as exc:
-            raise WorkbenchError(str(exc)) from exc
-        return self.project_detail(project_id)
-
-    def _to_saved_request(
-        self, *, request_id: str, name: str, description: str | None, api_id: str,
-        endpoint_id: str, request: RunRequest, created_at: Any = None,
-    ) -> SavedRequest:
-        """A ``RunRequest`` as the thing that gets persisted.
-
-        Two fields of ``RunRequest`` deliberately do not survive the trip.
-        ``allow_evaluation`` is a per-act safety decision guarding the
-        evaluation corpus, and a persisted one would be a standing bypass of it
-        -- the model has no field for it, so this is structural rather than a
-        line that could be deleted. ``target`` does survive, because which
-        connection a question addresses is part of the question.
-        """
-        request.reject_refused_headers()
-        fields: dict[str, Any] = {
-            "id": request_id,
-            "name": name.strip(),
-            "description": description,
-            "api_id": api_id,
-            "endpoint_id": endpoint_id,
-            "target_id": request.target,
-            "parameters": dict(request.parameters),
-            "headers": dict(request.headers),
-            "accept": request.accept,
-            "date_window": DateWindow(start=request.start, end=request.end),
-            "experiments": tuple(request.experiments or ()),
-            "experiment_config": {
-                k: dict(v) for k, v in (request.experiment_config or {}).items()
-            },
-            # Which api connection answers this endpoint's requirement, for this
-            # question. A reference out of the project; never the configuration
-            # and never a credential.
-            "connection_id": request.connection,
-        }
-        if created_at is not None:
-            fields["created_at"] = created_at
-        return SavedRequest(**fields)
 
     # -- adding an API Forge API does not hold yet --------------------
     #
@@ -4181,7 +4124,7 @@ class Workbench:
                 "apis": len(apis),
                 "endpoints": endpoint_total,
                 "runs": run_total,
-                "saved_requests": sum(p.get("saved_request_count", 0) for p in projects),
+                "syncs": sum(p.get("sync_count", 0) for p in projects),
                 # Both halves and the writing half. `destinations` stays because
                 # it answers a question somebody still asks — how much of this
                 # workspace can be written to — and it is not the same number as
@@ -4232,7 +4175,9 @@ class Workbench:
                     # A run recorded before origins existed carries none. That is
                     # unknown, and rendered as unknown -- not as "nobody".
                     "project": origin.get("project"),
-                    "saved_request": origin.get("saved_request"),
+                    # `saved_request` is the word a manifest written before
+                    # 0019 uses for the same thing.
+                    "sync": origin.get("sync") or origin.get("saved_request"),
                 })
         rows.sort(key=lambda r: (r["started_at"] or "", r["run_id"]), reverse=True)
         return rows[:limit]
@@ -5980,7 +5925,7 @@ class RunRequest:
     #: a value, or relaxes a guard. They exist so the run can record its origin,
     #: which is not recoverable after the fact.
     project: str | None = None
-    saved_request: str | None = None
+    sync: str | None = None
     #: Which ``api`` connection to call through (Proposal 0018 §3.1). Explicit:
     #: nothing fills this in on the caller's behalf, and leaving it unset is
     #: exactly the behaviour that existed before a credential could be chosen.
@@ -5988,8 +5933,8 @@ class RunRequest:
 
     def origin(self) -> RunOrigin:
         """How this execution should describe itself in the manifest."""
-        if self.project and self.saved_request:
-            return RunOrigin.from_saved_request(self.project, self.saved_request)
+        if self.project and self.sync:
+            return RunOrigin.from_sync(self.project, self.sync)
         return RunOrigin.ad_hoc(self.project)
 
     def __post_init__(self) -> None:
@@ -6037,15 +5982,15 @@ _PROJECT_STATES: dict[str, tuple[str, str]] = {
 
 
 def _project_state(
-    project: Project, members: list[dict[str, Any]], requests: tuple[Any, ...]
+    project: Project, members: list[dict[str, Any]], syncs: tuple[Any, ...]
 ) -> dict[str, Any]:
     """The project's state, derived from what it holds -- except when it is locked.
 
-    "Source" here is a request to send, not an API: a project can reference
+    "Source" here is a call to make, not an API: a project can reference
     Yardi and still have nothing to run, and those are two different gaps with
     two different next actions. ``Missing APIs`` is the emptier case -- no API
-    at all -- and it is reported first because adding a saved request is not
-    possible until an API is there.
+    at all -- and it is reported first because adding a sync is not possible
+    until an API is there.
 
     A membership pointing at an API that has left the corpus is *not* folded in
     here. It is already rendered per row as ``missing``, and calling the project
@@ -6057,7 +6002,7 @@ def _project_state(
     elif not members:
         state = "missing_apis"
     else:
-        no_source = not requests
+        no_source = not syncs
         no_destination = not project.destinations
         state = {
             (True, True): "missing_source_and_destination",

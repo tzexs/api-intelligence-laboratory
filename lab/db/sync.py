@@ -557,8 +557,8 @@ def _sync_projects(
 ) -> dict[str, Any]:
     """Projects are rows (Proposal 0013 step 3): read, counted, and ids settled.
 
-    A membership, a destination reference, a saved request and a plan may all
-    have been written before the corpus was mirrored, in which case they carry
+    A membership, a destination reference and a sync may all have been
+    written before the corpus was mirrored, in which case they carry
     the string they name and no id. This is the pass that knows both, so it is
     the pass that links them. Nothing else about a project is touched here, and
     nothing is written from a file.
@@ -585,18 +585,15 @@ def _sync_projects(
                 reference.destination_id = destination.id
             report.record("project_destinations")
 
-        for request in project.saved_requests:
-            api_row = apis.get(request.api_key)
-            endpoint_row = _endpoint_row(session, api_row, request.endpoint_key)
-            if endpoint_row is not None and request.endpoint_id != endpoint_row.id:
-                request.endpoint_id = endpoint_row.id
-            report.record("saved_requests")
-
-        for plan in project.plans:
-            destination = destinations.get(plan.destination_key or "")
-            if destination is not None and plan.destination_id != destination.id:
-                plan.destination_id = destination.id
-            report.record("plans")
+        for sync in project.syncs:
+            api_row = apis.get(sync.api_key)
+            endpoint_row = _endpoint_row(session, api_row, sync.endpoint_key)
+            if endpoint_row is not None and sync.endpoint_id != endpoint_row.id:
+                sync.endpoint_id = endpoint_row.id
+            destination = destinations.get(sync.destination_key or "")
+            if destination is not None and sync.destination_id != destination.id:
+                sync.destination_id = destination.id
+            report.record("syncs")
 
     session.flush()
     return rows
@@ -686,7 +683,8 @@ def _sync_runs(
                 api_id=getattr(api_row, "id", None),
                 api_key=api_key,
                 project_key=origin.get("project"),
-                saved_request_key=origin.get("saved_request"),
+                # `saved_request` is what a manifest written before 0019 says.
+                sync_key=origin.get("sync") or origin.get("saved_request"),
                 run_key=run_dir.name,
                 dry_run=bool(bench.get("dry_run", False)),
                 status=_run_status(manifest),

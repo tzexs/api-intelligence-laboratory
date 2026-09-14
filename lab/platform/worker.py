@@ -113,7 +113,7 @@ def requeue_stranded(session: Any, queue: Any, *, older_than_seconds: int = 900)
 
 def describe(run: Any) -> str:
     """What a worker should say it is about to do, in one line."""
-    what = run.plan_key or run.saved_request_key or run.api_key or "?"
+    what = run.sync_key or run.api_key or "?"
     return f"run {run.run_key} · {what} · trigger={run.trigger}"
 
 

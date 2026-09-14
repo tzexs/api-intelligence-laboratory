@@ -16,7 +16,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
@@ -113,7 +113,7 @@ class RunPayload(BaseModel):
     #: Attribution, for the run's manifest. Not part of the request: neither
     #: field reaches the planner or changes a value that is sent.
     project: str | None = None
-    saved_request: str | None = None
+    sync: str | None = None
 
     def to_request(self) -> RunRequest:
         return RunRequest(
@@ -127,7 +127,7 @@ class RunPayload(BaseModel):
             allow_evaluation=self.allow_evaluation,
             target=self.target,
             project=self.project,
-            saved_request=self.saved_request,
+            sync=self.sync,
             connection=self.connection,
         )
 
@@ -545,7 +545,7 @@ class ProjectSourcePayload(BaseModel):
     connection_id: str | None = None
 
 
-class RunPlanPayload(BaseModel):
+class RunSyncPayload(BaseModel):
     """How a load should treat what is already in the table.
 
     ``append`` adds; ``replace`` truncates first, so re-running leaves the table
@@ -557,15 +557,27 @@ class RunPlanPayload(BaseModel):
     mode: str = "append"
 
 
-class PlanPayload(BaseModel):
-    """A sync as the browser posts it: two references and a decision.
+class SyncPayload(BaseModel):
+    """A sync as the browser posts it: the call, and where it lands.
 
-    No destination configuration and no source configuration. Both sides are ids
-    pointing at things the project already has.
+    The call is three pointers -- ``api_id``, ``endpoint_id`` and, inside
+    ``request``, a target and an api connection -- plus the delta somebody
+    typed. The landing is a destination id, a table and a record path. No
+    configuration of any of them travels here: the thing named owns it.
+    ``allow_evaluation`` is deliberately absent from what is stored, as it is
+    from the model: a per-act safety decision must not become a persisted
+    standing bypass.
+
+    Every field is optional so an update may carry only what changed: the
+    endpoint page sends the call, the sync form sends the landing, and neither
+    repeats the other. Creating one needs a name, an API and an endpoint.
     """
 
-    name: str
-    saved_request_id: str
+    name: str | None = None
+    description: str | None = None
+    api_id: str | None = None
+    endpoint_id: str | None = None
+    request: RunPayload | None = None
     destination_id: str | None = None
     #: `dataset_path` until the word meant two things. The old key is still
     #: accepted so a script written against it keeps working; the response and
@@ -574,8 +586,18 @@ class PlanPayload(BaseModel):
         default=None, validation_alias=AliasChoices("record_path", "dataset_path")
     )
     destination_table: str | None = None
-    description: str | None = None
     notes: str | None = None
+
+    #: What an update may change. The pointers are not among them: a sync of
+    #: a different endpoint is a different sync.
+    CHANGEABLE: ClassVar[frozenset[str]] = frozenset({
+        "name", "description", "destination_id", "destination_table", "record_path", "notes",
+    })
+
+    def changes(self) -> dict[str, Any]:
+        """Only the fields that were sent, so an absent one is left alone."""
+        sent = self.model_dump(exclude_unset=True)
+        return {k: v for k, v in sent.items() if k in self.CHANGEABLE}
 
 
 class BindingPayload(BaseModel):
@@ -601,8 +623,8 @@ class StepPayload(BaseModel):
 class IngestionPlanPayload(BaseModel):
     """An ingestion plan as the browser posts it: ordered steps, by reference.
 
-    Every step names a saved request, a dataset or a connection the project
-    already has. No configuration of any of them travels here, for the reason
+    Every step names a sync, a dataset or a connection the project already
+    has. No configuration of any of them travels here, for the reason
     none travels in a sync: the thing named owns it.
     """
 
@@ -610,20 +632,6 @@ class IngestionPlanPayload(BaseModel):
     description: str | None = None
     steps: list[StepPayload] = Field(default_factory=list)
     notes: str | None = None
-
-
-class SavedRequestPayload(BaseModel):
-    """A saved request as the browser posts it.
-
-    ``allow_evaluation`` is deliberately absent, as it is from the stored model:
-    a per-act safety decision must not become a persisted standing bypass.
-    """
-
-    name: str
-    description: str | None = None
-    api_id: str | None = None
-    endpoint_id: str | None = None
-    request: RunPayload = Field(default_factory=RunPayload)
 
 
 def _require_a_database_driver() -> None:
@@ -659,7 +667,7 @@ def _payment_json(row: Any) -> dict[str, Any]:
         "id": row.id,
         "organisation_slug": row.organisation_slug,
         "owner_email": row.owner_email,
-        "plan_key": row.plan_key,
+        "sync_key": row.sync_key,
         "amount_cents": row.amount_cents,
         "currency": row.currency,
         "seat_limit": row.seat_limit,
@@ -2359,7 +2367,7 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.delete("/api/projects/{project_id}")
     def delete_project(project_id: str, request: Request) -> dict[str, Any]:
-        """Remove a project, its saved requests and its plans. Runs are kept."""
+        """Remove a project and its syncs. Runs are kept."""
         return workbench.delete_project(project_id, user=signed_in(request))
 
     @app.post("/api/projects/{project_id}/apis")
@@ -2375,48 +2383,67 @@ def create_app(root: Path | None = None) -> FastAPI:
     def remove_api(project_id: str, api_id: str, request: Request) -> dict[str, Any]:
         return workbench.remove_member(project_id, api_id, user=signed_in(request))
 
-    @app.get("/api/projects/{project_id}/requests/{request_id}")
-    def get_saved_request(project_id: str, request_id: str) -> dict[str, Any]:
-        return workbench.saved_request(project_id, request_id)
+    # -- syncs (Proposal 0019 stage 1) -------------------------------------
+    #
+    # One call and where it lands, under one noun. `/requests` and `/plans`
+    # were the two halves until 0019; both answer 404 now, on purpose.
 
-    @app.post("/api/projects/{project_id}/requests")
-    def create_saved_request(
-        project_id: str, payload: SavedRequestPayload, request: Request
+    @app.get("/api/projects/{project_id}/syncs/{sync_id}")
+    def get_sync(project_id: str, sync_id: str) -> dict[str, Any]:
+        return workbench.sync(project_id, sync_id)
+
+    @app.post("/api/projects/{project_id}/syncs")
+    def create_sync(
+        project_id: str, payload: SyncPayload, request: Request
     ) -> dict[str, Any]:
+        """Create a sync: the call under a name, and where it lands if known."""
+        if not payload.name:
+            raise HTTPException(400, "a sync needs a name")
         if not payload.api_id or not payload.endpoint_id:
-            raise HTTPException(400, "a saved request needs api_id and endpoint_id")
-        return workbench.create_saved_request(
+            raise HTTPException(400, "a sync needs api_id and endpoint_id")
+        return workbench.create_sync(
             project_id,
             name=payload.name,
             description=payload.description,
             api_id=payload.api_id,
             endpoint_id=payload.endpoint_id,
-            request=payload.request.to_request(),
+            request=payload.request.to_request() if payload.request is not None else None,
+            destination_id=payload.destination_id,
+            destination_table=payload.destination_table,
+            record_path=payload.record_path,
+            notes=payload.notes,
             user=signed_in(request),
         )
 
-    @app.put("/api/projects/{project_id}/requests/{request_id}")
-    def update_saved_request(
-        project_id: str, request_id: str, payload: SavedRequestPayload,
-        request: Request,
+    @app.put("/api/projects/{project_id}/syncs/{sync_id}")
+    def update_sync(
+        project_id: str, sync_id: str, payload: SyncPayload, request: Request
     ) -> dict[str, Any]:
-        """Overwrite a saved request. No recorded run is affected."""
-        return workbench.update_saved_request(
+        """Change what was sent and nothing else. No recorded run is affected."""
+        return workbench.update_sync(
             project_id,
-            request_id,
-            name=payload.name,
-            description=payload.description,
-            request=payload.request.to_request(),
+            sync_id,
+            request=payload.request.to_request() if payload.request is not None else None,
             user=signed_in(request),
+            **payload.changes(),
         )
 
-    @app.delete("/api/projects/{project_id}/requests/{request_id}")
-    def delete_saved_request(
-        project_id: str, request_id: str, request: Request
+    @app.delete("/api/projects/{project_id}/syncs/{sync_id}")
+    def delete_sync(project_id: str, sync_id: str, request: Request) -> dict[str, Any]:
+        return workbench.delete_sync(project_id, sync_id, user=signed_in(request))
+
+    @app.post("/api/projects/{project_id}/syncs/{sync_id}/run")
+    def run_sync(
+        project_id: str, sync_id: str, payload: RunSyncPayload | None = None
     ) -> dict[str, Any]:
-        return workbench.delete_saved_request(
-            project_id, request_id, user=signed_in(request)
-        )
+        """Make the sync's call and load the result into its destination.
+
+        A POST because it spends request budget against a provider AND writes to
+        a warehouse. Nothing runs a sync as a side effect of creating or editing
+        one -- the same rule the rest of Forge API follows.
+        """
+        return workbench.run_sync(
+            project_id, sync_id, mode=(payload.mode if payload else "append"))
 
     @app.post("/api/projects/{project_id}/destinations")
     def add_project_destination(
@@ -2444,42 +2471,6 @@ def create_app(root: Path | None = None) -> FastAPI:
         return workbench.set_project_source(
             project_id, payload.connection_id, user=signed_in(request)
         )
-
-    @app.post("/api/projects/{project_id}/plans")
-    def create_plan(
-        project_id: str, payload: PlanPayload, request: Request
-    ) -> dict[str, Any]:
-        """Create a sync, optionally selecting a destination now."""
-        return workbench.create_plan(
-            project_id, payload.model_dump(), user=signed_in(request)
-        )
-
-    @app.put("/api/projects/{project_id}/plans/{plan_id}")
-    def update_plan(
-        project_id: str, plan_id: str, payload: PlanPayload, request: Request
-    ) -> dict[str, Any]:
-        return workbench.update_plan(
-            project_id, plan_id, payload.model_dump(), user=signed_in(request)
-        )
-
-    @app.delete("/api/projects/{project_id}/plans/{plan_id}")
-    def delete_plan(
-        project_id: str, plan_id: str, request: Request
-    ) -> dict[str, Any]:
-        return workbench.delete_plan(project_id, plan_id, user=signed_in(request))
-
-    @app.post("/api/projects/{project_id}/plans/{plan_id}/run")
-    def run_plan(
-        project_id: str, plan_id: str, payload: RunPlanPayload | None = None
-    ) -> dict[str, Any]:
-        """Execute the plan's source and load the result into its destination.
-
-        A POST because it spends request budget against a provider AND writes to
-        a warehouse. Nothing runs a plan as a side effect of creating or editing
-        one -- the same rule the rest of Forge API follows.
-        """
-        return workbench.run_plan(
-            project_id, plan_id, mode=(payload.mode if payload else "append"))
 
     # -- ingestion plans (Proposal 0015, stage 1) --------------------------
     #

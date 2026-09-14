@@ -823,11 +823,11 @@ app.add_typer(queue_app, name="queue")
 @queue_app.command("enqueue")
 def queue_enqueue(
     project: str = typer.Argument(..., help="Project key."),
-    plan: str = typer.Argument(..., help="Plan key."),
+    sync: str = typer.Argument(..., help="Sync key."),
     root: str = RootOpt,
     url: str = typer.Option(None, "--url"),
 ) -> None:
-    """Write a queued run for one plan, and hand its id to the queue.
+    """Write a queued run for one sync, and hand its id to the queue.
 
     **No HTTP route enqueues yet.** The workbench still executes inline and
     returns the result, which is what the interface expects; changing that is a
@@ -859,11 +859,11 @@ def queue_enqueue(
         run_id = enqueue(session, run_queue, Run(
             workspace_id=found.workspace_id,
             api_key="", project_id=found.id, project_key=project,
-            plan_key=plan, run_key=f"run-{stamp}", trigger="scheduled",
+            sync_key=sync, run_key=f"run-{stamp}", trigger="scheduled",
         ))
 
     typer.secho(f"queued run {run_id}", bold=True)
-    typer.echo(f"  plan   {project}/{plan}")
+    typer.echo(f"  sync   {project}/{sync}")
     typer.echo(f"  queue  {run_queue.describe()}")
 
 
@@ -918,12 +918,12 @@ def queue_work(
             if run is not None:
                 typer.echo(f"  {describe(run)}")
                 try:
-                    if not run.plan_key:
+                    if not run.sync_key:
                         raise RuntimeError(
-                            "this run names no plan, and a worker executes plans. "
+                            "this run names no sync, and a worker executes syncs. "
                             "Endpoint runs are still executed inline by the caller."
                         )
-                    workbench.run_plan(run.project_key, run.plan_key, mode="append")
+                    workbench.run_sync(run.project_key, run.sync_key, mode="append")
                     finish(session, run)
                     typer.secho("    ok", fg=typer.colors.GREEN)
                 except Exception as exc:  # noqa: BLE001 - the failure is the record
@@ -1576,7 +1576,7 @@ def example_plan(
 ) -> None:
     """Seed the CasePortal example of Proposal 0017 §4: a search that feeds a detail.
 
-    Creates a project, two saved requests and one ingestion plan in the local
+    Creates a project, two syncs and one ingestion plan in the local
     workspace -- the "first API feeds the second" chain, with the endpoints
     named exactly as ``corpus/case_portal/`` imports them. It is an example of
     the plan's shape, not a run: nothing is sent.
@@ -1613,7 +1613,7 @@ def example_plan(
     plan = ingestion.seed_case_portal(records, project.id)
     search, detail = (plan.steps[0].runs, plan.steps[1].runs)
     typer.secho(f"project     {project.id}", bold=True)
-    typer.echo(f"requests    {search}, {detail}")
+    typer.echo(f"syncs       {search}, {detail}")
     typer.echo(f"plan        {plan.id}  ({len(plan.steps)} steps, "
                f"{sum(len(s.bindings) for s in plan.steps)} binding)")
     typer.echo(f"open        #/p/{project.id}")
