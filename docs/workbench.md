@@ -440,6 +440,13 @@ memory. The key is a secret like every other, reached by reference —
 a reference is the only path, which is how a workspace that must not hold
 passwords says so. The Secrets screen shows the key's state.
 
+**Test connection runs in a child process.** The driver is imported, the
+session opened and the probe run by a process that is allowed to hang or die;
+the server reads one answer from it, through a redactor, with a 90-second
+limit. A driver that freezes on this machine — an emulated image once froze
+every thread of the server this way — costs one sentence on the screen and
+nothing else.
+
 **New connection walks three steps.** Direction first — a source that datasets
 read from, a destination that ingestion plans write to, or an API that requests
 call — then the system (or the API), each with its mark and a note when its

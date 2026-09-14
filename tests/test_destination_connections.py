@@ -782,9 +782,13 @@ def test_a_driver_that_cannot_be_imported_is_unsupported_rather_than_fatal(monke
         ),
     )
     # A resolvable secret, so the guard chain reaches the driver; and no
-    # `connect`, so this is the path that would import the real one.
+    # `connect`, so this is the path that would import the real one. In this
+    # process, because that is where the patched probe is -- the child a real
+    # test spawns runs this same tree, and its own tests are in
+    # tests/test_probe_child.py.
     result = run_connection_test(
-        snowflake_destination(), resolve_secret=lambda ref: "a-long-enough-password")
+        snowflake_destination(), resolve_secret=lambda ref: "a-long-enough-password",
+        in_child=False)
 
     assert result.status == UNSUPPORTED
     assert "cannot be loaded in this build" in result.detail

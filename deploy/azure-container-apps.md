@@ -173,6 +173,20 @@ plain environment variables. The held-secret key is not an environment
 variable at all in a deployment: it is a vault entry, named by reference, and
 the database that holds the sealed passwords never holds it.
 
+**If the server stops answering.** A warehouse driver can hang or die inside
+native code, and the web process serves every request. Two defences are built
+in. *Test connection* runs in a child process with a 90-second limit, so a
+driver that hangs or dies takes the child and the screen gets a sentence. And
+the server dumps every thread's Python stack to its log on `SIGUSR1`, which
+works even when the interpreter is stuck in native code:
+
+```bash
+az containerapp exec -g forge -n forge-api --command "kill -USR1 1"
+```
+
+Locally, `docker kill -s USR1 forge-web`, then `docker logs forge-web`. Read
+the stacks before restarting; a restart is the cure, the stacks are the cause.
+
 ---
 
 ## Redis, and what it is actually for
