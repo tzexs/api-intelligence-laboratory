@@ -16,6 +16,9 @@ and how each refusal is worded.
 from __future__ import annotations
 
 import contextlib
+import json
+import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -74,6 +77,44 @@ def _blocked(connection: Connection, detail: str) -> ConnectionTestResult:
     )
 
 
+def _unsupported(connection: Connection, detail: str) -> ConnectionTestResult:
+    return ConnectionTestResult(
+        status=UNSUPPORTED, detail=detail, connection_id=connection.id,
+        context={k: v for k, v in sorted(connection.config.items())},
+        secret_ref=connection.secret_ref,
+    )
+
+
+def _configured(connection: Connection) -> tuple[Any, Any] | ConnectionTestResult:
+    """The refusals that need no driver: not a warehouse, not configured, interactive.
+
+    One place, so the attempt made here and the attempt made in a child cannot
+    disagree about what is worth attempting.
+    """
+    spec = connection.warehouse
+    if spec is None:
+        return _blocked(
+            connection,
+            f"{connection.id!r} is a {connection.type!r} connection; only a "
+            f"warehouse connection can be tested",
+        )
+    if missing := connection.missing_config:
+        return _blocked(
+            connection,
+            f"not configured yet: {', '.join(missing)} still needed before a "
+            f"connection can be attempted",
+        )
+    method = spec.method(connection.config.get("auth_method"))
+    if method.interactive:
+        return _blocked(
+            connection,
+            f"{method.label} needs a browser on the machine running Forge API, and a "
+            f"server has none. Use a method a service can complete: "
+            f"{', '.join(m.label for m in spec.auth_methods if not m.interactive)}",
+        )
+    return spec, method
+
+
 def _said_for_a_person(connection: Any, method: Any, exc: Exception) -> str:
     """A driver's refusal, said for the person who configured the connection.
 
@@ -127,40 +168,153 @@ def _said_for_a_person(connection: Any, method: Any, exc: Exception) -> str:
     return f"{label} was presented and the connection failed: {raw}"
 
 
+#: How long a child may take to import the driver, open a session, run the
+#: probe and answer. Snowflake's own login timeout is 120s and it retries; a
+#: probe that has not answered in this long is one nobody should keep waiting
+#: for, and the sentence says the driver hung rather than that the warehouse
+#: refused.
+CHILD_TIMEOUT_SECONDS = 90.0
+
+#: What the parent runs. Module-level so a test can substitute a child that
+#: hangs, or one that dies, without a driver that does either.
+_CHILD_COMMAND: list[str] = [sys.executable, "-m", "lab.connections.probe_child"]
+
+
 def test_connection(
     connection: Connection,
     *,
     resolve_secret: Callable[[str], str | None] | None = None,
     connect: Callable[..., Any] | None = None,
+    in_child: bool | None = None,
 ) -> ConnectionTestResult:
     """Open a session, run :data:`PROBE`, and report what happened.
 
+    *Where* it happens is the point. With nothing injected, the attempt runs
+    in a **child process** (:func:`_test_in_child`): a driver that hangs, or
+    dies on an instruction this CPU lacks, takes the child with it, and the
+    web process -- which serves every request -- answers with a sentence.
+    Found the hard way on an amd64 image under emulation, where a Snowflake
+    session froze every thread of the server at once and the only remedy was
+    a restart. The import probe in :mod:`lab.platform.drivers` already
+    applied this rule to *importing* a driver; this applies it to *using* one.
+
     ``connect`` and ``resolve_secret`` are injectable so the whole decision tree
-    is testable without a warehouse or a driver.
+    is testable without a warehouse or a driver. An injected ``connect`` runs
+    here, in this process, because a fake cannot cross into a child.
     """
-    spec = connection.warehouse
-    if spec is None:
-        return _blocked(
+    if connect is not None or in_child is False:
+        return _test_here(connection, resolve_secret=resolve_secret, connect=connect)
+    return _test_in_child(connection, resolve_secret=resolve_secret)
+
+
+def _test_in_child(
+    connection: Connection, *, resolve_secret: Callable[[str], str | None] | None,
+) -> ConnectionTestResult:
+    """The attempt, made by a child process that is allowed to hang or die.
+
+    The credential is resolved *here*, by the same path a saved connection
+    always used, and handed to the child on stdin -- never on the command
+    line, never in its environment -- so the child needs no database, no
+    vault and no key. The child answers one JSON document; the parent reads
+    it through a redactor armed with every value it handed over.
+    """
+    from lab.core.redaction import Redactor  # noqa: PLC0415
+
+    ready = _configured(connection)
+    if isinstance(ready, ConnectionTestResult):
+        return ready
+    spec, method = ready
+
+    try:
+        credential = credential_for(
+            connection.secret_ref, resolve_secret=resolve_secret, required=method.needs_secret
+        )
+        values: dict[str, str] = {}
+        if connection.secret_ref and credential.password:
+            values[connection.secret_ref] = credential.password
+        for key in method.references:
+            reference = connection.config.get(key)
+            if reference:
+                value = credential.resolve(reference)
+                if value:
+                    values[reference] = value
+    except CredentialUnavailable as exc:
+        return _blocked(connection, str(exc))
+
+    redactor: Redactor = credential.redactor
+    context = {k: v for k, v in sorted(connection.config.items())}
+    payload = json.dumps({
+        "connection": connection.model_dump(mode="json"),
+        "secrets": values,
+    })
+
+    try:
+        done = subprocess.run(  # noqa: S603 - our own interpreter, a fixed argv
+            list(_CHILD_COMMAND), input=payload, capture_output=True, text=True,
+            timeout=CHILD_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return _unsupported(
             connection,
-            f"{connection.id!r} is a {connection.type!r} connection; only a "
-            f"warehouse connection can be tested",
+            f"the {spec.label} driver did not answer within {CHILD_TIMEOUT_SECONDS:.0f}s "
+            f"and was stopped. Nothing about the warehouse is known from this: the "
+            f"driver hung on this machine, which a build for another architecture "
+            f"can do under emulation. The server is unaffected.",
+        )
+    except OSError as exc:  # pragma: no cover - no interpreter to spawn
+        return _unsupported(
+            connection, f"the probe could not be started: {redactor.text(str(exc))}"
         )
 
-    if missing := connection.missing_config:
-        return _blocked(
+    if done.returncode < 0:
+        import signal  # noqa: PLC0415
+
+        try:
+            name = signal.Signals(-done.returncode).name
+        except ValueError:  # pragma: no cover - exotic platforms
+            name = f"signal {-done.returncode}"
+        return _unsupported(
             connection,
-            f"not configured yet: {', '.join(missing)} still needed before a "
-            f"connection can be attempted",
+            f"using the {spec.label} driver killed the process with {name}. The driver "
+            f"is installed and cannot run on this machine -- typically a wheel built "
+            f"for another architecture. No configuration fixes this; the build is "
+            f"wrong for this CPU. The server is unaffected.",
+        )
+    if done.returncode != 0:
+        lines = (done.stderr or "").strip().splitlines()
+        said = redactor.text(lines[-1] if lines else f"exit status {done.returncode}")
+        return _unsupported(
+            connection,
+            f"the probe itself failed rather than the connection: {said}",
+        )
+    try:
+        answer = json.loads(done.stdout)
+        return ConnectionTestResult(
+            status=str(answer["status"]),
+            detail=redactor.text(str(answer["detail"])),
+            connection_id=str(answer.get("connection_id") or connection.id),
+            context=dict(answer.get("context") or context),
+            secret_ref=answer.get("secret_ref", connection.secret_ref),
+        )
+    except (ValueError, KeyError, TypeError) as exc:
+        return _unsupported(
+            connection,
+            f"the probe answered something unreadable ({type(exc).__name__}); the "
+            f"connection was not judged",
         )
 
-    method = spec.method(connection.config.get("auth_method"))
-    if method.interactive:
-        return _blocked(
-            connection,
-            f"{method.label} needs a browser on the machine running Forge API, and a "
-            f"server has none. Use a method a service can complete: "
-            f"{', '.join(m.label for m in spec.auth_methods if not m.interactive)}",
-        )
+
+def _test_here(
+    connection: Connection,
+    *,
+    resolve_secret: Callable[[str], str | None] | None = None,
+    connect: Callable[..., Any] | None = None,
+) -> ConnectionTestResult:
+    """The attempt, in this process. What the child runs, and what tests run."""
+    ready = _configured(connection)
+    if isinstance(ready, ConnectionTestResult):
+        return ready
+    spec, method = ready
 
     try:
         credential = credential_for(
@@ -236,4 +390,4 @@ def test_connection(
     )
 
 
-__all__ = ["ConnectionTestResult", "test_connection"]
+__all__ = ["CHILD_TIMEOUT_SECONDS", "ConnectionTestResult", "test_connection"]

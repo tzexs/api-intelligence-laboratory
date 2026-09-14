@@ -705,7 +705,18 @@ def serve(
             fg=typer.colors.YELLOW,
         )
 
+    import faulthandler
     import os
+    import signal
+
+    # A server that stops answering is diagnosable without a debugger: on
+    # SIGUSR1 this prints every thread's Python stack to stderr, and it works
+    # even when the interpreter lock is held by a thread stuck in native code
+    # -- which is what an emulated driver did once, silently, until a restart.
+    # `docker kill -s USR1 <container>` or `kill -USR1 1` inside it; the
+    # stacks land in the log.
+    if hasattr(signal, "SIGUSR1"):
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
 
     os.environ["LAB_WORKBENCH_ROOT"] = str(base)
     uvicorn.run(
