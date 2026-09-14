@@ -565,6 +565,12 @@ class ProjectDestinationPayload(BaseModel):
     destination_id: str
 
 
+class ProjectSourcePayload(BaseModel):
+    """Which connection a project reads from (Proposal 0018 §3.3). ``None`` clears it."""
+
+    connection_id: str | None = None
+
+
 class RunPlanPayload(BaseModel):
     """How a load should treat what is already in the table.
 
@@ -2489,6 +2495,15 @@ def create_app(root: Path | None = None) -> FastAPI:
         """Drop the association. The destination itself is untouched."""
         return workbench.remove_project_destination(
             project_id, destination_id, user=signed_in(request)
+        )
+
+    @app.put("/api/projects/{project_id}/source")
+    def set_project_source(
+        project_id: str, payload: ProjectSourcePayload, request: Request
+    ) -> dict[str, Any]:
+        """Point the project at the one connection it reads from, or at none."""
+        return workbench.set_project_source(
+            project_id, payload.connection_id, user=signed_in(request)
         )
 
     @app.post("/api/projects/{project_id}/plans")

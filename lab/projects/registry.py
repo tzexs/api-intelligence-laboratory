@@ -259,6 +259,7 @@ def _project_model(row: Any) -> Project:
             )
             for d in sorted(row.destinations, key=lambda d: (d.added_at, d.destination_key))
         ),
+        source=row.source_connection_key,
         created_at=_aware(row.created_at),
         updated_at=_aware(row.updated_at),
     )
@@ -271,6 +272,7 @@ def _project_values(project: Project) -> dict[str, Any]:
         "description": project.description,
         "tags": list(project.tags),
         "notes": project.notes,
+        "source_connection_key": project.source,
         "created_at": project.created_at,
         "updated_at": project.updated_at,
     }
@@ -676,6 +678,9 @@ def save_project(
                     session, records.workspace_id, reference.destination
                 ),
             ))
+        row.source_connection_id = _connection_id(
+            session, records.workspace_id, project.source
+        )
 
         actor = resolve_user_id(session, actor_key)
         row.updated_by_id = actor
@@ -754,9 +759,25 @@ def add_destination(
     the interface renders, and it can only do that if the reference may exist.
     """
     project = load_project(records, project_id)
-    return save_project(
-        records, project.with_destination(destination_id), actor_key=actor_key
-    )
+    try:
+        widened = project.with_destination(destination_id)
+    except ValueError as exc:
+        raise ProjectError(str(exc)) from exc
+    return save_project(records, widened, actor_key=actor_key)
+
+
+def set_source(
+    records: Records, project_id: str, connection_id: str | None, *,
+    actor_key: str | None = None,
+) -> Project:
+    """Point a project at the connection it reads from, or at nothing.
+
+    At most one (Proposal 0018 §3.3), so setting is replacing. Not checked
+    here for the reason :func:`add_destination` does not check: a dangling
+    reference is a state the interface renders.
+    """
+    project = load_project(records, project_id)
+    return save_project(records, project.with_source(connection_id), actor_key=actor_key)
 
 
 def remove_destination(

@@ -85,7 +85,7 @@ def test_adding_an_api_stores_a_reference_and_nothing_else(
     # stored rather than derived precisely because a state Forge API could
     # recompute would not be a lock.
     assert set(raw) == {"id", "name", "status", "description", "tags", "notes",
-                        "members", "destinations", "created_at", "updated_at"}
+                        "members", "destinations", "source", "created_at", "updated_at"}
     assert raw["status"] == "active"
     assert raw["destinations"] == []
     assert raw["tags"] == []

@@ -385,6 +385,13 @@ never a copy of it. `direction` is `source` \| `destination` \| `api`, and an
 `api` connection is the `api` type: its `config` carries the scheme (`api`,
 `auth`, `parameter`, `scheme`, `scopes`). Revision `4e830842f081`.
 
+`project.source_connection_key` and `source_connection_id` (varchar(80) and
+bigint FK → `connection`, SET NULL, both nullable) name the one connection a
+project reads from (Proposal 0018 §3.3, revision `6985f2a1ac4a`): what the
+project *says*, and what that resolved to. The destination side stays
+`project_destination`, one row per project since the same stage refuses a
+second; rows from before it are kept and rendered as a state to resolve.
+
 ### `held_secret`
 A password somebody typed on a connection form, sealed. The one place a
 value's ciphertext lives, and deliberately not a column on `connection`
