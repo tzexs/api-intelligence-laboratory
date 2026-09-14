@@ -40,11 +40,11 @@ const S = {
   projects: [],
   projectId: null,
   project: null,
-  // The saved request currently loaded into the workspace, if any. A saved
-  // request is not a different screen — it is this workspace with the caller
-  // layer filled in from a file instead of from typing.
-  savedRequestId: null,
-  savedRequestName: null,
+  // The sync whose call is loaded into the workspace, if any. An opened sync
+  // is not a different screen — it is this workspace with the caller layer
+  // filled in from a row instead of from typing.
+  syncId: null,
+  syncName: null,
   // An analysed specification awaiting confirmation. Lives here and on the
   // server only until the API is created or the draft is discarded.
   draft: null,
@@ -202,7 +202,7 @@ const STATE_HELP = {
   paused: 'Locked. Nothing may be sent on this project’s behalf — not a request, '
     + 'not a plan, and not a schedule when schedules exist.',
   missing_apis: 'No API is set, so there is nothing to call.',
-  missing_source: 'No saved request, so there is nothing to run yet.',
+  missing_source: 'No sync, so there is nothing to run yet.',
   missing_destination: 'No destination, so a result has nowhere to land.',
   missing_source_and_destination: 'Nothing saved to run, and nowhere to put a '
     + 'result. The APIs are there.',
@@ -434,10 +434,10 @@ const LEARN = {
       ['A project references APIs', 'Nothing about an API is copied into it, so '
         + 'the same API can sit in as many projects as you like without them '
         + 'being able to disagree about what it is.'],
-      ['A saved request is your layer', 'It stores what *you* chose — '
-        + 'parameters, headers, the window — on top of the endpoint definition. '
-        + 'Correct a default in the corpus and every saved request that relied '
-        + 'on it is corrected too.'],
+      ['A sync is your layer', 'It stores what *you* chose — parameters, '
+        + 'headers, the window — on top of the endpoint definition, and where the '
+        + 'records land. Correct a default in the corpus and every sync that '
+        + 'relied on it is corrected too.'],
       ['Paused is a lock', 'Not a label. Nothing may be sent on a paused '
         + 'project’s behalf, including by a schedule.'],
     ],
@@ -1013,13 +1013,13 @@ function navHead() {
 
       el('div', { class: 'nav-group' }, 'Workspace'),
       item('projects', 'Projects', () => backToProjects(),
-        'Investigations. A project references APIs and owns saved requests.'),
+        'Investigations. A project references APIs and owns syncs.'),
       item('library', 'APIs', () => showApis(),
         'The corpus: every API Forge API knows how to describe.'),
       item('workspace-datasets', 'Datasets', () => showWorkspaceDatasets(),
         'Saved queries. Each one runs on a connection.'),
       item('workspace-syncs', 'Syncs', () => showWorkspaceSyncs(),
-        'What moves where: a saved request into a project\'s destination.'),
+        'What moves where: an API call into a table of a project\'s destination.'),
 
       // Integrations is the umbrella: the three things that are about
       // *reaching* something outside this workspace. They were spread across
@@ -1067,7 +1067,7 @@ function leaveForArea(view, hash) {
   S.view = view;
   S.projectId = null; S.project = null;
   S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
-  S.savedRequestId = null; S.savedRequestName = null;
+  S.syncId = null; S.syncName = null;
   $('#endpoint-pane').hidden = true;
   $('#welcome').hidden = true;
   location.hash = hash;
@@ -1250,7 +1250,7 @@ async function showHome() {
         'A system to read from or write to, and the credential that reaches it',
         () => showWorkspaceConnections()),
       startCard('sync', 'Build a sync',
-        'Move what a saved request returns into a destination',
+        'Move what an API call returns into a destination table',
         () => showWorkspaceSyncs())),
 
     /* ── what has been happening ───────────────────────────────────
@@ -1347,8 +1347,8 @@ async function showHome() {
           // unknown, and it is rendered as unknown rather than as "nobody".
           el('td', {}, r.project
             ? el('span', {}, r.project,
-              r.saved_request
-                ? el('span', { class: 'dim' }, ` · ${r.saved_request}`) : null)
+              r.sync
+                ? el('span', { class: 'dim' }, ` · ${r.sync}`) : null)
             : el('span', { class: 'unknown-val' }, 'unknown')),
           el('td', { class: 'mono' }, String(r.request_count),
             r.dry_run ? el('span', { class: 'dim' }, ' dry') : null),
@@ -2090,7 +2090,7 @@ async function backToProjects() {
   S.view = 'projects';
   S.projectId = null; S.project = null;
   S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
-  S.savedRequestId = null; S.savedRequestName = null;
+  S.syncId = null; S.syncName = null;
   $('#endpoint-pane').hidden = true;
   location.hash = '#/projects';
   // `loadProjects` owns both panes now — it renders the index into the content
@@ -2105,9 +2105,9 @@ async function backToProjects() {
  *  An API exists whether or not any project references it -- `corpus/` says so
  *  on disk -- and until this area existed the interface could only reach one
  *  through a project that had already adopted it. Read-and-configure, not
- *  investigate: a request still needs a project, because a saved request
- *  belongs to one, and the workspace says so rather than half-opening a screen
- *  that cannot save.
+ *  investigate: a request still needs a project, because a sync belongs to
+ *  one, and the workspace says so rather than half-opening a screen that
+ *  cannot save.
  */
 const LIBRARY_TABS = [
   ['mine', 'My library'],
@@ -4026,10 +4026,9 @@ function projectTable(projects) {
             ? el('div', { class: 'tags' },
               ...p.tags.map((t) => el('span', { class: 'tag' }, t)))
             : null,
-          p.saved_request_count
+          p.sync_count
             ? el('div', { class: 'field-note' },
-              `${p.saved_request_count} saved request`
-              + `${p.saved_request_count === 1 ? '' : 's'}`)
+              `${p.sync_count} sync${p.sync_count === 1 ? '' : 's'}`)
             : null),
         el('td', {}, statusPill(p.state)),
         el('td', {}, chipList(p.apis.map((m) => ({
@@ -4057,7 +4056,7 @@ function projectTable(projects) {
 
 /** Delete, with what it does and does not touch said before it happens.
  *
- *  A project owns its saved requests and its plans, and those go with it. It
+ *  A project owns its syncs, and those go with it. It
  *  does not own its runs: a run recorded what was actually sent and what came
  *  back, and deleting the asker cannot make that un-happen. The confirmation
  *  says so, because "delete project" reads like it takes the history too. */
@@ -4066,8 +4065,8 @@ const deleteProjectItem = (p) => ({
   danger: true,
   onclick: async () => {
     if (!confirm(`Delete project "${p.name}"?\n\n`
-      + `Its ${p.saved_request_count || 0} saved request(s) and its plans go with `
-      + `it.\n\nIts ${p.run_count || 0} recorded run(s) stay: a run is what `
+      + `Its ${p.sync_count || 0} sync(s) go with it.\n\n`
+      + `Its ${p.run_count || 0} recorded run(s) stay: a run is what `
       + `happened, not what the project says. They become unattributed.\n\n`
       + 'This cannot be undone.')) return;
     try {
@@ -4147,7 +4146,7 @@ async function openProject(projectId) {
   S.projectId = projectId;
   S.view = 'project';
   S.apiId = null; S.api = null; S.endpointId = null; S.detail = null;
-  S.savedRequestId = null; S.savedRequestName = null;
+  S.syncId = null; S.syncName = null;
   S.project = await api(`/api/projects/${projectId}`);
   $('#endpoint-pane').hidden = true;
   location.hash = `#/p/${projectId}`;
@@ -4195,9 +4194,8 @@ function renderProjectNav() {
  * the project payload and would cost a request to put on a tab label. */
 const TAB_COUNTS = {
   apis: (p) => p.members.length,
-  saved: (p) => p.saved_requests.length,
   destinations: (p) => (p.destinations || []).length,
-  plans: (p) => (p.plans || []).length,
+  syncs: (p) => (p.syncs || []).length,
 };
 
 /** One ingestion plan as a column of steps, top to bottom, in the order they run.
@@ -4207,7 +4205,7 @@ const TAB_COUNTS = {
  *  A binding is a line between two cards labelled with the field it carries;
  *  a target that no longer exists is a line ending in nothing. */
 function ingestionPanel(plan) {
-  const kindLabel = { request: 'request', dataset: 'dataset', write: 'write to' };
+  const kindLabel = { sync: 'sync', dataset: 'dataset', write: 'write to' };
   const cards = plan.steps.map((step, i) => {
     const runs = step.runs;
     const target = runs.state === 'ok'
@@ -4298,10 +4296,10 @@ function showIngestionPlanForm(existing = null) {
     : { name: '', description: '', notes: '', steps: [] };
   S.ingestionDraft = d;
 
-  // What a step may run: this project's saved requests, the workspace's
-  // datasets, this project's destinations. Fetched once for the form.
-  const targets = { request: [], dataset: [], write: [] };
-  targets.request = (p.saved_requests || []).map((r) => ({
+  // What a step may run: this project's syncs, the workspace's datasets,
+  // this project's destinations. Fetched once for the form.
+  const targets = { sync: [], dataset: [], write: [] };
+  targets.sync = (p.syncs || []).map((r) => ({
     key: r.id, label: `${r.name} — ${r.api_id}/${r.endpoint_id}` }));
   targets.write = (p.destinations || []).filter((x) => x.state !== 'missing').map((x) => ({
     key: x.destination_id, label: `${x.name} (${x.type})` }));
@@ -4336,7 +4334,7 @@ function showIngestionPlanForm(existing = null) {
           el('input', { type: 'text', value: step.id, placeholder: 'id (a slug: search)',
             style: 'width:140px', oninput: (e) => { step.id = e.target.value; } }),
           el('select', { onchange: (e) => { step.kind = e.target.value; step.runs = ''; redraw(); } },
-            ...['request', 'dataset', 'write'].map((k) =>
+            ...['sync', 'dataset', 'write'].map((k) =>
               el('option', { value: k, selected: k === step.kind ? '' : null }, k))),
           step.kind === 'dataset'
             ? el('input', { type: 'text', value: step.runs, placeholder: 'dataset id',
@@ -4391,11 +4389,11 @@ function showIngestionPlanForm(existing = null) {
       el('div', {}, el('input', { type: 'text', id: 'ip-desc', value: d.description,
         oninput: (e) => { d.description = e.target.value; } }))),
     el('h3', {}, 'Steps'),
-    targets.request.length
+    targets.sync.length
       ? null
       : el('div', { class: 'banner warn' },
-        el('b', {}, 'This project has no saved requests'),
-        'A request step points at one. Save a request from an endpoint first.'),
+        el('b', {}, 'This project has no syncs'),
+        'A sync step points at one. Create a sync on the Syncs tab first.'),
     stepsBox,
     error,
     el('div', { class: 'actions' },
@@ -4488,8 +4486,7 @@ function showProjectOverview() {
   // Syncs, which sat below three tables, so the thing a person opens
   // a project to see was the thing furthest from the top.
   const sections = {
-    activity: [], source: [], apis: [], saved: [], destinations: [],
-    plans: [], ingestion: [],
+    activity: [], source: [], apis: [], destinations: [], syncs: [], ingestion: [],
   };
   let nodes = sections.apis;
 
@@ -4504,8 +4501,7 @@ function showProjectOverview() {
             onclick: () => { S.projectTab = 'activity'; openProject(p.id); } }, p.name),
           el('div', { class: 'ws-sub' },
             `${p.members.length} API${p.members.length === 1 ? '' : 's'} · `
-            + `${p.saved_requests.length} saved `
-            + `request${p.saved_requests.length === 1 ? '' : 's'}`),
+            + `${(p.syncs || []).length} sync${(p.syncs || []).length === 1 ? '' : 's'}`),
           p.description ? el('div', { class: 'ws-sub' }, p.description) : null,
           p.notes ? el('div', { class: 'ws-sub' }, p.notes) : null,
           (p.tags || []).length
@@ -4519,8 +4515,8 @@ function showProjectOverview() {
     'The APIs this project calls. Each is a reference to an API already known '
     + 'here — the base URL, host allowlist, budget and endpoints stay in the '
     + 'corpus, so the same API can serve any number of projects. Which credential '
-    + 'a request presents is chosen per saved request, from the API connections '
-    + 'that cover its endpoint.'));
+    + 'a request presents is chosen per sync, from the API connections that '
+    + 'cover its endpoint.'));
   if (!p.members.length) {
     nodes.push(el('p', { class: 'muted' },
       'This project has no APIs yet. Add API picks one already known here; '
@@ -4609,62 +4605,6 @@ function showProjectOverview() {
     el('button', { class: 'btn ghost', onclick: () => showWorkspaceConnections('source') },
       'manage connections')));
 
-  // -- saved requests -----------------------------------------------------
-  nodes = sections.saved;
-  nodes.push(el('p', { class: 'muted' },
-    'A saved request is the top of the planner\'s precedence stack, persisted: '
-    + 'only what you overrode. Everything below it — the specification\'s defaults, '
-    + 'bench.yaml, the endpoint file — is still resolved fresh on every preview, '
-    + 'so a default corrected in the corpus corrects these too.'));
-
-  if (!p.saved_requests.length) {
-    nodes.push(el('p', { class: 'muted' },
-      'None yet. Open an endpoint, fill it in, and use Save Request.'));
-  } else {
-    nodes.push(el('table', { class: 'rows' },
-      el('thead', {}, el('tr', {},
-        el('th', {}, 'name'), el('th', {}, 'endpoint'), el('th', {}, 'overrides'),
-        el('th', {}, 'target'), el('th', {}, ''))),
-      el('tbody', {}, p.saved_requests.map((r) => {
-        const overrides = Object.entries(r.parameters || {});
-        return el('tr', {},
-          el('td', {},
-            el('button', {
-              class: 'btn ghost', style: 'padding:1px 8px',
-              onclick: () => openSavedRequest(r.id),
-            }, r.name),
-            r.state !== 'ok'
-              ? el('div', { class: 'field-note cred-missing' }, r.detail)
-              : null),
-          el('td', { class: 'mono' },
-            r.endpoint_ref || el('span', { class: 'unknown-val' }, r.endpoint_id),
-            el('div', { class: 'field-note' }, r.api_id)),
-          el('td', { class: 'mono' },
-            overrides.length
-              ? overrides.map(([k, v]) => el('div', {}, `${k}=${v}`))
-              // Not a defect: inheriting every layer below is the common case.
-              : el('span', { class: 'unknown-val' }, 'none — inherits everything')),
-          el('td', { class: 'mono' },
-            r.target_id || el('span', { class: 'unknown-val' }, 'the API\'s own')),
-          el('td', {}, el('button', {
-            class: 'btn ghost',
-            onclick: async () => {
-              if (!confirm(`Delete saved request "${r.name}"?\n\n`
-                + 'Recorded runs are not affected: a run stores what it actually '
-                + 'sent, and never points back at this file for its content.')) return;
-              S.project = await api(`/api/projects/${S.projectId}/requests/${r.id}`,
-                { method: 'DELETE' });
-              showProjectOverview();
-            },
-          }, 'delete')));
-      }))));
-  }
-
-  for (const err of p.saved_request_errors || []) {
-    nodes.push(el('div', { class: 'banner warn' },
-      el('b', {}, 'A saved request file could not be read'), err));
-  }
-
   // -- the destination connection (Proposal 0018 §3.3: exactly one) ----------
   nodes = sections.destinations;
   nodes.push(el('p', { class: 'muted' },
@@ -4750,76 +4690,85 @@ function showProjectOverview() {
     el('button', { class: 'btn ghost', onclick: showWorkspaceDestinations },
       'manage destinations')));
 
-  // -- syncs ---------------------------------------------------------------
-  nodes = sections.plans;
+  // -- syncs (Proposal 0019 §3.1: one call, and where it lands) ------------
+  nodes = sections.syncs;
   nodes.push(el('p', { class: 'muted' },
-    'A plan points at one saved request and one of this project\'s destinations. '
-    + 'Neither configuration is copied into it. The dataset is what you confirm — '
-    + 'Forge API nominates record candidates and deliberately does not pick '
-    + 'one for you. Plans are not executable yet.'));
+    'A sync is one call to an API — the endpoint, the values you typed, the '
+    + 'credential it presents — and where its records land: a table in this '
+    + 'project\'s destination, at the record path you confirmed. Only what you '
+    + 'override is stored; the specification, bench.yaml and the endpoint file are '
+    + 'resolved fresh every time. A sync with no destination yet is a draft.'));
 
-  const plans = p.plans || [];
-  if (!plans.length) {
+  const syncs = p.syncs || [];
+  if (!syncs.length) {
     nodes.push(el('p', { class: 'muted' },
-      p.saved_requests.length
-        ? 'None yet.'
-        : 'None yet — a plan needs a saved request to use as its source.'));
+      p.members.length
+        ? 'None yet. Open an endpoint under APIs, fill it in, and use Save as sync — '
+          + 'or create one below and fill in its values afterwards.'
+        : 'None yet — a sync calls one of this project\'s APIs. Add an API first.'));
   } else {
     nodes.push(el('table', { class: 'rows' },
       el('thead', {}, el('tr', {},
-        el('th', {}, 'name'), el('th', {}, 'source'), el('th', {}, 'destination'),
-        el('th', {}, 'dataset'), el('th', {}, 'table'), el('th', {}, ''))),
-      el('tbody', {}, plans.map((pl) => el('tr', {},
-        el('td', {},
-          el('button', {
-            class: 'btn ghost', style: 'padding:1px 8px',
-            onclick: () => showPlanForm(pl),
-          }, pl.name)),
-        el('td', { class: 'mono' },
-          pl.source.state === 'ok'
-            ? el('div', {}, pl.source.name,
-              el('div', { class: 'field-note' },
-                `${pl.source.api_id} · ${pl.source.endpoint_id}`))
-            : el('span', { class: 'unknown-val cred-missing' }, pl.source.detail)),
-        el('td', { class: 'mono' },
-          pl.destination.state === 'ok'
-            ? el('div', {}, pl.destination.name,
-              el('div', { class: 'field-note' }, pl.destination.type))
-            : el('span', { class: 'unknown-val' }, pl.destination.detail)),
-        el('td', { class: 'mono' },
-          pl.record_path || el('span', { class: 'unknown-val' }, 'not confirmed')),
-        el('td', { class: 'mono' },
-          pl.destination_table || el('span', { class: 'unknown-val' }, 'not set')),
-        el('td', {},
-          // A run button appears when everything it needs is linked. When it is
-          // not, the row says what is missing instead of offering an action
-          // that would only answer with a refusal.
-          pl.ready_to_run
-            ? el('button', {
-              class: 'btn primary',
-              onclick: () => runPlan(pl),
-            }, 'Run')
-            : el('div', { class: 'field-note unknown-val' },
-              'needs ', pl.missing.join(', ')),
-          el('button', {
-            class: 'btn ghost',
-            onclick: async () => {
-              if (!confirm(`Delete sync "${pl.name}"?`)) return;
-              S.project = await api(`/api/projects/${S.projectId}/plans/${pl.id}`,
-                { method: 'DELETE' });
-              showProjectOverview();
-            },
-          }, 'delete')))))));
-  nodes.push(el('div', { id: 'plan-run' }));
+        el('th', {}, 'name'), el('th', {}, 'call'), el('th', {}, 'destination'),
+        el('th', {}, 'record path'), el('th', {}, 'table'), el('th', {}, ''))),
+      el('tbody', {}, syncs.map((sy) => {
+        const overrides = Object.keys(sy.parameters || {}).length;
+        return el('tr', {},
+          el('td', {},
+            el('button', {
+              class: 'btn ghost', style: 'padding:1px 8px',
+              title: 'Open the call: its values, preview and execute',
+              onclick: () => openSync(sy.id),
+            }, sy.name),
+            sy.draft ? el('span', { class: 'pill' }, 'draft') : null,
+            sy.state !== 'ok'
+              ? el('div', { class: 'field-note cred-missing' }, sy.detail)
+              : null),
+          el('td', { class: 'mono' },
+            sy.endpoint_ref || el('span', { class: 'unknown-val' }, sy.endpoint_id),
+            el('div', { class: 'field-note' }, sy.api_id
+              + (overrides ? ` · ${overrides} override${overrides === 1 ? '' : 's'}` : ' · inherits everything'))),
+          el('td', { class: 'mono' },
+            sy.destination.state === 'ok'
+              ? el('div', {}, sy.destination.name,
+                el('div', { class: 'field-note' }, sy.destination.type))
+              : el('span', { class: 'unknown-val' }, sy.destination.detail)),
+          el('td', { class: 'mono' },
+            sy.record_path || el('span', { class: 'unknown-val' }, 'not confirmed')),
+          el('td', { class: 'mono' },
+            sy.destination_table || el('span', { class: 'unknown-val' }, 'not set')),
+          el('td', {},
+            // A run button appears when everything it needs is linked. When it
+            // is not, the row says what is missing instead of offering an
+            // action that would only answer with a refusal.
+            sy.ready_to_run
+              ? el('button', { class: 'btn primary', onclick: () => runSync(sy) }, 'Run')
+              : el('div', { class: 'field-note unknown-val' }, 'needs ', sy.missing.join(', ')),
+            el('button', {
+              class: 'btn ghost', title: 'Where it lands: destination, table, record path',
+              onclick: () => showSyncForm(sy),
+            }, 'landing'),
+            el('button', {
+              class: 'btn ghost',
+              onclick: async () => {
+                if (!confirm(`Delete sync "${sy.name}"?\n\n`
+                  + 'Recorded runs are not affected: a run stores what it actually '
+                  + 'sent, and never points back at this sync for its content.')) return;
+                S.project = await api(`/api/projects/${S.projectId}/syncs/${sy.id}`,
+                  { method: 'DELETE' });
+                showProjectOverview();
+              },
+            }, 'delete')));
+      }))));
+    nodes.push(el('div', { id: 'sync-run' }));
   }
-  for (const err of p.plan_errors || []) {
+  for (const err of p.sync_errors || []) {
     nodes.push(el('div', { class: 'banner warn' },
       el('b', {}, 'A sync could not be read'), err));
   }
-  if (p.saved_requests.length) {
+  if (p.members.length) {
     nodes.push(el('div', { class: 'actions' },
-      el('button', { class: 'btn', onclick: () => showPlanForm() },
-        '+ Create Sync')));
+      el('button', { class: 'btn', onclick: () => showSyncForm() }, '+ New sync')));
   }
 
   // -- ingestion plans (Proposal 0015, stage 2: the picture, read-only) --
@@ -4837,9 +4786,9 @@ function showProjectOverview() {
   if (!(p.ingestion_plans || []).length) {
     nodes.push(el('div', { class: 'empty' },
       el('div', { class: 'empty-title' }, 'No ingestion plan yet'),
-      el('p', {}, 'A plan needs saved requests to point at. Create one below, step by '
-        + 'step, or start from the CasePortal example — a search whose records feed a '
-        + 'detail request.')));
+      el('p', {}, 'A plan needs syncs to point at. Create one below, step by step, '
+        + 'or start from the CasePortal example — a search whose records feed a '
+        + 'detail call.')));
   }
   nodes.push(el('div', { class: 'actions' },
     el('button', {
@@ -4865,10 +4814,9 @@ function showProjectOverview() {
   const TABS = [
     ['activity', 'Activity'],
     ['apis', 'APIs'],
-    ['saved', 'Saved Requests'],
     ['source', 'Source Connection'],
     ['destinations', 'Destination Connection'],
-    ['plans', 'Syncs'],
+    ['syncs', 'Syncs'],
     ['ingestion', 'Ingestion Plan'],
   ];
   const active = sections[S.projectTab] ? S.projectTab : 'activity';
@@ -4914,8 +4862,9 @@ async function loadProjectActivity() {
       el('td', { class: 'mono' }, r.run_id.replace('run-', '')),
       el('td', {}, r.api_id),
       el('td', { class: 'mono' }, r.endpoints.join(', ') || '—'),
-      el('td', {}, r.origin.kind === 'saved_request'
-        ? el('span', {}, r.origin.saved_request)
+      // `saved_request` is the word a manifest written before 0019 uses.
+      el('td', {}, (r.origin.kind === 'sync' || r.origin.kind === 'saved_request')
+        ? el('span', {}, r.origin.sync || r.origin.saved_request)
         : el('span', { class: 'unknown-val' }, r.origin.kind)),
       el('td', {}, String(r.request_count)),
       el('td', {}, Object.entries(r.outcomes).map(([k, v]) =>
@@ -4927,7 +4876,7 @@ async function loadProjectActivity() {
  * The scheme an api connection carries: how the *user* authenticates. An
  * endpoint's requirement is what the *provider* demands, and nothing here
  * merges the two or selects a credential on anybody's behalf: a selection is
- * an act, recorded on the saved request.
+ * an act, recorded on the sync.
  */
 
 /** Which fields a type gives meaning to. The form shows only these. */
@@ -5955,8 +5904,8 @@ async function showConnection(connectionId) {
     // The relationship, deliberately not hidden.
     c.direction === 'api'
       ? el('p', { class: 'field-note' },
-        'Saved requests in any project may call through this connection: choose it '
-        + 'under Credential on an endpoint. Only the operations above are offered it.')
+        'Syncs in any project may call through this connection: choose it under '
+        + 'Credential on an endpoint. Only the operations above are offered it.')
       : el('h3', {}, `Used by ${datasets.length} dataset${datasets.length === 1 ? '' : 's'}`),
     c.direction === 'api' ? null : datasets.length
       ? el('table', { class: 'rows' },
@@ -6218,7 +6167,7 @@ async function showConnectionForm(existing = null, direction = 'source') {
       isApi
         ? 'Creating a connection contacts nothing. Which of the API\'s operations this '
           + 'credential is for is a selection over the API\'s definition, never a copy '
-          + 'of it; a saved request is what asks one of them a question, with values.'
+          + 'of it; a sync is what asks one of them a question, with values.'
         : 'Creating a connection contacts nothing. Testing is its own act, and it works '
           + 'before you save — so you can confirm the details are right while you still '
           + 'have them in front of you.',
@@ -6402,7 +6351,7 @@ function datasetState(d) {
  * its project. This is the other door: the same rows, listed together, so
  * "what moves where" is one screen -- the owner's point that the Ingestion
  * Plan only ever works through syncs. Creating one still starts by choosing
- * the project, because the two references a sync holds are the project's.
+ * the project, because the references a sync holds are the project's.
  */
 async function showWorkspaceSyncs() {
   leaveForArea('workspace-syncs', '#/syncs');
@@ -6424,22 +6373,22 @@ async function showWorkspaceSyncs() {
   }
 
   const notReady = data.syncs.filter((s) => !s.ready_to_run).length;
-  const canHold = data.projects.filter((p) => p.saved_request_count > 0);
+  const canHold = data.projects.filter((p) => p.api_count > 0);
 
   const render = () => {
     const q = (S.syncSearch || '').trim().toLowerCase();
     const shown = data.syncs.filter((s) => !q
-      || `${s.name} ${s.project_name} ${s.source.name || ''} ${s.destination.name || ''} `
-        + `${s.destination_table || ''}`.toLowerCase().includes(q));
+      || `${s.name} ${s.project_name} ${s.api_id} ${s.endpoint_ref || s.endpoint_id} `
+        + `${s.destination.name || ''} ${s.destination_table || ''}`.toLowerCase().includes(q));
 
     ws.replaceChildren(el('div', { class: 'workspace' },
       el('div', { class: 'page-head' },
         el('div', { class: 'page-head-text' },
           el('h1', {}, 'Syncs'),
           el('p', { class: 'page-sub' },
-            'What moves where. Each sync is one of a project\'s saved requests '
-            + 'moving into that project\'s destination, with the record path you '
-            + 'confirmed and the table it lands in. The Ingestion Plan orders these.')),
+            'What moves where. Each sync is one call to one of a project\'s APIs, '
+            + 'landing in a table of that project\'s destination at the record path '
+            + 'you confirmed. The Ingestion Plan orders these.')),
         el('div', { class: 'page-actions' },
           el('button', { class: 'btn primary', onclick: () => showSyncFromWorkspace(data) },
             'New sync'))),
@@ -6448,7 +6397,7 @@ async function showWorkspaceSyncs() {
         ? el('div', { class: 'toolbar' },
           el('input', {
             type: 'search', class: 'search-input', value: S.syncSearch,
-            placeholder: 'Filter by name, project, source, destination…',
+            placeholder: 'Filter by name, project, API, endpoint, destination…',
             'aria-label': 'Filter syncs',
             oninput: (e) => { S.syncSearch = e.target.value; render(); },
           }),
@@ -6464,7 +6413,7 @@ async function showWorkspaceSyncs() {
           el('thead', {}, el('tr', {},
             el('th', { style: 'width:130px' }, 'Status'),
             el('th', {}, 'Sync'),
-            el('th', {}, 'Source'),
+            el('th', {}, 'Call'),
             el('th', {}, 'Destination'),
             el('th', { class: 'w-menu' }, ''))),
           el('tbody', {}, shown.map((sy) => {
@@ -6472,8 +6421,12 @@ async function showWorkspaceSyncs() {
               ? { tone: 'ok', label: 'Ready', detail: 'Everything it needs is linked.' }
               : { tone: 'warn', label: 'Not ready', detail: `Needs ${sy.missing.join(', ')}.` };
             const openProject = async () => {
-              S.projectTab = 'plans';
+              S.projectTab = 'syncs';
               await openProject(sy.project_id);
+            };
+            const openCall = async () => {
+              await openProject(sy.project_id);
+              await openSync(sy.id);
             };
             return el('tr', {
               class: 'row-link', tabindex: '0', role: 'link',
@@ -6492,10 +6445,10 @@ async function showWorkspaceSyncs() {
                 el('div', { class: 'cell-sub' }, `project · ${sy.project_name}`
                   + (sy.project_status === 'paused' ? ' · paused' : ''))),
               el('td', { class: 'mono' },
-                sy.source.state === 'ok'
-                  ? el('div', {}, sy.source.name,
-                    el('div', { class: 'field-note' }, `${sy.source.api_id} · ${sy.source.endpoint_id}`))
-                  : el('span', { class: 'unknown-val cred-missing' }, sy.source.detail)),
+                el('div', {}, sy.endpoint_ref || sy.endpoint_id,
+                  el('div', { class: 'field-note' }, sy.api_id)),
+                sy.state !== 'ok'
+                  ? el('span', { class: 'unknown-val cred-missing' }, sy.detail) : null),
               el('td', { class: 'mono' },
                 sy.destination.state === 'ok'
                   ? el('div', {}, sy.destination.name,
@@ -6504,19 +6457,20 @@ async function showWorkspaceSyncs() {
                   : el('span', { class: 'unknown-val' }, sy.destination.detail)),
               el('td', { class: 'w-menu' },
                 el('div', { class: 'row-actions' }, rowMenu([
+                  { label: 'Open the call', onclick: openCall },
                   { label: 'Open project', onclick: openProject },
                   {
                     label: 'Run',
                     note: sy.ready_to_run ? null : 'not ready',
                     disabled: !sy.ready_to_run || sy.project_status === 'paused',
-                    onclick: () => { S.projectId = sy.project_id; runPlan(sy); },
+                    onclick: () => { S.projectId = sy.project_id; runSync(sy); },
                   },
                   {
                     label: 'Delete',
                     danger: true,
                     onclick: async () => {
                       if (!confirm(`Delete sync "${sy.name}" from project "${sy.project_name}"?`)) return;
-                      await api(`/api/projects/${sy.project_id}/plans/${sy.id}`, { method: 'DELETE' });
+                      await api(`/api/projects/${sy.project_id}/syncs/${sy.id}`, { method: 'DELETE' });
                       showWorkspaceSyncs();
                       toast(`"${sy.name}" deleted.`);
                     },
@@ -6529,40 +6483,40 @@ async function showWorkspaceSyncs() {
           el('p', {}, data.syncs.length
             ? 'Clear the search to see them all.'
             : (canHold.length
-              ? 'A sync moves what a saved request returns into a project\'s destination. '
-                + 'Create one: choose the project, then the request and the table.'
-              : 'A sync needs a project with a saved request to move. Open a project, '
-                + 'save a request on one of its endpoints, and come back here.')),
+              ? 'A sync moves what an API call returns into a project\'s destination. '
+                + 'Create one: choose the project, then the endpoint and the table.'
+              : 'A sync calls one of a project\'s APIs. Open a project, add an API to '
+                + 'it, and come back here.')),
           data.syncs.length ? null : el('button', {
             class: 'btn primary', onclick: () => showSyncFromWorkspace(data),
           }, 'New sync')),
-      el('div', { id: 'plan-run' })));
+      el('div', { id: 'sync-run' })));
   };
 
   render();
 }
 
 /** New sync, from the workspace: choose the project first, then the form the
- *  project's own Syncs tab uses. The two references a sync holds are the
+ *  project's own Syncs tab uses. The references a sync holds are the
  *  project's, so there is no form that skips the choice. */
 async function showSyncFromWorkspace(data) {
-  const candidates = (data.projects || []).filter((p) => p.saved_request_count > 0);
+  const candidates = (data.projects || []).filter((p) => p.api_count > 0);
   if (!candidates.length) {
-    toast('No project has a saved request yet. Save a request on an endpoint first.');
+    toast('No project has an API yet. Open a project and add one first.');
     return;
   }
   let projectId = candidates[0].id;
   if (candidates.length > 1) {
     const choice = prompt(
       'Which project will this sync belong to?\n\n'
-      + candidates.map((p) => `  ${p.id}  (${p.saved_request_count} saved request`
-        + `${p.saved_request_count === 1 ? '' : 's'}`
+      + candidates.map((p) => `  ${p.id}  (${p.api_count} API${p.api_count === 1 ? '' : 's'}`
+        + `, ${p.sync_count} sync${p.sync_count === 1 ? '' : 's'}`
         + `${p.destination_id ? `, writes to ${p.destination_id}` : ', no destination yet'})`).join('\n'),
       projectId);
     if (!choice) return;
     projectId = choice.trim();
     if (!candidates.some((p) => p.id === projectId)) {
-      toast(`No project "${projectId}" with a saved request.`);
+      toast(`No project "${projectId}" with an API.`);
       return;
     }
   }
@@ -6570,8 +6524,8 @@ async function showSyncFromWorkspace(data) {
     S.project = await api(`/api/projects/${projectId}`);
   } catch (e) { toast(e.message); return; }
   S.projectId = projectId;
-  S.projectTab = 'plans';
-  showPlanForm();
+  S.projectTab = 'syncs';
+  showSyncForm();
 }
 
 async function showWorkspaceDatasets() {
@@ -6941,80 +6895,146 @@ function columnType(c) {
  * Syncs
  * ------------------------------------------------------------------------- */
 
-function showPlanForm(existing = null) {
+/** The landing half of a sync, and -- for a new one -- which call it is.
+ *
+ *  A sync's values are filled in on the endpoint page, where they can be
+ *  previewed; this form owns the name, the API and endpoint of a new sync,
+ *  and where the records go. Editing an existing sync here changes only the
+ *  landing: the call is opened from the Syncs tab. */
+function showSyncForm(existing = null) {
   $('#welcome').hidden = true;
   const ws = $('#workspace');
   ws.hidden = false;
   const p = S.project;
-  S.planDraft = existing
+  // Only an API with endpoint definitions: a sync calls one of them.
+  const members = (p.members || []).filter((m) => m.state === 'available');
+  S.syncDraft = existing
     ? {
       name: existing.name || '',
-      saved_request_id: existing.saved_request_id || '',
+      api_id: existing.api_id, endpoint_id: existing.endpoint_id,
       destination_id: existing.destination_id || '',
       record_path: existing.record_path || '',
       destination_table: existing.destination_table || '',
     }
     : {
       name: '',
-      saved_request_id: (p.saved_requests[0] || {}).id || '',
-      destination_id: '',
+      api_id: (members[0] || {}).api_id || '', endpoint_id: '',
+      // The project's destination, when it has one: nine syncs in ten land
+      // there, and a draft is one click away from a table anyway.
+      destination_id: (p.destination && p.destination.state !== 'missing')
+        ? p.destination.destination_id : '',
       record_path: '',
       destination_table: '',
     };
+  const d = S.syncDraft;
+  S.connEndpoints = S.connEndpoints || {};
 
-  const d = S.planDraft;
   // Only this project's destinations. Choosing another project's warehouse is
   // refused by the service too; not offering it is the honest interface.
   const choices = (p.destinations || []).filter((x) => x.state !== 'missing');
 
+  const endpointBox = el('div', {});
+  const renderEndpoints = () => {
+    const list = S.connEndpoints[d.api_id];
+    if (!d.api_id) {
+      endpointBox.replaceChildren(el('p', { class: 'muted' }, 'Choose an API first.'));
+      return;
+    }
+    if (!list) {
+      endpointBox.replaceChildren(el('p', { class: 'muted' },
+        el('span', { class: 'spinner' }), ' Reading operations…'));
+      api(`/api/apis/${encodeURIComponent(d.api_id)}/endpoints?limit=1000`)
+        .then((data) => { S.connEndpoints[d.api_id] = data.endpoints; renderEndpoints(); })
+        .catch((e) => endpointBox.replaceChildren(el('div', { class: 'banner warn' },
+          el('b', {}, 'Could not read the operations'), e.message)));
+      return;
+    }
+    endpointBox.replaceChildren(
+      el('select', {
+        id: 'sy-endpoint',
+        onchange: (e) => {
+          d.endpoint_id = e.target.value;
+          const picked = list.find((x) => x.id === d.endpoint_id);
+          if (!d.name && picked) d.name = `${picked.method} ${picked.path}`;
+          if (!d.destination_table && d.endpoint_id) d.destination_table = d.endpoint_id.toLowerCase();
+          $('#sy-name').value = d.name; $('#sy-table').value = d.destination_table;
+        },
+      },
+      el('option', { value: '', selected: d.endpoint_id ? null : '' }, '— choose —'),
+      ...list.map((x) => el('option', {
+        value: x.id, selected: x.id === d.endpoint_id ? '' : null,
+      }, `${x.method} ${x.path}${x.summary ? ` — ${x.summary}` : ''}`))),
+      el('div', { class: 'field-note' },
+        'The values it sends are filled in on the endpoint page after it is created; '
+        + 'a sync with none inherits every default, which is common.'));
+  };
+
+  const callRows = existing
+    ? [
+      el('label', {}, 'Call'),
+      el('div', {},
+        el('div', { class: 'mono' }, existing.endpoint_ref || existing.endpoint_id,
+          el('span', { class: 'dim' }, ` · ${existing.api_id}`)),
+        el('div', { class: 'field-note' },
+          'Its values, credential and preview are on the endpoint page. ',
+          el('button', { class: 'btn ghost', style: 'padding:1px 8px',
+            onclick: () => openSync(existing.id) }, 'Open the call'))),
+    ]
+    : [
+      el('label', {}, 'API'),
+      el('div', {},
+        el('select', {
+          id: 'sy-api',
+          onchange: (e) => { d.api_id = e.target.value; d.endpoint_id = ''; renderEndpoints(); },
+        }, ...members.map((m) => el('option', {
+          value: m.api_id, selected: m.api_id === d.api_id ? '' : null,
+        }, m.name || m.api_id))),
+        el('div', { class: 'field-note' },
+          members.length
+            ? 'One of this project\'s APIs.'
+            : 'This project has no API with endpoint definitions. Add one under APIs first.')),
+      el('label', {}, 'Endpoint'),
+      endpointBox,
+    ];
+
   const grid = el('div', { class: 'grid' },
-    el('label', { for: 'pl-name' }, 'Name'),
+    el('label', { for: 'sy-name' }, 'Name'),
     el('div', {},
       el('input', {
-        type: 'text', id: 'pl-name', value: d.name, placeholder: 'Charge points nightly',
+        type: 'text', id: 'sy-name', value: d.name, placeholder: 'Charge points nightly',
         oninput: (e) => { d.name = e.target.value; },
       })),
-    el('label', {}, 'Source'),
-    el('div', {},
-      el('select', {
-        id: 'pl-source',
-        onchange: (e) => { d.saved_request_id = e.target.value; },
-      }, p.saved_requests.map((r) => el('option', {
-        value: r.id, selected: r.id === d.saved_request_id ? '' : null,
-      }, `${r.name} — ${r.api_id}/${r.endpoint_id}`))),
-      el('div', { class: 'field-note' },
-        'A saved request in this project. The API, endpoint, target and '
-        + 'credential all resolve through it rather than being repeated here.')),
+    ...callRows,
     el('label', {}, 'Destination'),
     el('div', {},
       el('select', {
-        id: 'pl-dest',
+        id: 'sy-dest',
         onchange: (e) => { d.destination_id = e.target.value; },
       },
       el('option', { value: '', selected: d.destination_id ? null : '' },
-        '— choose later —'),
+        '— none yet: a draft —'),
       choices.map((x) => el('option', {
         value: x.destination_id, selected: x.destination_id === d.destination_id ? '' : null,
       }, `${x.name} (${x.type})`))),
       el('div', { class: 'field-note' },
         choices.length
-          ? 'One of this project\'s destination connections. The plan stores the '
-            + 'reference; no account, warehouse or credential is copied into it.'
-          : 'This project has no destinations yet. Add one and it will appear here.')),
-    el('label', { for: 'pl-record' }, 'Dataset path'),
+          ? 'This project\'s destination connection. The sync stores the reference; '
+            + 'no account, warehouse or credential is copied into it.'
+          : 'This project has no destination yet. Add one and it will appear here.')),
+    el('label', { for: 'sy-record' }, 'Record path'),
     el('div', {},
       el('input', {
-        type: 'text', id: 'pl-record', value: d.record_path, placeholder: '$.data',
+        type: 'text', id: 'sy-record', value: d.record_path, placeholder: '$.data',
         oninput: (e) => { d.record_path = e.target.value; },
       }),
       el('div', { class: 'field-note' },
         'Which records to move, in $.a[].b notation. Your decision: '
         + 'Forge API nominates candidates with caveats and does not choose one. '
         + 'Leave blank until you have confirmed it.')),
-    el('label', { for: 'pl-table' }, 'Destination table'),
+    el('label', { for: 'sy-table' }, 'Destination table'),
     el('div', {},
       el('input', {
-        type: 'text', id: 'pl-table', value: d.destination_table,
+        type: 'text', id: 'sy-table', value: d.destination_table,
         placeholder: 'RAW.PUBLIC.CHARGE_POINTS',
         oninput: (e) => { d.destination_table = e.target.value; },
       }),
@@ -7023,81 +7043,85 @@ function showPlanForm(existing = null) {
         + 'exist, with the record in a VARIANT column plus provenance — no '
         + 'schema is inferred from your data.')),
   );
+  if (!existing) renderEndpoints();
 
   ws.replaceChildren(el('div', { class: 'workspace' },
     el('div', { class: 'ws-head' },
       el('div', { class: 'ws-title' },
-        existing ? `Edit ${existing.name}` : 'Create Sync'),
+        existing ? `Where ${existing.name} lands` : 'New sync'),
       el('div', { class: 'ws-sub' }, p.name)),
     el('p', { class: 'muted' },
-      'Two references and one decision. This plan is not executable — it records '
-      + 'what would move, from where, to where.'),
+      existing
+        ? 'The destination, the table and the record path. Nothing runs when this is saved.'
+        : 'Which call, and where its records land. Nothing runs when this is saved.'),
     grid,
     el('div', { class: 'actions' },
-      el('button', { class: 'btn primary', onclick: () => savePlan(existing) },
-        existing ? 'Save plan' : 'Create Plan'),
+      el('button', { class: 'btn primary', onclick: () => saveSync(existing) },
+        existing ? 'Save' : 'Create sync'),
       el('button', { class: 'btn ghost', onclick: showProjectOverview }, 'Cancel')),
-    el('div', { id: 'plan-error' })));
+    el('div', { id: 'sync-error' })));
 }
 
-/** Run a plan: one request to the source, one write to the destination.
+/** Run a sync: one request to the API, one write to the destination.
  *
  * Confirmed first, because it is the one action in Forge API that both
  * spends request budget against a provider AND writes to somebody's warehouse.
  */
-async function runPlan(pl) {
+async function runSync(sy) {
   const mode = confirm(
-    `Run "${pl.name}"?\n\n`
-    + `This sends a real request to ${pl.source.api_id || 'the source'} and writes `
-    + `the result into ${pl.destination_table || 'the destination table'}.\n\n`
+    `Run "${sy.name}"?\n\n`
+    + `This sends a real request to ${sy.api_id || 'the API'} and writes `
+    + `the result into ${sy.destination_table || 'the destination table'}.\n\n`
     + 'OK = replace (truncate the table first)\n'
     + 'Cancel = append (add to what is there)')
     ? 'replace' : 'append';
 
-  const box = $('#plan-run');
-  if (box) box.replaceChildren(el('p', { class: 'muted' }, `Running ${pl.name}…`));
+  const box = $('#sync-run');
+  if (box) box.replaceChildren(el('p', { class: 'muted' }, `Running ${sy.name}…`));
   try {
-    const r = await post(`/api/projects/${S.projectId}/plans/${pl.id}/run`, { mode });
+    const r = await post(`/api/projects/${S.projectId}/syncs/${sy.id}/run`, { mode });
     const load = r.load;
     if (box) {
       box.replaceChildren(el('div', { class: `banner ${load.loaded ? 'ok' : 'warn'}` },
-        el('b', {}, `${pl.name}: ${load.status}`),
+        el('b', {}, `${sy.name}: ${load.status}`),
         load.detail,
         el('div', { class: 'field-note mono' },
-          `${load.rows_offered} record(s) extracted at ${pl.record_path} · `
+          `${load.rows_offered} record(s) extracted at ${sy.record_path} · `
           + `${load.rows_loaded} written · mode ${load.mode} · run ${r.run_id}`)));
     }
   } catch (e) {
     if (box) {
       box.replaceChildren(el('div', { class: 'banner warn' },
-        el('b', {}, 'The plan did not run'), e.message));
+        el('b', {}, 'The sync did not run'), e.message));
     }
   }
 }
 
-async function savePlan(existing) {
-  const d = S.planDraft;
+async function saveSync(existing) {
+  const d = S.syncDraft;
   const body = {
     name: d.name,
-    saved_request_id: d.saved_request_id,
     destination_id: d.destination_id || null,
     record_path: d.record_path || null,
     destination_table: d.destination_table || null,
   };
   try {
     if (existing) {
-      await api(`/api/projects/${S.projectId}/plans/${existing.id}`, {
+      await api(`/api/projects/${S.projectId}/syncs/${existing.id}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
     } else {
-      await post(`/api/projects/${S.projectId}/plans`, body);
+      if (!d.endpoint_id) throw new Error('choose the endpoint this sync calls');
+      await post(`/api/projects/${S.projectId}/syncs`,
+        { ...body, api_id: d.api_id, endpoint_id: d.endpoint_id });
     }
     S.project = await api(`/api/projects/${S.projectId}`);
+    S.projectTab = 'syncs';
     showProjectOverview();
-    toast(`Plan "${d.name}" saved.`);
+    toast(`Sync "${d.name}" saved${d.destination_id ? '' : ' as a draft: no destination yet'}.`);
   } catch (e) {
-    $('#plan-error').replaceChildren(
+    $('#sync-error').replaceChildren(
       el('div', { class: 'banner warn' }, el('b', {}, 'Not saved'), e.message));
   }
 }
@@ -7946,8 +7970,8 @@ async function selectApi(apiId) {
   S.endpointId = null;
   S.targetId = null;
   S.detail = null;
-  S.savedRequestId = null;
-  S.savedRequestName = null;
+  S.syncId = null;
+  S.syncName = null;
   S.offset = 0;
   S.query = '';
   S.methods = new Set();
@@ -7989,8 +8013,8 @@ function crumbs() {
     c.append(' / ', el('span', { class: `method ${S.detail.operation.method}` },
       S.detail.operation.method), ' ', S.detail.operation.path);
   }
-  if (S.savedRequestName) {
-    c.append(' / ', el('span', { class: 'saved-chip' }, S.savedRequestName));
+  if (S.syncName) {
+    c.append(' / ', el('span', { class: 'saved-chip' }, S.syncName));
   }
 }
 
@@ -8324,11 +8348,11 @@ async function openEndpoint(endpointId, saved = null) {
   S.detail = await api(`/api/apis/${S.apiId}/endpoints/${endpointId}`
     + (q.toString() ? `?${q}` : ''));
 
-  // A saved request fills the caller layer and nothing else. Every value it
-  // does not mention is still resolved by the planner from the layers below,
-  // which is why an empty override set is a perfectly ordinary saved request.
-  S.savedRequestId = saved ? saved.id : null;
-  S.savedRequestName = saved ? saved.name : null;
+  // A sync fills the caller layer and nothing else. Every value it does not
+  // mention is still resolved by the planner from the layers below, which is
+  // why an empty override set is a perfectly ordinary sync.
+  S.syncId = saved ? saved.id : null;
+  S.syncName = saved ? saved.name : null;
   S.connectionId = saved ? (saved.connection_id || null) : null;
   S.values = saved ? { ...saved.parameters } : {};
   S.headers = saved
@@ -8342,7 +8366,7 @@ async function openEndpoint(endpointId, saved = null) {
   S.compareWith = null;
   S.tab = 'request';
   location.hash = S.projectId
-    ? (saved ? `#/p/${S.projectId}/r/${saved.id}`
+    ? (saved ? `#/p/${S.projectId}/s/${saved.id}`
       : `#/p/${S.projectId}/a/${S.apiId}/${endpointId}`)
     : `#/${S.apiId}/${endpointId}`;
   renderEndpoints();
@@ -8350,16 +8374,16 @@ async function openEndpoint(endpointId, saved = null) {
   crumbs();
 }
 
-/** Reopen a saved request: the same workspace, with the caller layer restored. */
-async function openSavedRequest(requestId) {
+/** Open a sync's call: the same workspace, with the caller layer restored. */
+async function openSync(syncId) {
   let saved;
   try {
-    saved = await api(`/api/projects/${S.projectId}/requests/${requestId}`);
+    saved = await api(`/api/projects/${S.projectId}/syncs/${syncId}`);
   } catch (e) { toast(e.message); return; }
 
   if (saved.state === 'api_missing' || saved.state === 'endpoint_missing') {
     // The intent survives; what it points at does not. Say so rather than
-    // opening an empty workspace or quietly dropping the saved request.
+    // opening an empty workspace or quietly dropping the sync.
     toast(saved.detail, { sticky: true });
     return;
   }
@@ -8794,24 +8818,25 @@ function requestTab(d) {
     // resolves the request and sends nothing, execute sends.
     el('button', { class: 'btn primary', ...gate('execute'), onclick: doExecute },
       'Execute'),
-    // Only inside a project: a saved request belongs to one, and there is
-    // nowhere to put it otherwise.
+    // Only inside a project: a sync belongs to one, and there is nowhere to
+    // put it otherwise.
     S.projectId
       ? el('button', { class: 'btn', onclick: () => doSave(false) },
-        S.savedRequestId ? 'Save' : 'Save Request')
+        S.syncId ? 'Save' : 'Save as sync')
       : null,
-    S.projectId && S.savedRequestId
+    S.projectId && S.syncId
       ? el('button', { class: 'btn ghost', onclick: () => doSave(true) }, 'Save as new')
       : null,
     el('span', { class: 'muted' },
       `runs: ${[...S.experiments].join(', ') || 'basic, shape'} · `
       + 'change the set on the Experiments tab'),
   ));
-  if (S.savedRequestId) {
+  if (S.syncId) {
     nodes.push(el('div', { class: 'field-note' },
-      'Editing saved request ', el('code', {}, S.savedRequestName),
+      'Editing sync ', el('code', {}, S.syncName),
       '. Only what you override is stored; everything else is resolved fresh '
       + 'from the specification, bench.yaml and the endpoint file on every preview. '
+      + 'Where it lands is set on the project\'s Syncs tab. '
       + 'Saving cannot change a run that has already been recorded.'));
   }
   nodes.push(el('div', { id: 'preview-box' }));
@@ -8903,9 +8928,9 @@ function inputFor(p) {
     : (isUnknown(p.default) ? '' : String(p.default));
 
   // The caller layer, which is empty until something fills it -- by typing, or
-  // by opening a saved request. It must be rendered, or a reopened saved
-  // request would show a blank box and send a value anyway, which is the one
-  // thing a request form must never do.
+  // by opening a sync. It must be rendered, or a reopened sync would show a
+  // blank box and send a value anyway, which is the one thing a request form
+  // must never do.
   //
   // Blank therefore means exactly one thing: nothing is overridden here, and
   // the placeholder beside it names the layer that will supply the value.
@@ -9253,38 +9278,50 @@ function payload() {
     // changes a value that is sent; a run that does not record who asked can
     // never be attributed afterwards, so it is recorded at the point of asking.
     project: S.projectId,
-    saved_request: S.savedRequestId,
+    sync: S.syncId,
     connection: S.connectionId,
   };
 }
 
-/** Persist the caller layer under a name. `asNew` forks instead of updating. */
+/** Persist the caller layer as a sync. `asNew` forks instead of updating.
+ *
+ *  A new sync lands in the project's destination when it has one, in a table
+ *  named after the endpoint; the record path waits for the person to confirm
+ *  it on the Syncs tab. Without a destination it is a draft, and the toast
+ *  says so. Updating sends the call only: where it lands is the Syncs tab's. */
 async function doSave(asNew) {
-  const suggested = asNew || !S.savedRequestName
-    ? (S.savedRequestName ? `${S.savedRequestName} copy` : S.detail.operation.path)
-    : S.savedRequestName;
-  const name = prompt('Name this request', suggested);
+  const suggested = asNew || !S.syncName
+    ? (S.syncName ? `${S.syncName} copy` : S.detail.operation.path)
+    : S.syncName;
+  const name = prompt('Name this sync', suggested);
   if (name === null) return;
-  if (!name.trim()) { toast('A saved request needs a name.'); return; }
+  if (!name.trim()) { toast('A sync needs a name.'); return; }
 
-  const body = {
-    name,
-    api_id: S.apiId,
-    endpoint_id: S.endpointId,
-    request: payload(),
-  };
+  const body = { name, request: payload() };
+  const updating = !asNew && S.syncId;
+  if (!updating) {
+    const p = S.project || {};
+    body.api_id = S.apiId;
+    body.endpoint_id = S.endpointId;
+    body.destination_id = (p.destination && p.destination.state !== 'missing')
+      ? p.destination.destination_id : null;
+    body.destination_table = S.endpointId.toLowerCase();
+  }
   try {
-    const saved = (!asNew && S.savedRequestId)
-      ? await api(`/api/projects/${S.projectId}/requests/${S.savedRequestId}`,
+    const saved = updating
+      ? await api(`/api/projects/${S.projectId}/syncs/${S.syncId}`,
         { method: 'PUT', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body) })
-      : await post(`/api/projects/${S.projectId}/requests`, body);
-    S.savedRequestId = saved.id;
-    S.savedRequestName = saved.name;
+      : await post(`/api/projects/${S.projectId}/syncs`, body);
+    S.syncId = saved.id;
+    S.syncName = saved.name;
     S.project = await api(`/api/projects/${S.projectId}`);
     const count = Object.keys(saved.parameters || {}).length;
-    toast(`Saved "${saved.name}" — `
-      + (count ? `${count} override(s) stored` : 'no overrides; it inherits every layer'));
+    toast(`Saved sync "${saved.name}" — `
+      + (count ? `${count} override(s) stored` : 'no overrides; it inherits every layer')
+      + (saved.draft ? '. A draft: choose where it lands on the Syncs tab.'
+        : (saved.ready_to_run ? '' : `. Needs ${saved.missing.join(', ')}.`)));
+    location.hash = `#/p/${S.projectId}/s/${saved.id}`;
     renderWorkspace();
     crumbs();
   } catch (e) {
@@ -9698,7 +9735,7 @@ async function loadHistory() {
  *   #/datasets                        saved queries
  *   #/p/<project>                     one project
  *   #/p/<project>/a/<api>[/<endpoint>]
- *   #/p/<project>/r/<saved request>
+ *   #/p/<project>/s/<sync>            a sync's call (and #/r/, its old spelling)
  *   #/<api>[/<endpoint>]              the library, and every link made before
  *                                     projects existed
  *
@@ -9823,8 +9860,8 @@ async function loadHistory() {
       if (parts[2] === 'a' && parts[3]) {
         await selectApi(parts[3]);
         if (parts[4]) await openEndpoint(parts[4]);
-      } else if (parts[2] === 'r' && parts[3]) {
-        await openSavedRequest(parts[3]);
+      } else if ((parts[2] === 's' || parts[2] === 'r') && parts[3]) {
+        await openSync(parts[3]);
       }
       return;
     }

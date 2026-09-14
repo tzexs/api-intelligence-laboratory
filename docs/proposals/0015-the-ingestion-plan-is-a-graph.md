@@ -9,10 +9,11 @@ response. Stage 5 (execution) is as designed below. The CasePortal example is on
 click on the tab ("Add the CasePortal example") as well as `bench db example-plan`. `bench db example-plan` seeds the CasePortal chain of Proposal
 0017 §4 so the panel has something real to draw. This proposal takes the name "ingestion plan" back:
 what carried it is a sync, and is called one in the interface, and the name is
-free for the thing it was always reaching for. In code the sync still answers
-to `Plan` / `IngestionPlan` and `/plans`; the graph lives in
-`lab/projects/ingestion.py`, in the `ingestion_plan` tables and under
-`/ingestion-plans`, and the rename of the sync is a change of its own.*
+free for the thing it was always reaching for. The rename of the sync was
+Proposal 0019 stage 1 (2026-09-14): the sync is `Sync`, table `sync`, route
+`/syncs`, and it absorbed the saved request; a step of kind `sync` runs one.
+The graph lives in `lab/projects/ingestion.py`, in the `ingestion_plan`
+tables and under `/ingestion-plans`, until 0019 stage 2 names it a task.*
 
 ---
 

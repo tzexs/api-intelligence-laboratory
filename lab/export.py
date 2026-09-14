@@ -62,7 +62,7 @@ What it holds:
 | `connections/` | how this workspace reaches a system, either direction |
 | `datasets/` | one saved query each, and the connection it runs on |
 | `secrets/` | credential references somebody wrote down. **Names, never values** |
-| `projects/` | one investigation each, with its requests and plans |
+| `projects/` | one investigation each, with its syncs |
 | `corpus/` | the APIs somebody added through the interface |
 
 The research corpus is deliberately not here. It is files in git, where it has
@@ -149,11 +149,7 @@ def export_workspace(
     for project_id in projects_mod.project_ids(records):
         projects_mod.export_project(records, target, project_id)
         report.record("projects")
-        report.record(
-            "saved requests",
-            len(projects_mod.load_requests(records, project_id).requests),
-        )
-        report.record("plans", len(projects_mod.load_plans(records, project_id).plans))
+        report.record("syncs", len(projects_mod.load_syncs(records, project_id).syncs))
         report.record(
             "ingestion plans",
             len(ingestion_mod.load_ingestion_plans(records, project_id).plans),

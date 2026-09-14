@@ -7,11 +7,11 @@ container that holds an ordered set of steps. Everything else a plan names is
 already a row somewhere -- a saved request, a dataset, a connection -- and a
 plan points at it rather than copying it.
 
-A word about the word. ``lab.projects.model.IngestionPlan`` and the ``plan``
-table are a *sync*: one source, one destination, one call, and the owner calls
-it one. The proposal takes the name "ingestion plan" back for the thing here.
-The sync keeps its class name and its ``/plans`` route until it is renamed in a
-change of its own, so this module says "plan" and means the graph.
+A word about the word. Proposal 0015 took the name "ingestion plan" back for
+the thing here, and Proposal 0019 §3.2 calls it a *task*: an ordered chain of
+syncs. The rename is a change of its own (0019 stage 2), so this module still
+says "plan" and means the chain. A ``sync`` step runs one of the project's
+syncs -- the call, since 0019 stage 1; before it, a saved request.
 
 Three constraints are the design, and all three are enforced in the model so a
 plan that violates them cannot be built, loaded or posted:
@@ -51,7 +51,7 @@ from lab.projects.registry import (
     _check_id,
     _connection_id,
     _dump,
-    _find_request,
+    _find_sync,
     _project_or_refuse,
     _unique_id,
     _write,
@@ -61,17 +61,17 @@ from lab.projects.registry import (
 #: Where an export puts them, beside ``requests/`` and ``plans/`` (the syncs).
 INGESTION_PLANS_DIRNAME = "ingestion-plans"
 
-REQUEST = "request"
+SYNC = "sync"
 DATASET = "dataset"
 WRITE = "write"
-StepKind = Literal["request", "dataset", "write"]
+StepKind = Literal["sync", "dataset", "write"]
 
 HEADER = f"""\
 # An ingestion plan: ordered steps, and the values that flow between them.
 #
 {EXPORT_ONLY}
-# Every step names something this project already holds -- a saved request, a
-# dataset or a connection -- and copies nothing from it. `for_each` is a record
+# Every step names something this project already holds -- a sync, a dataset
+# or a connection -- and copies nothing from it. `for_each` is a record
 # path in the previous step's output; a binding carries a field of an earlier
 # step's output into a parameter of this one. Earlier only: the order is the
 # graph.
@@ -270,16 +270,14 @@ def _dataset_id(session: Any, workspace_id: int, key: str) -> int | None:
 def _refuse_dangling(session: Any, workspace_id: int, project_row: Any, plan: Plan) -> None:
     """A step whose target does not exist is refused at write time.
 
-    The same rule ``create_plan`` applies to a sync's source: a plan that names
-    something absent could never resolve into anything, and accepting it moves
+    A plan that names something absent could never resolve into anything, and accepting it moves
     the failure from the moment somebody can fix it to some later read. What
     *can* dangle is a target deleted afterwards -- that is a state to render.
     """
     for step in plan.steps:
-        if step.kind == REQUEST and _find_request(session, project_row, step.runs) is None:
+        if step.kind == SYNC and _find_sync(session, project_row, step.runs) is None:
             raise ProjectError(
-                f"step {step.id!r} runs saved request {step.runs!r}, which is not in "
-                f"this project"
+                f"step {step.id!r} runs sync {step.runs!r}, which is not in this project"
             )
         if step.kind == DATASET and _dataset_id(session, workspace_id, step.runs) is None:
             raise ProjectError(
@@ -308,13 +306,13 @@ def _apply(session: Any, workspace_id: int, row: Any, plan: Plan, project_row: A
     row.steps = []
     session.flush()
     for position, step in enumerate(plan.steps):
-        source = _find_request(session, project_row, step.runs) if step.kind == REQUEST else None
+        source = _find_sync(session, project_row, step.runs) if step.kind == SYNC else None
         row.steps.append(IngestionStep(
             step_key=step.id,
             position=position,
             kind=step.kind,
             runs_key=step.runs,
-            saved_request_id=getattr(source, "id", None),
+            sync_id=getattr(source, "id", None),
             dataset_id=(
                 _dataset_id(session, workspace_id, step.runs) if step.kind == DATASET else None
             ),
@@ -512,23 +510,23 @@ EXAMPLE_API = "case_portal"
 
 
 def seed_case_portal(records: Records, project_id: str) -> Plan:
-    """Two saved requests and one plan: search once, detail per record.
+    """Two syncs and one plan: search once, detail per record.
 
     Seeds into an existing project, so the button on the Ingestion Plan tab
     and ``bench db example-plan`` make the same thing. The API itself is not
     created here; a reference that dangles is a state the screen renders.
     """
-    from lab.projects.model import SavedRequest  # noqa: PLC0415
-    from lab.projects.registry import create_request  # noqa: PLC0415
+    from lab.projects.model import Sync  # noqa: PLC0415
+    from lab.projects.registry import create_sync  # noqa: PLC0415
 
-    search = create_request(records, project_id, SavedRequest(
+    search = create_sync(records, project_id, Sync(
         id="pending", name="Search civil litigation",
         description="Step 1: one page of the search. The response carries "
                     "responseData[].civilLawsuitId, which step 2 loops over.",
         api_id=EXAMPLE_API, endpoint_id="post__api_1_search_civil_litigation",
         parameters={"Page": 1, "PageSize": 20, "SortBy": "FiledAt", "SortOrder": "desc"},
     ))
-    detail = create_request(records, project_id, SavedRequest(
+    detail = create_sync(records, project_id, Sync(
         id="pending", name="Civil lawsuit detail",
         description="Step 2: one case, by the id the search returned. The same id "
                     "also serves /docket-entries, /complaint-file and /trackers.",
@@ -543,10 +541,10 @@ def seed_case_portal(records: Records, project_id: str) -> Plan:
                     "real limit: step 1 is a POST that reads, and Forge API sends only "
                     "read methods to a production API.",
         steps=(
-            Step(id="search", kind=REQUEST, runs=search.id,
+            Step(id="search", kind=SYNC, runs=search.id,
                  note="runs once; pagination is a loop of its own"),
             Step(
-                id="detail", kind=REQUEST, runs=detail.id,
+                id="detail", kind=SYNC, runs=detail.id,
                 for_each="$.responseData[]",
                 bindings=(Binding(
                     into="civilLawsuitId", from_step="search",
@@ -564,7 +562,7 @@ __all__ = [
     "DATASET",
     "HEADER",
     "INGESTION_PLANS_DIRNAME",
-    "REQUEST",
+    "SYNC",
     "WRITE",
     "Binding",
     "LoadedIngestionPlans",

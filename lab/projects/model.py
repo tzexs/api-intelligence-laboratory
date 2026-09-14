@@ -1,13 +1,13 @@
-"""Project and Saved Request: the user's side of Forge API.
+"""Project and Sync: the user's side of Forge API.
 
 Everything in ``corpus/`` answers "what is this API?". Nothing here does. A
-project is an organisational unit a person created, and a saved request is one
-question that person wants to ask -- neither is a fact about a provider, and
+project is an organisational unit a person created, and a sync is one call
+that person wants made and landed -- neither is a fact about a provider, and
 neither may become one.
 
 The rule the whole module rests on:
 
-    A Saved Request is the planner's ``caller`` layer, persisted.
+    A Sync is the planner's ``caller`` layer, persisted, plus where it lands.
 
 ``lab.bench.plan`` resolves a request through five layers, lowest first::
 
@@ -15,19 +15,24 @@ The rule the whole module rests on:
 
 The first four are global: they live in the corpus, they describe the API, and
 they are shared by every project. The fifth is the engineer, and until now it
-existed only for the duration of one HTTP call. A :class:`SavedRequest` stores
-*that layer and only that layer*, so:
+existed only for the duration of one HTTP call. A :class:`Sync` stores *that
+layer and only that layer* of the call, so:
 
 - the endpoint definition is never duplicated -- only pointed at;
-- a default corrected in ``bench.yaml`` immediately corrects every saved
-  request that relied on it, instead of leaving stale copies behind;
-- ``parameters: {}`` is a completely valid saved request. Elexon already pins
+- a default corrected in ``bench.yaml`` immediately corrects every sync that
+  relied on it, instead of leaving stale copies behind;
+- ``parameters: {}`` is a completely valid sync. Elexon already pins
   ``format: json`` in ``bench.yaml``, so "Current Generation in JSON" overrides
   nothing at all and its whole value is the name and the pointer.
 
-What a saved request cannot hold is enforced structurally rather than by
-convention. ``extra="forbid"`` means a key the model does not declare fails at
-load, loudly:
+Beside the call, a sync holds where its records land: the destination, the
+table and the record path (Proposal 0019 §3.1). Until 0019 those were a second
+row -- the "plan", called a sync in the interface -- pointing at a first row
+called a saved request. One act, two halves; now one row.
+
+What a sync cannot hold is enforced structurally rather than by convention.
+``extra="forbid"`` means a key the model does not declare fails at load,
+loudly:
 
 - there is no field a secret value could occupy;
 - ``secret_ref`` is deliberately absent -- the reference belongs to the API or
@@ -134,19 +139,37 @@ class DateWindow(BaseModel):
         return self.start is None and self.end is None
 
 
-class SavedRequest(BaseModel):
-    """One question a person wants to ask an endpoint. The ``caller`` layer.
+class Sync(BaseModel):
+    """One call a person wants made, and where its records land.
 
-    Three pointers and a delta. The pointers (``api_id``, ``endpoint_id``,
-    ``target_id``) address global configuration; everything else is what this
-    person chose. Nothing here describes the API: no method, no path, no URL, no
-    base URL, no parameter schema, no constraint, no credential.
+    Three pointers, a delta, and a landing. The pointers (``api_id``,
+    ``endpoint_id``, ``target_id``) address global configuration; the delta is
+    what this person chose for the call; the landing (``destination_id``,
+    ``destination_table``, ``record_path``) is where the records go. Nothing
+    here describes the API: no method, no path, no URL, no base URL, no
+    parameter schema, no constraint, no credential.
 
     ``target_id: None`` means "the API's own configuration", explicitly. It is
     never a request to inherit a default from somewhere else -- a silent
     inherited target would send a partner's request to a different host with a
     different credential, which is the one degradation this model must not
     permit.
+
+    ``destination_id: None`` is a real state: a draft. A sync saved from the
+    endpoint page before anybody said which table is exactly that, and the
+    interface says so rather than hiding it.
+
+    ``record_path`` is deliberately an opaque string. Phases 3.2 to 3.7
+    measured, on real APIs, that structure, documentation, repeated
+    observation, containment and identifier evidence together still do not
+    identify which record candidate a person wants, so this field records
+    **what the user confirmed**, not what Forge API concluded, and nothing here
+    validates it against a candidate list. ``None`` means the decision has not
+    been made yet.
+
+    What is deliberately absent: no schedule, no write mode, no column mapping,
+    no run history. A sync can be created, read, pointed at a destination and
+    run once by hand; running it unattended is not part of this model.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -170,16 +193,36 @@ class SavedRequest(BaseModel):
     date_window: DateWindow = Field(default_factory=DateWindow)
     experiments: tuple[str, ...] = DEFAULT_EXPERIMENTS
     experiment_config: dict[str, dict[str, Any]] = Field(default_factory=dict)
-    #: Which ``api`` connection this request calls through, by id (Proposal
-    #: 0018 §3.1). Connections are workspace-level and owned by nobody, so this
-    #: is a reference out of the project rather than into it -- and the same
-    #: connection answers requests in any number of projects without being
+    #: Which ``api`` connection this call presents, by id (Proposal 0018
+    #: §3.1). Connections are workspace-level and owned by nobody, so this is
+    #: a reference out of the project rather than into it -- and the same
+    #: connection answers calls in any number of projects without being
     #: copied.
     #:
     #: ``None`` means none was chosen, and the API's own configuration acts
     #: exactly as it did before credentials could be selected. An explicit
     #: selection, never inherited and never defaulted: two states, not a chain.
     connection_id: str | None = None
+
+    # -- where the records land ---------------------------------------------
+    #: The destination, by workspace connection id. ``None`` is a draft.
+    destination_id: str | None = None
+    #: The record location the user confirmed, in ``lab.core.paths`` notation.
+    #: A person's decision, not a derived one. See the class docstring.
+    #:
+    #: Was ``dataset_path`` until the ``dataset`` table gave the word a second,
+    #: unrelated meaning. A file written under the old name still loads --
+    #: that is the alias -- and is written back under this one.
+    record_path: str | None = Field(
+        default=None, validation_alias=AliasChoices("record_path", "dataset_path")
+    )
+    #: Where the records land in the destination. A property of *this sync*,
+    #: not of the warehouse: two syncs writing to one Snowflake account write
+    #: to two different tables, so putting it on the destination would force
+    #: them to collide. Still not destination *configuration* -- no account,
+    #: no credential, just the name of the thing this sync fills.
+    destination_table: str | None = None
+    notes: str | None = None
 
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
@@ -190,16 +233,21 @@ class SavedRequest(BaseModel):
         """A credential can never be persisted here, not even by hand.
 
         Forge API already refuses these names from the browser. Checking
-        again at load closes the file-editing path: a saved request is a
-        committed, shareable artifact, and one carrying a bearer token would put
-        a secret in the repository through a door nobody watched.
+        again at load closes the file-editing path: a sync is a committed,
+        shareable artifact, and one carrying a bearer token would put a
+        secret in the repository through a door nobody watched.
         """
         for name in value:
             if (reason := credential_header_reason(name)) is not None:
                 raise ValueError(reason)
         return value
 
-    def touched(self, **updates: Any) -> SavedRequest:
+    @property
+    def lands(self) -> bool:
+        """Whether a destination has been chosen. The opposite of a draft."""
+        return self.destination_id is not None
+
+    def touched(self, **updates: Any) -> Sync:
         """A copy with ``updated_at`` moved. Ids and timestamps are not editable."""
         return self.model_copy(update={**updates, "updated_at": now()})
 
@@ -404,71 +452,3 @@ class Project(BaseModel):
                 "updated_at": now(),
             }
         )
-
-
-class IngestionPlan(BaseModel):
-    """A source, a destination, and the thing a person decided to move.
-
-    Two references and one decision, and it is worth being precise about which
-    is which.
-
-    The **references** are ``saved_request_id`` and ``destination_id``. Neither
-    configuration is copied here: what to call lives in the saved request, where
-    to write lives in ``destinations/<id>.yaml``, and this plan owns only the
-    association between them. Duplicating either would give a plan a private
-    answer to a question the project has already answered, and the two would
-    drift.
-
-    The **decision** is ``record_path``, and it is deliberately an opaque
-    string. Phases 3.2 to 3.7 measured, on real APIs, that structure,
-    documentation, repeated observation, containment and identifier evidence
-    together still do not identify which record candidate a person wants: Open
-    Charge Map's ``/poi`` offers charging locations and their connectors, both
-    documented, both stable, and which one is correct depends on what the
-    customer is building. So this field records **what the user confirmed**, not
-    what Forge API concluded, and nothing here validates it against a
-    candidate list. ``None`` means the decision has not been made yet.
-
-    What is deliberately absent: no schedule, no write mode, no column mapping,
-    no run history, no execution. This plan can be created, read and pointed at
-    a destination. Running it is not part of this model.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    id: str
-    name: str
-    description: str | None = None
-
-    #: The source: a saved request in this same project. The API, endpoint,
-    #: target and auth profile all resolve through it rather than being repeated.
-    saved_request_id: str
-
-    #: The destination, by workspace id. ``None`` is a real state -- a plan whose
-    #: source is settled and whose destination is not is exactly what the create
-    #: flow produces before the last step.
-    destination_id: str | None = None
-
-    #: The record location the user confirmed, in ``lab.core.paths`` notation.
-    #: A person's decision, not a derived one. See the class docstring.
-    #:
-    #: Was ``dataset_path`` until the ``dataset`` table gave the word a second,
-    #: unrelated meaning. A plan file written under the old name still loads —
-    #: that is the alias — and is written back under this one.
-    record_path: str | None = Field(
-        default=None, validation_alias=AliasChoices("record_path", "dataset_path")
-    )
-
-    #: Where the records land in the destination. A property of *this plan*, not
-    #: of the warehouse: two plans writing to one Snowflake account write to two
-    #: different tables, so putting it on the destination would force them to
-    #: collide. Still not destination *configuration* -- no account, no
-    #: credential, just the name of the thing this plan fills.
-    destination_table: str | None = None
-
-    notes: str | None = None
-    created_at: datetime = Field(default_factory=now)
-    updated_at: datetime = Field(default_factory=now)
-
-    def touched(self, **updates: Any) -> IngestionPlan:
-        return self.model_copy(update={**updates, "updated_at": now()})

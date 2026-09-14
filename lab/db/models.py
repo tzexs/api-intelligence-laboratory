@@ -819,10 +819,7 @@ class Project(Attributed, Row):
     destinations: Mapped[list[ProjectDestination]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
     )
-    saved_requests: Mapped[list[SavedRequest]] = relationship(
-        back_populates="project", cascade="all, delete-orphan"
-    )
-    plans: Mapped[list[Plan]] = relationship(
+    syncs: Mapped[list[Sync]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
     )
     ingestion_plans: Mapped[list[IngestionPlan]] = relationship(
@@ -888,37 +885,43 @@ class ProjectDestination(Row):
     )
 
 
-class SavedRequest(Attributed, Row):
-    """The caller layer, persisted. Never a snapshot of the endpoint.
+class Sync(Attributed, Row):
+    """One call a person wants made, and where its records land. Never a
+    snapshot of the endpoint.
 
-    Three pointers and a delta, and the pointers are strings first: ``api_key``,
-    ``endpoint_key``, ``target_key`` and ``connection_key`` are what the
-    request *says*, and the two ids beside them are what the database could
-    resolve those to. A pointer whose target has left the corpus keeps its
-    string and loses its id, which is the state the interface renders as
-    ``missing`` rather than dropping the request.
+    Three pointers, a delta and a landing (Proposal 0019 §3.1), and the
+    pointers are strings first: ``api_key``, ``endpoint_key``, ``target_key``,
+    ``connection_key`` and ``destination_key`` are what the sync *says*, and
+    the ids beside them are what the database could resolve those to. A
+    pointer whose target has left the corpus keeps its string and loses its
+    id, which is the state the interface renders as ``missing`` rather than
+    dropping the sync.
+
+    Until 0019 this was two tables: ``saved_request`` (the call) and ``plan``
+    (the landing, pointing at a request). ``destination_key`` may be NULL,
+    because a sync with no destination chosen yet is an ordinary draft.
     """
 
-    __tablename__ = "saved_request"
+    __tablename__ = "sync"
 
     project_id: Mapped[int] = mapped_column(
         BigId, ForeignKey("project.id", ondelete="CASCADE")
     )
+    sync_key: Mapped[str] = mapped_column(String(120))
+    name: Mapped[str] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # -- the call -----------------------------------------------------------
+    api_key: Mapped[str] = mapped_column(String(80))
+    endpoint_key: Mapped[str] = mapped_column(String(160))
     endpoint_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("endpoint.id", ondelete="SET NULL"), nullable=True
     )
-    request_key: Mapped[str] = mapped_column(String(120))
-    name: Mapped[str] = mapped_column(Text)
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    api_key: Mapped[str] = mapped_column(String(80))
-    endpoint_key: Mapped[str] = mapped_column(String(160))
-    #: The target the request pinned, by id. NULL means the API's own
+    #: The target the call pinned, by id. NULL means the API's own
     #: configuration, explicitly -- never "inherit a default from somewhere".
     target_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    #: The ``api`` connection this request calls through (Proposal 0018 §3.1):
-    #: what it *says*, and what that resolved to. This was ``auth_profile_key``
-    #: and ``auth_profile_id`` until stage 5 turned every profile into an api
-    #: connection and rewrote the requests that named one.
+    #: The ``api`` connection this call presents (Proposal 0018 §3.1): what it
+    #: *says*, and what that resolved to.
     connection_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
     connection_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("connection.id", ondelete="SET NULL"), nullable=True
@@ -932,38 +935,8 @@ class SavedRequest(Attributed, Row):
     date_window: Mapped[dict | None] = mapped_column(Json, nullable=True)
     experiments: Mapped[list | None] = mapped_column(Json, nullable=True)
     experiment_config: Mapped[dict | None] = mapped_column(Json, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
-    project: Mapped[Project] = relationship(back_populates="saved_requests")
-
-    __table_args__ = (
-        UniqueConstraint("project_id", "request_key", name="uq_saved_request_key"),
-    )
-
-
-class Plan(Attributed, Row):
-    """A source, a destination, and the decision a person confirmed.
-
-    Two references and one decision, and the references are strings first for
-    the reason ``saved_request`` gives. ``saved_request_key`` is required --
-    a plan whose source is unknown could never resolve into anything, and the
-    registry refuses one at creation -- while ``destination_key`` may be NULL,
-    because a plan with no destination chosen yet is an ordinary draft.
-    """
-
-    __tablename__ = "plan"
-
-    project_id: Mapped[int] = mapped_column(
-        BigId, ForeignKey("project.id", ondelete="CASCADE")
-    )
-    plan_key: Mapped[str] = mapped_column(String(120))
-    name: Mapped[str] = mapped_column(Text)
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    saved_request_key: Mapped[str] = mapped_column(String(120))
-    saved_request_id: Mapped[int | None] = mapped_column(
-        BigId, ForeignKey("saved_request.id", ondelete="SET NULL"), nullable=True
-    )
+    # -- the landing --------------------------------------------------------
     destination_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
     destination_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("connection.id", ondelete="SET NULL"), nullable=True
@@ -974,34 +947,32 @@ class Plan(Attributed, Row):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
-    project: Mapped[Project] = relationship(back_populates="plans")
+    project: Mapped[Project] = relationship(back_populates="syncs")
 
-    __table_args__ = (UniqueConstraint("project_id", "plan_key", name="uq_plan_key"),)
+    __table_args__ = (UniqueConstraint("project_id", "sync_key", name="uq_sync_key"),)
 
 
 #: What a step runs. Closed, because each kind resolves through a different
 #: table and a fourth would need a fourth column here, not a string.
-STEP_REQUEST = "request"
+STEP_SYNC = "sync"
 STEP_DATASET = "dataset"
 STEP_WRITE = "write"
-STEP_KINDS: tuple[str, ...] = (STEP_REQUEST, STEP_DATASET, STEP_WRITE)
+STEP_KINDS: tuple[str, ...] = (STEP_SYNC, STEP_DATASET, STEP_WRITE)
 
 
 class IngestionPlan(Attributed, Row):
     """A project's ordered steps, and the values that flow between them.
 
-    Proposal 0015, stage 1. Not the ``plan`` table above: that row is a
-    *sync* -- one source, one destination, one call -- and keeps its name in
-    the schema and its ``/plans`` route until it is renamed in a change of its
-    own. This is the thing the owner calls an ingestion plan: a step runs
-    something the project already holds, a later step may run once per record
-    of the one before it, and a binding carries a field of one step's output
-    into a parameter of another's.
+    Proposal 0015, stage 1: a step runs something the project already holds,
+    a later step may run once per record of the one before it, and a binding
+    carries a field of one step's output into a parameter of another's.
+    Proposal 0019 calls this a *task* and gives it that name in a change of
+    its own; here it still answers to the name it was created under.
 
     Nothing about an API, a query or a warehouse is copied here. A step names a
-    saved request, a dataset or a connection by key, and the id beside the key
-    is what the database could resolve it to -- NULL when the thing named
-    leaves, which is a state to render and not a reason to delete the plan.
+    sync, a dataset or a connection by key, and the id beside the key is what
+    the database could resolve it to -- NULL when the thing named leaves,
+    which is a state to render and not a reason to delete the plan.
     """
 
     __tablename__ = "ingestion_plan"
@@ -1053,8 +1024,8 @@ class IngestionStep(Row):
     #: What the step says it runs: a saved request key, a dataset key or a
     #: connection key, depending on ``kind``.
     runs_key: Mapped[str] = mapped_column(String(120))
-    saved_request_id: Mapped[int | None] = mapped_column(
-        BigId, ForeignKey("saved_request.id", ondelete="SET NULL"), nullable=True
+    sync_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("sync.id", ondelete="SET NULL"), nullable=True
     )
     dataset_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("dataset.id", ondelete="SET NULL"), nullable=True
@@ -1075,7 +1046,7 @@ class IngestionStep(Row):
         UniqueConstraint("plan_id", "step_key", name="uq_ingestion_step_key"),
         UniqueConstraint("plan_id", "position", name="uq_ingestion_step_position"),
         CheckConstraint(
-            "kind in ('request', 'dataset', 'write')", name="ck_ingestion_step_kind"
+            "kind in ('sync', 'dataset', 'write')", name="ck_ingestion_step_kind"
         ),
     )
 
@@ -1130,12 +1101,13 @@ class Run(Row):
         BigId, ForeignKey("project.id", ondelete="SET NULL"), nullable=True
     )
     project_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    saved_request_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
-    #: Which plan asked for it, when one did. A key rather than a foreign key,
-    #: for the same reason `saved_request_key` is: a run has to outlive the plan
-    #: that caused it. It is also what lets a *queued* run be executed later —
-    #: the queue carries an id, and the row has to say what to do with it.
-    plan_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    #: Which sync this run is from or for, when one is. A key rather than a
+    #: foreign key: a run has to outlive the sync that caused it. It is also
+    #: what lets a *queued* run be executed later — the queue carries an id,
+    #: and the row has to say what to do with it. Was two columns until 0019:
+    #: `saved_request_key` (the call it was made from) and `plan_key` (the
+    #: sync the queue should run); one thing now, so one column.
+    sync_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
     user_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
     )
