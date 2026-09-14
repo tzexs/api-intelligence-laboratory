@@ -927,3 +927,150 @@ def test_the_0019_revision_folds_the_saved_request_into_the_sync(root: Path):
         ).one()
         assert tuple(run) == ("nightly", "nightly")
     engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# 0019 stage 2: a project calls an API through a connection it imported
+# ---------------------------------------------------------------------------
+
+
+def _stage_2_tables():
+    """The columns the stage-2 test writes and reads, typed."""
+    import sqlalchemy as sa
+
+    id_ = sa.Integer
+    stamp = sa.DateTime(timezone=True)
+    base = _typed_tables()
+    return {
+        **base,
+        "api": sa.table(
+            "api", sa.column("id", id_), sa.column("workspace_id", id_),
+            sa.column("api_key", sa.String), sa.column("origin", sa.String),
+            sa.column("name", sa.Text), sa.column("base_url", sa.Text),
+            sa.column("auth_mode", sa.String), sa.column("auth_required", sa.Boolean),
+            sa.column("library_state", sa.String),
+            sa.column("created_at", stamp), sa.column("updated_at", stamp),
+        ),
+        "project_api": sa.table(
+            "project_api", sa.column("id", id_), sa.column("project_id", id_),
+            sa.column("api_key", sa.String), sa.column("api_id", id_),
+            sa.column("connection_key", sa.String), sa.column("connection_id", id_),
+            sa.column("added_at", stamp),
+        ),
+    }
+
+
+def _before_stage_2(url: str) -> None:
+    """Every shape a membership could be in the day before 0019 stage 2.
+
+    Project 2 calls four APIs: ``open`` declares no authentication and the
+    workspace has no connection for it; ``keyed`` declares a key and has none;
+    ``two`` has two connections; ``lone`` has one. Two syncs have no
+    connection: one calls ``lone``, one calls ``keyed``.
+    """
+    from datetime import UTC, datetime
+
+    tables = _stage_2_tables()
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    engine = engine_for(url=url)
+    with engine.begin() as connection:
+        connection.execute(tables["organisation"].insert().values(
+            id=1, name="Acme", slug="acme", created_at=at))
+        connection.execute(tables["workspace"].insert().values(
+            id=7, organisation_id=1, name="Lab", slug="acme-lab", created_at=at))
+        connection.execute(tables["project"].insert().values(
+            id=2, workspace_id=7, project_key="rent-roll", name="Rent roll",
+            status="active", created_at=at, updated_at=at))
+        for n, (key, mode) in enumerate(
+            [("open", "none"), ("keyed", "api_key_query"), ("two", "none"), ("lone", "none")],
+            start=1,
+        ):
+            connection.execute(tables["api"].insert().values(
+                id=n, workspace_id=7, api_key=key, origin="corpus", name=f"{key.title()} API",
+                base_url=f"https://{key}.invalid", auth_mode=mode, auth_required=False,
+                library_state="personal", created_at=at, updated_at=at))
+        for n, (key, api) in enumerate(
+            [("two-a", "two"), ("two-b", "two"), ("lone-key", "lone")], start=5
+        ):
+            connection.execute(tables["connection"].insert().values(
+                id=n, workspace_id=7, connection_key=key, name=key, direction="api",
+                type="api", config={"api": api, "auth": "none"}, created_at=at,
+                updated_at=at))
+        for n, key in enumerate(["open", "keyed", "two", "lone"], start=10):
+            connection.execute(tables["project_api"].insert().values(
+                id=n, project_id=2, api_key=key, api_id=n - 9, added_at=at))
+        for n, (key, api) in enumerate([("s1", "lone"), ("s2", "keyed")], start=20):
+            connection.execute(tables["sync"].insert().values(
+                id=n, project_id=2, sync_key=key, name=key, api_key=api,
+                endpoint_key="get__x", parameters={}, experiments=["basic"],
+                created_at=at, updated_at=at))
+    engine.dispose()
+
+
+def test_the_0019_stage_2_revision_gives_every_membership_a_connection_it_can(root: Path):
+    """The workspace's connection when there is one; the first by key when
+    there are several; a `none` connection made and named after an API that
+    declares no authentication; nothing guessed for one that declares a key.
+    A sync without a connection takes its project's. Then the way back: one
+    membership per (project, API) again, the first by key kept.
+    """
+    import sqlalchemy as sa
+
+    from lab.db.migrate import downgrade
+
+    url = f"sqlite:///{(root / 'before-stage-2.sqlite3').resolve()}"
+    upgrade(url, "1541d6ab67e4")
+    _before_stage_2(url)
+    upgrade(url, "head")
+
+    tables = _stage_2_tables()
+    member_t, conn_t, sync_t = tables["project_api"], tables["connection"], tables["sync"]
+    engine = engine_for(url=url)
+    with engine.connect() as connection:
+        members = {
+            row["api_key"]: row for row in connection.execute(
+                sa.select(member_t.c.api_key, member_t.c.connection_key, member_t.c.connection_id)
+            ).mappings().all()
+        }
+        assert members["lone"]["connection_key"] == "lone-key"
+        assert members["lone"]["connection_id"] == 7
+        assert members["two"]["connection_key"] == "two-a"
+        assert members["keyed"]["connection_key"] is None
+        assert members["keyed"]["connection_id"] is None
+        assert members["open"]["connection_key"] == "open"
+        made = connection.execute(
+            sa.select(conn_t.c.name, conn_t.c.direction, conn_t.c.type, conn_t.c.config)
+            .where(conn_t.c.connection_key == "open")
+        ).mappings().one()
+        assert (made["name"], made["direction"], made["type"]) == ("Open API", "api", "api")
+        assert made["config"] == {"api": "open", "auth": "none"}
+
+        syncs = {
+            row["sync_key"]: row["connection_key"] for row in connection.execute(
+                sa.select(sync_t.c.sync_key, sync_t.c.connection_key)
+            ).mappings()
+        }
+        assert syncs == {"s1": "lone-key", "s2": None}
+
+        # A second connection for one API is a second membership.
+        from datetime import UTC, datetime
+
+        connection.execute(member_t.insert().values(
+            id=30, project_id=2, api_key="two", api_id=3, connection_key="two-b",
+            connection_id=6, added_at=datetime(2026, 1, 2, tzinfo=UTC)))
+        connection.commit()
+    names = {c["name"] for c in inspect(engine).get_unique_constraints("project_api")}
+    assert names == {"uq_project_api_connection"}
+    engine.dispose()
+
+    downgrade(url, "1541d6ab67e4")
+    engine = engine_for(url=url)
+    columns = {c["name"] for c in inspect(engine).get_columns("project_api")}
+    assert not {"connection_key", "connection_id"} & columns
+    with engine.connect() as connection:
+        of_two = connection.execute(text(
+            "SELECT count(*) FROM project_api WHERE api_key = 'two'")).scalar()
+        assert of_two == 1
+    names = {c["name"] for c in inspect(engine).get_unique_constraints("project_api")}
+    assert names == {"uq_project_api_key"}
+    engine.dispose()

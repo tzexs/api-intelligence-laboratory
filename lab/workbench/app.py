@@ -158,9 +158,16 @@ class ProjectPayload(BaseModel):
 
 
 class MemberPayload(BaseModel):
-    """Adding an API to a project: a reference by corpus id, and nothing else."""
+    """Adding to a project what it calls an API through (0019 §3.5).
 
-    api_id: str
+    ``connection_id`` names an api connection: the API is the connection's.
+    ``api_id`` alone is the library's *add* button: the service finds or
+    makes the connection, or adds the membership as one still needing a
+    connection, and says which. A reference either way; nothing is copied.
+    """
+
+    connection_id: str | None = None
+    api_id: str | None = None
 
 
 class AnalyzePayload(BaseModel):
@@ -578,6 +585,9 @@ class SyncPayload(BaseModel):
     api_id: str | None = None
     endpoint_id: str | None = None
     request: RunPayload | None = None
+    #: Which of the project's api connections the call goes through, when the
+    #: sync form chose one. The endpoint page sends it inside ``request``.
+    connection_id: str | None = None
     destination_id: str | None = None
     #: `dataset_path` until the word meant two things. The old key is still
     #: accepted so a script written against it keeps working; the response and
@@ -2372,16 +2382,21 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.post("/api/projects/{project_id}/apis")
     def add_api(project_id: str, payload: MemberPayload, request: Request) -> dict[str, Any]:
-        """Add an API by reference. No part of its definition is copied.
+        """Add an API connection, or an API by way of one. Nothing is copied.
 
         The caller is passed along because using an API in a project is
         holding it: one the Store offers lands in their library as well.
         """
-        return workbench.add_member(project_id, payload.api_id, signed_in(request))
+        return workbench.add_member(
+            project_id, connection_id=payload.connection_id, api_id=payload.api_id,
+            user=signed_in(request),
+        )
 
-    @app.delete("/api/projects/{project_id}/apis/{api_id}")
-    def remove_api(project_id: str, api_id: str, request: Request) -> dict[str, Any]:
-        return workbench.remove_member(project_id, api_id, user=signed_in(request))
+    @app.delete("/api/projects/{project_id}/apis/{ref}")
+    def remove_api(project_id: str, ref: str, request: Request) -> dict[str, Any]:
+        """Remove a membership: by its connection id, or by the API id of one
+        that has no connection yet."""
+        return workbench.remove_member(project_id, ref, user=signed_in(request))
 
     # -- syncs (Proposal 0019 stage 1) -------------------------------------
     #
@@ -2410,6 +2425,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             api_id=payload.api_id,
             endpoint_id=payload.endpoint_id,
             request=payload.request.to_request() if payload.request is not None else None,
+            connection_id=payload.connection_id,
             destination_id=payload.destination_id,
             destination_table=payload.destination_table,
             record_path=payload.record_path,

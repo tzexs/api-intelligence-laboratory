@@ -181,13 +181,16 @@ project
 - A public API is not exempt: it enters a project through an API connection
   with scheme `none`. One rule, one more connection to create.
 
-**Migration.** Every membership gets a connection: the workspace's connection
-for that API when there is exactly one; when there are several, the first by
-key, said in the log; when there is none, one made from the API's own auth
-block — scheme `none` for an API that declares no authentication, the API's
-declared scheme and secret reference otherwise — named after the API, the
-same conversion 02f30fd8f45b applied to profiles. Every sync without a
-connection takes its project's connection for its API.
+**Migration.** Every membership takes the workspace's connection for its
+API when there is one — the only one, or the first by key when there are
+several. When there is none and the API declares no authentication, a
+connection of scheme `none` is made and named after the API, because there
+is nothing to get wrong. When the API declares a key, the row does not say
+which header or parameter carries it, so the membership is left without a
+connection — a state the screen renders, with the scheme prefilled for the
+person to finish — rather than a guess that would send the key in the wrong
+place. Every sync without a connection takes its project's connection for its
+API.
 
 ---
 
@@ -321,3 +324,47 @@ call*; *New sync* there lists every project that has an API.
 **What did not change.** The three rules of a task (0015 §3), resolution, the
 CasePortal example (now two draft syncs and one chain), the record path as a
 person's decision, and that nothing runs on save.
+
+---
+
+## 9. Stage 2, as built (2026-09-14)
+
+**The membership is the connection.** `project_api` carries `connection_key`
+and `connection_id` (revision `9f28e270bcd4`), the unique key is on the
+connection, and `Membership.connection` may be `None`: a membership that still
+needs an API connection, rendered as one, through which nothing is sent. The
+migration did what §3.5 says: the workspace's connection when there is one,
+the first by key when there are several, a `none` connection named after an
+API that declares no authentication, nothing guessed for one that declares a
+key; every sync without a connection took its project's.
+
+**Adding.** `POST /api/projects/{id}/apis` takes `connection_id` — the API is
+the connection's — or `api_id`, the library's *add*: the workspace's one
+connection for the API, a `none` connection made for an API that declares no
+authentication, a refusal naming the choice when there are several, and
+otherwise a membership without a connection that says so. `DELETE …/apis/{ref}`
+takes a connection id, or an API id while it names one membership.
+
+**Calling.** On an endpoint inside a project, `credentials` offers the
+project's connections for that API that cover the operation — not the
+workspace's — and says which one is the `default` when exactly one is, or
+why there is none. Preview goes through the default; execute, the sanity
+check and a new sync refuse a call that has none or several and no choice,
+in the sentence the page shows. A connection the project did not import is
+refused by name. A sync's `connection_id` is required at creation, and a
+sync without one is `connection_missing`.
+
+**Screens.** The project's *APIs* tab lists connections, each with its API,
+its scheme, its credential state and its operations; a membership without a
+connection offers *Add a connection*, which opens the connection form at the
+details with the API and its declared scheme filled in, and adds the saved
+connection to the project. *Add API connection* lists the workspace's API
+connections not yet in the project, then the library. The left column names
+each membership for its connection. *Credential* on an endpoint page is a
+line — *Calls through …* — when there is one connection, a chooser when
+there are several, and a banner with the fix when there are none. *New sync*
+picks an API connection and offers the operations it is for. Every API in the
+catalog carries its `declared_scheme`, never a value.
+
+**A public API** enters a project through a `none` connection, made for it
+when it is added. One rule, one connection each.

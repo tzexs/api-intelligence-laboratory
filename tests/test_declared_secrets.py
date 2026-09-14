@@ -511,8 +511,11 @@ def test_a_project_row_names_the_apis_it_holds(client: TestClient, corpus: Path)
     row = client.get("/api/projects").json()["projects"][0]
     assert row["api_count"] == 2
     assert [a["name"] for a in row["apis"]] == ["Demo API", "gone"]
-    # A dangling reference is a rendered state, not a name quietly dropped.
-    assert [a["state"] for a in row["apis"]] == ["available", "missing"]
+    # A dangling reference is a rendered state, not a name quietly dropped --
+    # and so is a membership of a keyed API that has no connection yet
+    # (0019 §3.5): `demo` declares a bearer token, and where it goes is on
+    # the connection somebody still has to add.
+    assert [a["state"] for a in row["apis"]] == ["no_connection", "missing"]
     assert row["created_at"] and row["updated_at"]
 
 

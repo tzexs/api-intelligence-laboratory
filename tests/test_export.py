@@ -81,13 +81,16 @@ def test_everything_the_workspace_owns_comes_out(filled: TestClient, root: Path)
     into = root / "exported"
     report = _export(root, into)
 
+    # Two connections: the warehouse, and the `none` connection the project
+    # calls `acme` through, made when the API was added (0019 §3.5).
     assert report.counts == {
-        "connections": 1, "datasets": 1, "declared secrets": 1,
+        "connections": 2, "datasets": 1, "declared secrets": 1,
         "projects": 1, "apis": 1,
     }
     written = sorted(str(p.relative_to(into)) for p in into.rglob("*") if p.is_file())
     assert written == [
         "README.md",
+        "connections/acme-api.yaml",
         "connections/analytics.yaml",
         "corpus/acme/api.yaml",
         "datasets/customers.yaml",

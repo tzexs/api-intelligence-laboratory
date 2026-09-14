@@ -832,7 +832,17 @@ class Project(Attributed, Row):
 
 
 class ProjectApi(Row):
-    """A project referencing an API. A reference, never a copy."""
+    """A project calling an API through an api connection. A reference, never a copy.
+
+    Proposal 0019 §3.5: the membership is the connection -- the API, the
+    scheme, the key, the operations -- and the API it is for is written beside
+    it because that is what a listing shows and what an endpoint resolves
+    against. ``connection_key`` may be NULL: a membership whose API declares a
+    key the migration could not place, or one added by API before the
+    workspace had a connection for it. A state to render, and the reason the
+    unique key is on the connection rather than the API: a project may call
+    one API through two connections.
+    """
 
     __tablename__ = "project_api"
 
@@ -846,13 +856,17 @@ class ProjectApi(Row):
         BigId, ForeignKey("api.id", ondelete="SET NULL"), nullable=True
     )
     api_key: Mapped[str] = mapped_column(String(80))
+    connection_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    connection_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("connection.id", ondelete="SET NULL"), nullable=True
+    )
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     project: Mapped[Project] = relationship(back_populates="apis")
 
     __table_args__ = (
-        UniqueConstraint("project_id", "api_key", name="uq_project_api_key"),
+        UniqueConstraint("project_id", "connection_key", name="uq_project_api_connection"),
     )
 
 

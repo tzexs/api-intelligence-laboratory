@@ -114,7 +114,7 @@ from lab.library.model import PERSONAL, PUBLISHED, REJECTED, SUBMITTED, LibraryE
 from lab.library.registry import LibraryError
 from lab.projects import ingestion as ingestion_mod
 from lab.projects import registry as projects_mod
-from lab.projects.model import PROJECT_STATUSES, DateWindow, Project, Sync
+from lab.projects.model import PROJECT_STATUSES, DateWindow, Membership, Project, Sync
 from lab.projects.registry import ProjectError
 from lab.runtime.auth import AuthConfig, AuthMode
 from lab.runtime.secrets import SecretStatus
@@ -467,6 +467,9 @@ class Workbench:
             "id": spec.id,
             "name": spec.name,
             "provider": spec.provider,
+            # What the API declares about authenticating (0019 §3.5): the
+            # shape an api connection for it starts from. Never a value.
+            "declared_scheme": _declared_scheme(spec.auth),
             "tier": str(spec.tier),
             "role": str(spec.role),
             "environment": str(spec.environment),
@@ -783,10 +786,18 @@ class Workbench:
             else None
         )
         if not project_id:
-            return {"project": None, "blocked_by_target": blocked, "offered": []}
+            return {"project": None, "blocked_by_target": blocked, "offered": [],
+                    "default": None, "detail": None}
 
+        # The project's connections for this API (0019 §3.5), not the
+        # workspace's: a project calls an API through what it imported.
+        project = self.project(project_id)
         out = []
-        for connection in connections_mod.load_connections(self._records()).connections:
+        for connection_id in project.connections_for(api.id):
+            try:
+                connection = connections_mod.load_connection(self._records(), connection_id)
+            except ConnectionError_:
+                continue
             if not connection.is_api or connection.api_id != api.id:
                 continue
             if not connection.covers(endpoint.id):
@@ -817,7 +828,15 @@ class Workbench:
                     "selectable": scheme.executable and blocked is None,
                 }
             )
-        return {"project": project_id, "blocked_by_target": blocked, "offered": out}
+        default, detail = self._default_connection(project, api.id, endpoint.id)
+        return {
+            "project": project_id, "blocked_by_target": blocked, "offered": out,
+            # The one the call goes through when nobody chooses: exactly one
+            # of the project's connections is for this operation. Otherwise
+            # why not, in the sentence the run would refuse with.
+            "default": default if blocked is None else None,
+            "detail": detail,
+        }
 
     @staticmethod
     def _verdict_for(endpoint: EndpointDefinition, candidate: Any) -> dict[str, Any]:
@@ -1229,6 +1248,14 @@ class Workbench:
                 f"request calls through an api connection, and data neither reads "
                 f"from nor writes to an API"
             )
+        # A project calls an API through what it imported (0019 §3.5). A
+        # connection of the workspace that this project did not import is not
+        # a credential this project holds.
+        if not self.project(request.project).has_connection(connection.id):
+            raise WorkbenchError(
+                f"connection {connection.id!r} is not one of project "
+                f"{request.project!r}'s. Add it under APIs before a call goes through it"
+            )
         if api_id is not None and connection.api_id != api_id:
             raise WorkbenchError(
                 f"connection {connection.id!r} is for the API {connection.api_id!r}, "
@@ -1267,6 +1294,10 @@ class Workbench:
         api, endpoint = self.endpoint(api_id, endpoint_id)
         request.reject_refused_headers()
         target = self._target(api, request.target)
+        # A preview shows what would go: the project's connection when there
+        # is one for this call, and the API's own configuration when there is
+        # none or several -- the page says which.
+        self._settle_connection(request, api_id, endpoint_id, refuse=False)
         selected, selected_auth, auth_required = self._resolve_credential(
             request, target, api_id=api_id, endpoint_id=endpoint_id,
         )
@@ -1326,7 +1357,13 @@ class Workbench:
         api, endpoint = self.endpoint(api_id, endpoint_id)
         request.reject_refused_headers()
         target = self._target(api, request.target)
-        selected, selected_auth, auth_required = self._resolve_credential(request, target)
+        # Inside a project a call goes through the project's connection for
+        # the API (0019 §3.5). None, or several and no choice: refused, with
+        # the reason -- never sent bare.
+        self._settle_connection(request, api_id, endpoint_id, refuse=True)
+        selected, selected_auth, auth_required = self._resolve_credential(
+            request, target, api_id=api_id, endpoint_id=endpoint_id,
+        )
 
         unknown = [e for e in request.experiments if e not in EXPERIMENTS]
         if unknown:
@@ -1383,6 +1420,7 @@ class Workbench:
             project=project, connection=connection,
         )
         target_spec = self._target(api, request.target)
+        self._settle_connection(request, api_id, None, refuse=False)
         selected, selected_auth, auth_required = self._resolve_credential(
             request, target_spec, api_id=api_id,
         )
@@ -1745,7 +1783,7 @@ class Workbench:
             except ProjectError as exc:
                 out.append({"id": project_id, "name": project_id, "error": str(exc)})
                 continue
-            members = [self._member(m.api, cache) for m in project.members]
+            members = [self._member(m, cache) for m in project.members]
             syncs = projects_mod.load_syncs(self._records(), project_id).syncs
             out.append(
                 {
@@ -1835,7 +1873,7 @@ class Workbench:
         loaded = projects_mod.load_syncs(self._records(), project_id)
         ingestion = ingestion_mod.load_ingestion_plans(self._records(), project_id)
         cache: dict[str, Any] = {}
-        members = [self._member(m.api, cache) for m in project.members]
+        members = [self._member(m, cache) for m in project.members]
         return {
             "id": project.id,
             "name": project.name,
@@ -1846,11 +1884,7 @@ class Workbench:
             "state": _project_state(project, members, loaded.syncs),
             "created_at": project.created_at.isoformat(),
             "updated_at": project.updated_at.isoformat(),
-            "members": [
-                {**self._member(m.api, cache),
-                 "added_at": m.added_at.isoformat(), "notes": m.notes}
-                for m in project.members
-            ],
+            "members": members,
             # Every sync, drafts included: a call saved from the endpoint page
             # with no destination yet is a sync that is not ready, and said so.
             "syncs": [self._sync(project_id, r, project, cache) for r in loaded.syncs],
@@ -1961,15 +1995,25 @@ class Workbench:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
 
-    def _member(self, api_id: str, cache: dict[str, Any] | None = None) -> dict[str, Any]:
-        """One membership, resolved against the corpus. Three states, never two.
+    def _member(
+        self, member: Membership, cache: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """One membership: the API, resolved against the corpus, and the
+        connection it is called through (0019 §3.5). States, never collapsed.
 
         ``missing`` is a rendered state rather than an error: a project holds a
         reference, and a reference is allowed to dangle. Collapsing it into
         "not imported" would send someone to run an importer for an API that is
-        not there at all.
+        not there at all. ``no_connection`` is the membership that still needs
+        an API connection -- the key goes on the connection, and until there
+        is one nothing is sent through this membership.
         """
-        base = {"api_id": api_id, "name": api_id, "endpoint_count": 0, "run_count": 0}
+        api_id = member.api
+        base = {
+            "api_id": api_id, "name": api_id, "endpoint_count": 0, "run_count": 0,
+            "connection_id": member.connection, "connection": None,
+            "added_at": member.added_at.isoformat(), "notes": member.notes,
+        }
         if not self._api_exists(api_id):
             return {**base, "state": "missing",
                     "detail": f"no API {api_id!r} in Forge API"}
@@ -1978,8 +2022,8 @@ class Workbench:
         except WorkbenchError as exc:
             return {**base, "state": "invalid", "detail": str(exc)}
         runs = evidence_mod.run_dirs(self.root, api_id)
-        return {
-            "api_id": api_id,
+        out = {
+            **base,
             "name": api.spec.name,
             "provider": api.spec.provider,
             "base_url": api.spec.base_url,
@@ -1987,13 +2031,52 @@ class Workbench:
             "run_count": len(runs),
             "targets": [t.id for t in api.targets],
             "auth": self._credential(api),
-            "state": "available" if api.endpoints else "not_imported",
-            "detail": (
-                None
-                if api.endpoints
-                else "no endpoint definitions yet; the specification has not been imported"
-            ),
         }
+        if not api.endpoints:
+            return {
+                **out, "state": "not_imported",
+                "detail": "no endpoint definitions yet; the specification has not been imported",
+            }
+        if member.connection is None:
+            return {
+                **out, "state": "no_connection",
+                "detail": (
+                    f"this project calls {api_id!r} through no connection yet. Add an "
+                    f"API connection for it: the scheme and the key go on the connection"
+                ),
+            }
+        try:
+            connection = connections_mod.load_connection(self._records(), member.connection)
+        except ConnectionError_:
+            return {
+                **out, "state": "connection_missing",
+                "detail": (
+                    f"the connection {member.connection!r} this project called "
+                    f"{api_id!r} through is no longer in the workspace. The reference "
+                    f"is kept; add or choose another"
+                ),
+            }
+        if not connection.is_api or connection.api_id != api_id:
+            return {
+                **out, "state": "connection_missing",
+                "detail": (
+                    f"connection {member.connection!r} is not an api connection for "
+                    f"{api_id!r}"
+                ),
+            }
+        scheme = connection.scheme
+        out["connection"] = {
+            "id": connection.id,
+            "name": connection.name,
+            "type": scheme.type,
+            "parameter": scheme.parameter,
+            "scheme": scheme.scheme,
+            "scopes": list(scheme.scopes),
+            "endpoints": list(connection.endpoints),
+            "executable": scheme.executable,
+            "credential": self._connection_auth(connection),
+        }
+        return {**out, "state": "available", "detail": None}
 
     # -- destinations -------------------------------------------------------
     #
@@ -2602,6 +2685,17 @@ class Workbench:
                     f"This sync will not be sent against a different connection by "
                     f"default; choose one deliberately."
                 )
+        connection_name: str | None = None
+        if state == "ok" and not sync.connection_id:
+            # A sync calls through a connection (0019 §3.5). One saved before
+            # that rule, or whose project has none for its API, is a state
+            # to render and not a call to send bare.
+            state = "connection_missing"
+            detail = (
+                f"this sync names no connection to call {sync.api_id!r} through. "
+                f"Open the call and choose one under Credential, or add an API "
+                f"connection for {sync.api_id!r} to the project"
+            )
         if state == "ok" and sync.connection_id:
             try:
                 connection = connections_mod.load_connection(
@@ -2609,6 +2703,8 @@ class Workbench:
                 )
             except ConnectionError_:
                 connection = None
+            if connection is not None:
+                connection_name = connection.name
             if connection is None:
                 # Kept, and said, for the reason a vanished destination is.
                 state = "connection_missing"
@@ -2671,6 +2767,7 @@ class Workbench:
             "experiments": list(sync.experiments),
             "experiment_config": {k: dict(v) for k, v in sync.experiment_config.items()},
             "connection_id": sync.connection_id,
+            "connection_name": connection_name,
             "destination_id": sync.destination_id,
             "record_path": sync.record_path,
             "destination_table": sync.destination_table,
@@ -2721,7 +2818,8 @@ class Workbench:
 
     def create_sync(
         self, project_id: str, *, name: str, api_id: str, endpoint_id: str,
-        request: RunRequest | None = None, description: str | None = None,
+        request: RunRequest | None = None, connection_id: str | None = None,
+        description: str | None = None,
         destination_id: str | None = None, destination_table: str | None = None,
         record_path: str | None = None, notes: str | None = None, user: Any = None,
     ) -> dict[str, Any]:
@@ -2739,6 +2837,27 @@ class Workbench:
         project = self.project(project_id)
         self.endpoint(api_id, endpoint_id)  # refuses a pointer that does not resolve
         self._check_destination_choice(project, destination_id or None)
+        # The call goes through a connection (0019 §3.5): the one sent, else
+        # the project's one for this operation, else this is refused.
+        if request is None:
+            request = RunRequest(parameters={}, headers={}, project=project_id,
+                                 connection=connection_id)
+        elif connection_id and not request.connection:
+            request.connection = connection_id
+        request.project = project_id
+        self._settle_connection(request, api_id, endpoint_id, refuse=True)
+        if request.connection:
+            connection = self._connection_model(request.connection)
+            if not connection.is_api or connection.api_id != api_id:
+                raise WorkbenchError(
+                    f"connection {request.connection!r} is not an api connection for "
+                    f"{api_id!r}"
+                )
+            if not connection.covers(endpoint_id):
+                raise WorkbenchError(
+                    f"connection {request.connection!r} is not for {endpoint_id!r}. "
+                    f"Widen the selection on the connection, or choose another"
+                )
         sync = self._to_sync(
             sync_id="pending", name=name, description=description, api_id=api_id,
             endpoint_id=endpoint_id, request=request, destination_id=destination_id,
@@ -2834,6 +2953,10 @@ class Workbench:
         call: dict[str, Any]
         if request is not None:
             request.reject_refused_headers()
+            if request.connection is None and existing is not None:
+                # The endpoint page sends the call it shows; a sync that has
+                # a connection keeps it unless another was chosen.
+                request.connection = existing.connection_id
             call = {
                 "target_id": request.target,
                 "parameters": dict(request.parameters),
@@ -3338,42 +3461,190 @@ class Workbench:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project.id)
 
-    def add_member(self, project_id: str, api_id: str, user: Any = None) -> dict[str, Any]:
-        """Add an API to a project. A reference; nothing is copied.
+    def add_member(
+        self, project_id: str, *, connection_id: str | None = None,
+        api_id: str | None = None, user: Any = None,
+    ) -> dict[str, Any]:
+        """Add an API connection to a project, or an API by way of one (0019 §3.5).
 
-        The API must exist, because adding one from a library that lists only
-        what exists can only be a typo otherwise. A membership that goes stale
-        *later* is a different matter and stays renderable as ``missing``.
+        By connection: it must exist and be an ``api`` connection; the API is
+        the connection's. By API, the convenience the library's *add* button
+        keeps: the workspace's connection for that API when there is exactly
+        one; when the API declares no authentication and there is none, a
+        connection of scheme ``none`` is made and named after the API, because
+        there is nothing to get wrong; when it declares a key and there is
+        none, the membership is added without a connection and says so --
+        which header or parameter carries the key is the person's to say, on
+        the connection; when there are several, the choice is refused here
+        and made under APIs. A reference; nothing is copied.
 
         Using an API in a project is holding it, so an API the Store offers is
         put in the caller's library as a side effect, marked as having come in
         through a project. A convenience, and it fails quietly: the membership
         is the act somebody asked for, and it does not depend on the Store.
         """
-        self.project(project_id)
-        if not self._api_exists(api_id):
-            raise WorkbenchError(f"unknown API {api_id!r}: nothing here has one")
+        project = self.project(project_id)
+        if connection_id is not None:
+            connection = self._connection_model(connection_id)
+            if not connection.is_api or not connection.api_id:
+                raise WorkbenchError(
+                    f"{connection_id!r} is a {connection.direction!r} connection; a "
+                    f"project calls an API through an api connection"
+                )
+            api_id = connection.api_id
+        elif api_id is None:
+            raise WorkbenchError("a membership needs a connection_id or an api_id")
+        else:
+            if not self._api_exists(api_id):
+                raise WorkbenchError(f"unknown API {api_id!r}: nothing here has one")
+            if not project.has(api_id):
+                connection_id = self._connection_for_new_member(api_id, user)
         try:
             projects_mod.add_member(
-                self._records(), project_id, api_id, actor_key=self._holder_key(user)
+                self._records(), project_id, api_id, connection_id,
+                actor_key=self._holder_key(user),
             )
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
+        if connection_id is not None:
+            self._adopt_syncs_without_a_connection(project_id, api_id, connection_id, user)
         with suppress(Exception):
             if self._library_entry(api_id).state == PUBLISHED:
                 self.take_listing(api_id, user, origin=store_mod.ORIGIN_PROJECT)
         return self.project_detail(project_id)
 
-    def remove_member(
-        self, project_id: str, api_id: str, user: Any = None
-    ) -> dict[str, Any]:
+    def _adopt_syncs_without_a_connection(
+        self, project_id: str, api_id: str, connection_id: str, user: Any
+    ) -> None:
+        """A sync of this API that names no connection calls through the one
+        just added, when it is for the sync's operation.
+
+        The rule the stage-2 migration applied, applied again at the moment
+        the connection arrives: a sync saved before the project had one is
+        exactly what the person is fixing by adding it, and leaving those
+        syncs `connection_missing` would make them fix each by hand.
+        """
+        try:
+            connection = self._connection_model(connection_id)
+        except WorkbenchError:
+            return
+        for sync in projects_mod.load_syncs(self._records(), project_id).syncs:
+            if sync.api_id != api_id or sync.connection_id is not None:
+                continue
+            if not connection.covers(sync.endpoint_id):
+                continue
+            with suppress(ProjectError, ValueError):
+                projects_mod.update_sync(
+                    self._records(), project_id,
+                    sync.touched(connection_id=connection_id),
+                    actor_key=self._holder_key(user),
+                )
+
+    def _connection_for_new_member(self, api_id: str, user: Any) -> str | None:
+        """The connection a membership added by API takes, or ``None`` for one
+        that has to wait for a person. See :meth:`add_member`."""
+        found = [
+            c for c in connections_mod.load_connections(self._records()).connections
+            if c.is_api and c.api_id == api_id
+        ]
+        if len(found) == 1:
+            return found[0].id
+        if found:
+            raise WorkbenchError(
+                f"{api_id!r} has {len(found)} connections here "
+                f"({', '.join(c.id for c in found)}); choose which one this project "
+                f"calls it through under APIs"
+            )
+        api = self.api(api_id)
+        if api.spec.auth.mode != AuthMode.NONE:
+            return None
+        try:
+            made = connections_mod.create_connection(
+                self._records(),
+                Connection(
+                    id="pending", name=api.spec.name, direction="api", type="api",
+                    config={"api": api_id, "auth": "none"},
+                    description=f"{api_id} declares no authentication; made when it "
+                                f"was added to a project",
+                ),
+                actor_key=self._holder_key(user),
+            )
+        except (ConnectionError_, ValueError):
+            return None
+        return made.id
+
+    def remove_member(self, project_id: str, ref: str, user: Any = None) -> dict[str, Any]:
+        """Remove the membership ``ref`` names: a connection id, or the API id
+        of one that has no connection yet."""
         try:
             projects_mod.remove_member(
-                self._records(), project_id, api_id, actor_key=self._holder_key(user)
+                self._records(), project_id, ref, actor_key=self._holder_key(user)
             )
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
+
+    def _default_connection(
+        self, project: Project, api_id: str, endpoint_id: str | None
+    ) -> tuple[str | None, str | None]:
+        """The connection a call in ``project`` goes through when nobody chose
+        one, or why there is not one (0019 §3.5).
+
+        Exactly one of the project's connections for the API that is for the
+        operation: that one. None, or several: ``None`` and the sentence that
+        says which, because a choice among several is a person's and a
+        missing one is a thing to add, and neither is a fallback to send bare.
+        """
+        if not project.has(api_id):
+            return None, (
+                f"project {project.id!r} does not call {api_id!r}. Add an API "
+                f"connection for it under APIs"
+            )
+        ids = project.connections_for(api_id)
+        if not ids:
+            return None, (
+                f"project {project.id!r} calls {api_id!r} through no connection yet. "
+                f"Add an API connection for it under APIs: the scheme and the key go "
+                f"on the connection"
+            )
+        covering: list[str] = []
+        for connection_id in ids:
+            try:
+                connection = connections_mod.load_connection(self._records(), connection_id)
+            except ConnectionError_:
+                continue
+            if not connection.is_api or connection.api_id != api_id:
+                continue
+            if endpoint_id is not None and not connection.covers(endpoint_id):
+                continue
+            if connection.scheme.executable:
+                covering.append(connection.id)
+        if len(covering) == 1:
+            return covering[0], None
+        if not covering:
+            return None, (
+                f"none of the connections project {project.id!r} calls {api_id!r} "
+                f"through ({', '.join(ids)}) is for {endpoint_id!r}. Widen one, or add "
+                f"another under APIs"
+            )
+        return None, (
+            f"project {project.id!r} calls {api_id!r} through {len(covering)} "
+            f"connections ({', '.join(covering)}); choose one under Credential"
+        )
+
+    def _settle_connection(
+        self, request: RunRequest, api_id: str, endpoint_id: str | None, *, refuse: bool
+    ) -> None:
+        """Give a project's call the connection it goes through when nobody
+        chose one. With ``refuse``, a call that has none is not sent."""
+        if request.connection or not request.project:
+            return
+        project = self.project(request.project)
+        chosen, problem = self._default_connection(project, api_id, endpoint_id)
+        if chosen is not None:
+            request.connection = chosen
+        elif refuse and problem:
+            raise WorkbenchError(problem)
 
     # -- adding an API Forge API does not hold yet --------------------
     #
@@ -3536,10 +3807,11 @@ class Workbench:
 
         added_to: str | None = None
         if project is not None:
-            projects_mod.add_member(
-                self._records(), project, result.api_id,
-                actor_key=self._holder_key(user),
-            )
+            # Through the same door the APIs tab uses, so the new API enters
+            # the project the way §3.5 says: through the connection it can
+            # have -- a `none` one made for an API that declares no
+            # authentication, a membership still needing one otherwise.
+            self.add_member(project, api_id=result.api_id, user=user)
             added_to = project
 
         return {
@@ -5377,10 +5649,11 @@ class Workbench:
 
         added_to: str | None = None
         if project is not None:
-            projects_mod.add_member(
-                self._records(), project, result.api_id,
-                actor_key=self._holder_key(user),
-            )
+            # Through the same door the APIs tab uses, so the new API enters
+            # the project the way §3.5 says: through the connection it can
+            # have -- a `none` one made for an API that declares no
+            # authentication, a membership still needing one otherwise.
+            self.add_member(project, api_id=result.api_id, user=user)
             added_to = project
 
         return {
@@ -5979,6 +6252,24 @@ _PROJECT_STATES: dict[str, tuple[str, str]] = {
     "missing_destination": ("Missing Destination", "warn"),
     "missing_source_and_destination": ("Missing Source and Destination", "warn"),
 }
+
+
+def _declared_scheme(auth: Any) -> dict[str, Any]:
+    """An API's own auth block as a connection scheme: type, where the key
+    goes, the bearer word, and the reference it names. Never a value."""
+    mode = str(auth.mode)
+    parameter = None
+    if mode == "api_key_header":
+        parameter = auth.header_name
+    elif mode == "api_key_query":
+        parameter = auth.query_param
+    return {
+        "type": mode,
+        "parameter": parameter,
+        "scheme": auth.scheme if mode == "bearer" else None,
+        "required": bool(auth.required),
+        "secret_ref": auth.secret_ref or (f"env:{auth.env_var}" if auth.env_var else None),
+    }
 
 
 def _nothing_to_extract(interactions: Any, manifest: dict[str, Any]) -> str:

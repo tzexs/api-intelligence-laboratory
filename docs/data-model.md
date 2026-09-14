@@ -440,15 +440,22 @@ a run recorded what actually happened, and deleting whoever asked cannot make
 it un-happen.
 
 ### `project_api`
-A project referencing an API — a reference, never a copy. **UK** on
-(`project_id`, `api_key`), and `notes` beside `added_at`.
+A project calling an API through an api connection (Proposal 0019 §3.5) — a
+reference, never a copy. `connection_key` / `connection_id` (FK → `connection`,
+SET NULL) name the connection; `api_key` / `api_id` (FK → `api`, SET NULL) the
+API it is for, written beside it because that is what a listing shows and what
+an endpoint resolves against. **UK** on (`project_id`, `connection_key`): a
+project may call one API through two connections. `notes` beside `added_at`.
 
-`api_id` is **nullable** (SET NULL), because a project is allowed to reference an
-API that is no longer in the corpus. That is a state to render, not an error to
-raise. `api_key` is stored beside the FK so the slug survives the id going NULL:
-**"this project references an API that is gone" is representable rather than
-lost.** The same pattern appears on `run`, and on every pointer the record grew
-in step 3.
+`connection_key` is **nullable** on purpose: a membership whose API declares a
+key the stage-2 migration could not place, or one added by API before the
+workspace had a connection for it, is a state to render — *needs an API
+connection* — and nothing is sent through it. `api_id` is nullable for the
+older reason: a project is allowed to reference an API that is no longer in the
+corpus. Both keys are stored beside their FK so the slug survives the id going
+NULL: **"this project references an API that is gone" is representable rather
+than lost.** The same pattern appears on `run`, and on every pointer the record
+grew in step 3.
 
 ### `project_destination`
 A project referencing a connection it writes to. **UK** on (`project_id`,

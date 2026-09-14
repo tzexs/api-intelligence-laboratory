@@ -72,7 +72,7 @@ def test_adding_an_api_stores_a_reference_and_nothing_else(
     assert [m["api"] for m in raw["members"]] == ["elexon"]
     # A membership carries a corpus id, when it was added, and an optional note.
     # Anything more would be a copy of something the corpus owns.
-    assert set(raw["members"][0]) == {"api", "added_at", "notes"}
+    assert set(raw["members"][0]) == {"api", "connection", "added_at", "notes"}
     assert not (root / "projects").exists()  # a row, not a file
     # `destinations` is the other half of the same idea: the project's own
     # references, source side and destination side. Still no copied configuration.

@@ -553,7 +553,7 @@ def _sync_connections(
 
 def _sync_projects(
     session: Any, root: Path, workspace: Any, apis: dict[str, Any],
-    destinations: dict[str, Any], report: SyncReport,
+    connections: dict[str, Any], report: SyncReport,
 ) -> dict[str, Any]:
     """Projects are rows (Proposal 0013 step 3): read, counted, and ids settled.
 
@@ -577,10 +577,13 @@ def _sync_projects(
             api_row = apis.get(member.api_key)
             if api_row is not None and member.api_id != api_row.id:
                 member.api_id = api_row.id
+            connection = connections.get(member.connection_key or "")
+            if connection is not None and member.connection_id != connection.id:
+                member.connection_id = connection.id
             report.record("project_apis")
 
         for reference in project.destinations:
-            destination = destinations.get(reference.destination_key)
+            destination = connections.get(reference.destination_key)
             if destination is not None and reference.destination_id != destination.id:
                 reference.destination_id = destination.id
             report.record("project_destinations")
@@ -590,7 +593,7 @@ def _sync_projects(
             endpoint_row = _endpoint_row(session, api_row, sync.endpoint_key)
             if endpoint_row is not None and sync.endpoint_id != endpoint_row.id:
                 sync.endpoint_id = endpoint_row.id
-            destination = destinations.get(sync.destination_key or "")
+            destination = connections.get(sync.destination_key or "")
             if destination is not None and sync.destination_id != destination.id:
                 sync.destination_id = destination.id
             report.record("syncs")

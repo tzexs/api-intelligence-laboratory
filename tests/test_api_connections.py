@@ -126,7 +126,15 @@ def project(client: TestClient) -> str:
     return "my-api-tests"
 
 
-def make_api_connection(client: TestClient, **fields: Any) -> dict[str, Any]:
+def make_api_connection(
+    client: TestClient, *, project: str | None = "my-api-tests", **fields: Any
+) -> dict[str, Any]:
+    """An api connection, imported into the project (0019 §3.5) unless told not to.
+
+    A project calls an API through what it imported, so a connection made
+    here is added to the fixture's project by default; ``project=None`` makes
+    one the project did not import, which is what the refusals are about.
+    """
     payload = {
         "name": "Demo Key", "direction": "api", "type": "api",
         "config": {"api": "demo", "auth": "api_key_header", "parameter": "X-API-Key"},
@@ -134,7 +142,11 @@ def make_api_connection(client: TestClient, **fields: Any) -> dict[str, Any]:
     }
     response = client.post("/api/connections", json=payload)
     assert response.status_code == 200, response.text
-    return response.json()
+    made = response.json()
+    if project is not None:
+        joined = client.post(f"/api/projects/{project}/apis", json={"connection_id": made["id"]})
+        assert joined.status_code == 200, joined.text
+    return made
 
 
 def api_connection(**overrides: Any) -> Connection:
@@ -205,7 +217,7 @@ def test_the_connection_says_what_it_still_needs():
 
 
 def test_create_list_and_read_an_api_connection(client: TestClient, corpus: Path):
-    created = make_api_connection(client, endpoints=["get__things"])
+    created = make_api_connection(client, project=None, endpoints=["get__things"])
 
     assert created["direction"] == "api" and created["type"] == "api"
     assert created["api"] == "demo"
@@ -226,7 +238,7 @@ def test_create_list_and_read_an_api_connection(client: TestClient, corpus: Path
 
 
 def test_a_scheme_of_none_is_ready_without_a_reference(client: TestClient):
-    created = make_api_connection(client, config={"api": "demo", "auth": "none"},
+    created = make_api_connection(client, project=None, config={"api": "demo", "auth": "none"},
                                   secret_ref=None)
     assert created["ready_to_test"] is True
     assert created["auth"]["state"] == "ok"
@@ -477,13 +489,159 @@ def test_a_missing_credential_blocks_even_where_the_api_calls_auth_optional(
     assert out["blocked"] == "missing_credentials"
 
 
-def test_without_a_credential_the_api_configuration_acts_exactly_as_before(
+def test_outside_a_project_the_api_configuration_acts_exactly_as_before(
     client: TestClient, project: str
 ):
+    """The library, browsed without a project: no connection, the API's own."""
     out = client.post("/api/apis/demo/endpoints/get__things/preview", json={}).json()
     assert out["executable"] is True  # the API declares auth optional
     assert out["credential_placement"]["rendered"] == "key=[REDACTED]"
     assert out["authentication"]["acting"]["kind"] == "api"
+
+
+# ---------------------------------------------------------------------------
+# A project calls an API through what it imported (0019 §3.5)
+# ---------------------------------------------------------------------------
+
+
+def test_a_keyed_api_added_by_id_is_a_membership_still_needing_a_connection(
+    client: TestClient, project: str
+):
+    """`demo` declares a key. Which header or parameter carries it is on the
+    connection, so adding the API by id makes a membership that says so."""
+    member = client.get(f"/api/projects/{project}").json()["members"][0]
+    assert member["api_id"] == "demo"
+    assert member["connection_id"] is None and member["connection"] is None
+    assert member["state"] == "no_connection"
+    assert "API connection" in member["detail"]
+
+
+def test_adding_a_connection_resolves_the_membership_of_its_api(
+    client: TestClient, project: str
+):
+    made = make_api_connection(client)
+    members = client.get(f"/api/projects/{project}").json()["members"]
+    assert [m["connection_id"] for m in members] == ["demo-key"]
+    assert members[0]["state"] == "available"
+    assert members[0]["connection"]["name"] == made["name"]
+    assert members[0]["connection"]["type"] == "api_key_header"
+    assert members[0]["connection"]["parameter"] == "X-API-Key"
+    # Removing it is by the connection, and the API id names it while it is
+    # the only one.
+    assert client.delete(f"/api/projects/{project}/apis/demo-key").json()["members"] == []
+
+
+def test_a_call_inside_a_project_goes_through_its_one_connection(
+    client: TestClient, project: str
+):
+    """Not a choice when there is nothing to choose: one connection of the
+    project's is for this operation, and the call goes through it."""
+    make_api_connection(client)
+    detail = client.get(f"/api/apis/demo/endpoints/get__things?project={project}").json()
+    assert detail["credentials"]["default"] == "demo-key"
+    assert detail["credentials"]["detail"] is None
+
+    out = client.post(
+        "/api/apis/demo/endpoints/get__things/preview", json={"project": project},
+    ).json()
+    assert out["authentication"]["acting"] == {
+        **out["authentication"]["acting"], "kind": "connection", "id": "demo-key"}
+    assert out["credential_placement"]["rendered"] == "X-API-Key: [REDACTED]"
+
+
+def test_a_call_inside_a_project_with_no_connection_is_refused_not_sent_bare(
+    client: TestClient, project: str, upstream
+):
+    detail = client.get(f"/api/apis/demo/endpoints/get__things?project={project}").json()
+    assert detail["credentials"]["default"] is None
+    assert "no connection yet" in detail["credentials"]["detail"]
+
+    response = client.post(
+        "/api/apis/demo/endpoints/get__things/execute",
+        json={"project": project, "experiments": ["basic"]},
+    )
+    assert response.status_code == 400
+    assert "no connection yet" in response.json()["error"]
+    assert not upstream.calls
+
+
+def test_two_connections_for_one_operation_are_a_choice_and_not_a_guess(
+    client: TestClient, project: str, upstream
+):
+    make_api_connection(client)
+    make_api_connection(client, name="Demo Key Two")
+    detail = client.get(f"/api/apis/demo/endpoints/get__things?project={project}").json()
+    assert [o["id"] for o in detail["credentials"]["offered"]] == ["demo-key", "demo-key-two"]
+    assert detail["credentials"]["default"] is None
+    assert "choose one" in detail["credentials"]["detail"]
+
+    response = client.post(
+        "/api/apis/demo/endpoints/get__things/execute",
+        json={"project": project, "experiments": ["basic"]},
+    )
+    assert response.status_code == 400
+    assert "choose one" in response.json()["error"]
+    assert not upstream.calls
+
+
+def test_a_connection_the_project_did_not_import_is_refused_by_name(
+    client: TestClient, project: str
+):
+    make_api_connection(client, project=None)
+    response = client.post(
+        "/api/apis/demo/endpoints/get__things/preview",
+        json={"project": project, "connection": "demo-key"},
+    )
+    assert response.status_code == 400
+    assert "demo-key" in response.json()["error"]
+    assert "not one of project" in response.json()["error"]
+    assert client.get(f"/api/apis/demo/endpoints/get__things?project={project}").json()[
+        "credentials"]["offered"] == []
+
+
+def test_a_sync_without_a_connection_adopts_the_one_added_to_the_project(
+    client: TestClient, project: str, corpus: Path
+):
+    """The rule the stage-2 migration applied, applied when the connection
+    arrives: a sync saved before the project had one is exactly what adding
+    it fixes. Only where the connection is for the sync's operation."""
+    records = Records.local(corpus)
+    for key, endpoint in (("things", "get__things"), ("others", "get__others")):
+        projects_mod.create_sync(records, project, Sync(
+            id="pending", name=key.title(), api_id="demo", endpoint_id=endpoint))
+    view = client.get(f"/api/projects/{project}").json()
+    assert {s["id"]: s["state"] for s in view["syncs"]} == {
+        "things": "connection_missing", "others": "connection_missing"}
+
+    make_api_connection(client, endpoints=["get__things"])
+
+    view = client.get(f"/api/projects/{project}").json()
+    by_id = {s["id"]: s for s in view["syncs"]}
+    assert by_id["things"]["connection_id"] == "demo-key"
+    assert by_id["things"]["state"] == "ok"
+    assert by_id["others"]["connection_id"] is None
+    assert by_id["others"]["state"] == "connection_missing"
+
+
+def test_a_new_sync_calls_through_the_project_s_connection_without_being_told(
+    client: TestClient, project: str
+):
+    make_api_connection(client)
+    created = client.post(f"/api/projects/{project}/syncs", json={
+        "name": "Things", "api_id": "demo", "endpoint_id": "get__things"}).json()
+    assert created["connection_id"] == "demo-key"
+    assert created["connection_name"] == "Demo Key"
+    assert created["state"] == "ok"
+
+    # And with none: refused, with the way to fix it. The connection goes from
+    # the workspace too, or adding the API by id would find it again.
+    client.delete(f"/api/projects/{project}/apis/demo-key")
+    client.delete("/api/connections/demo-key")
+    client.post(f"/api/projects/{project}/apis", json={"api_id": "demo"})
+    response = client.post(f"/api/projects/{project}/syncs", json={
+        "name": "Others", "api_id": "demo", "endpoint_id": "get__others"})
+    assert response.status_code == 400
+    assert "no connection yet" in response.json()["error"]
 
 
 @pytest.mark.parametrize(
