@@ -8,7 +8,7 @@ Three conventions run through all of it:
 
 ``workspace_id``
     On the seven tables a query starts from — api, project, secret_ref,
-    auth_profile, connection, run, input_event — and deliberately nowhere else.
+    connection, run, input_event — and deliberately nowhere else.
     A child row reaches its workspace through its parent and therefore cannot
     end up in a different one. The trade is a join; the thing it buys is that
     the disagreement cannot be represented.
@@ -641,43 +641,6 @@ class Specification(Row):
     api: Mapped[Api] = relationship(back_populates="specifications")
 
 
-class Profile(Attributed, Row):
-    """An authentication profile: what we can present, by reference."""
-
-    __tablename__ = "auth_profile"
-
-    workspace_id: Mapped[int] = mapped_column(
-        BigId, ForeignKey("workspace.id", ondelete="CASCADE")
-    )
-    profile_key: Mapped[str] = mapped_column(String(80))
-    name: Mapped[str] = mapped_column(Text)
-    type: Mapped[str] = mapped_column(String(40))
-    bound_api_id: Mapped[int | None] = mapped_column(
-        BigId, ForeignKey("api.id", ondelete="SET NULL"), nullable=True
-    )
-    secret_ref_id: Mapped[int | None] = mapped_column(
-        BigId, ForeignKey("secret_ref.id", ondelete="SET NULL"), nullable=True
-    )
-    #: The record's own columns, since Proposal 0013 step 2. The two ids above
-    #: are resolved from these at write time and may be NULL; the strings are
-    #: what the profile *says*, and what an export writes.
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    parameter: Mapped[str | None] = mapped_column(Text, nullable=True)
-    scheme: Mapped[str] = mapped_column(String(40), default="Bearer")
-    scopes: Mapped[list | None] = mapped_column(Json, nullable=True)
-    secret_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
-    bound_api_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    tags: Mapped[list | None] = mapped_column(Json, nullable=True)
-    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
-
-    __table_args__ = (
-        UniqueConstraint("workspace_id", "profile_key", name="uq_profile_key"),
-    )
-
-
-
 class Connection(Attributed, Row):
     """How a system data is read *out* of is reached. Never a credential.
 
@@ -929,7 +892,7 @@ class SavedRequest(Attributed, Row):
     """The caller layer, persisted. Never a snapshot of the endpoint.
 
     Three pointers and a delta, and the pointers are strings first: ``api_key``,
-    ``endpoint_key``, ``target_key`` and ``auth_profile_key`` are what the
+    ``endpoint_key``, ``target_key`` and ``connection_key`` are what the
     request *says*, and the two ids beside them are what the database could
     resolve those to. A pointer whose target has left the corpus keeps its
     string and loses its id, which is the state the interface renders as
@@ -952,12 +915,10 @@ class SavedRequest(Attributed, Row):
     #: The target the request pinned, by id. NULL means the API's own
     #: configuration, explicitly -- never "inherit a default from somewhere".
     target_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    auth_profile_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    auth_profile_id: Mapped[int | None] = mapped_column(
-        BigId, ForeignKey("auth_profile.id", ondelete="SET NULL"), nullable=True
-    )
-    #: The ``api`` connection this request calls through (Proposal 0018 §3.1),
-    #: the same way: what it *says*, and what that resolved to.
+    #: The ``api`` connection this request calls through (Proposal 0018 §3.1):
+    #: what it *says*, and what that resolved to. This was ``auth_profile_key``
+    #: and ``auth_profile_id`` until stage 5 turned every profile into an api
+    #: connection and rewrote the requests that named one.
     connection_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
     connection_id: Mapped[int | None] = mapped_column(
         BigId, ForeignKey("connection.id", ondelete="SET NULL"), nullable=True
@@ -1787,7 +1748,7 @@ class InputField(Row):
 #: The tables a query starts from, and therefore the ones row-level security is
 #: applied to. Everything else reaches its workspace through a parent.
 WORKSPACE_SCOPED: tuple[str, ...] = (
-    "api", "project", "secret_ref", "auth_profile", "connection", "dataset", "run",
+    "api", "project", "secret_ref", "connection", "dataset", "run",
     "input_event", "change_event", "held_secret",
 )
 # `document` was here for two revisions with no writer and no reader; a table

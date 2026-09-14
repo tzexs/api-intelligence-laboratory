@@ -23,12 +23,13 @@ workspace and its connection's key.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 import yaml
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import inspect, select, text
 
 from lab.connections import Connection
 from lab.connections import registry as connections_mod
@@ -299,9 +300,17 @@ def test_the_step_two_revision_fills_a_profile_from_what_it_references(root: Pat
             "(9, 7, 'ocm-production', 'OCM production', 'api_key_header', 'source', "
             "4, 2, '2026-01-01 00:00:00')"
         ))
+        # And one that answers no API and nothing names: it has no connection
+        # to become, and stage 5 writes it to the change log instead.
+        connection.execute(text(
+            "INSERT INTO auth_profile (id, workspace_id, profile_key, name, type, "
+            "category, bound_api_id, secret_ref_id, created_at) VALUES "
+            "(10, 7, 'idle-key', 'Idle key', 'bearer', 'both', "
+            "NULL, 2, '2026-01-01 00:00:00')"
+        ))
     engine.dispose()
 
-    upgrade(url, "head")
+    upgrade(url, "c4e8b1d7a9f2")
 
     engine = engine_for(url=url)
     with engine.connect() as connection:
@@ -316,6 +325,38 @@ def test_the_step_two_revision_fills_a_profile_from_what_it_references(root: Pat
         assert connection.execute(text(
             "SELECT secret_key FROM secret_ref WHERE id = 2"
         )).scalar_one() is None
+    engine.dispose()
+
+    # And to head: Proposal 0018 stage 5 turns the profile, bound to `ocm`,
+    # into an api connection for `ocm`, and the table goes.
+    upgrade(url, "head")
+    engine = engine_for(url=url)
+    with engine.connect() as connection:
+        made = connection.execute(text(
+            "SELECT connection_key, direction, type, config, secret_ref "
+            "FROM connection WHERE workspace_id = 7"
+        )).one()  # one: the idle profile became no connection
+        assert (made.connection_key, made.direction, made.type) == ("ocm-production-ocm", "api", "api")
+        config = made.config if isinstance(made.config, dict) else json.loads(made.config)
+        assert config == {"api": "ocm", "auth": "api_key_header"}
+        assert made.secret_ref == "env:OCM_API_KEY"
+        assert "auth_profile" not in inspect(engine).get_table_names()
+        # The idle one is on the record, field by field, reference kept as one.
+        event = connection.execute(text(
+            "SELECT id, action FROM change_event WHERE object_type = 'auth_profile' "
+            "AND object_key = 'idle-key'"
+        )).one()
+        assert event.action == "deleted"
+        rows = connection.execute(text(
+            "SELECT field, from_value, from_hash FROM change_field WHERE event_id = :id"
+        ), {"id": event.id}).all()
+        fields = {r.field: r for r in rows}
+        # Classified as the audit trail classifies: the reference and the
+        # enum-shaped values as themselves, free text as a digest only.
+        assert fields["secret_ref"].from_value == "env:OCM_API_KEY"
+        assert fields["type"].from_value == "bearer"
+        assert fields["id"].from_value == "idle-key"
+        assert fields["name"].from_value is None and fields["name"].from_hash is not None
     engine.dispose()
 
 
@@ -349,7 +390,7 @@ def test_the_0018_revision_keeps_a_destination_profile_as_a_profile(root: Path):
         ))
     engine.dispose()
 
-    upgrade(url, "head")
+    upgrade(url, "dac41eeeb270")
 
     engine = engine_for(url=url)
     columns = {c["name"] for c in inspect(engine).get_columns("auth_profile")}

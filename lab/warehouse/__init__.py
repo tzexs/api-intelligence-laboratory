@@ -30,7 +30,6 @@ from lab.warehouse.base import (
     credential_for,
     open_session,
 )
-from lab.warehouse.snowflake import USABLE_PROFILE_TYPES
 
 #: Every system this build knows how to reach, by the ``type`` a connection
 #: carries. Order is the order the interface offers them.
@@ -71,7 +70,6 @@ __all__ = [
     "OK",
     "PROBE",
     "UNSUPPORTED",
-    "USABLE_PROFILE_TYPES",
     "WAREHOUSES",
     "WAREHOUSE_TYPES",
     "Credential",

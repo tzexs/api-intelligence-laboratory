@@ -39,7 +39,6 @@ from lab.connections.load import (
     qualified_parts,
 )
 from lab.core.paths import records_at, resolve
-from lab.profiles import AuthProfile
 
 CONFIG = {"account": "ab12345.eu-west-1", "user": "LOADER", "warehouse": "WH"}
 PASSWORD = "a-password-long-enough-to-redact"
@@ -53,12 +52,6 @@ def destination(**overrides: Any) -> Connection:
               "type": "snowflake", "config": dict(CONFIG),
               "secret_ref": "env:SNOWFLAKE_PASSWORD"}
     return Connection(**{**fields, **overrides})
-
-
-def profile(**overrides: Any) -> AuthProfile:
-    fields = {"id": "wh-login", "name": "WH Login", "type": "basic",
-              "secret_ref": "env:WH_PASSWORD"}
-    return AuthProfile(**{**fields, **overrides})
 
 
 class FakeCursor:

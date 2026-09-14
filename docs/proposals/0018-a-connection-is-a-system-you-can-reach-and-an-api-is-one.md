@@ -210,7 +210,7 @@ confusion, and its old category.
 | 2 | **Two password models on the connection form** | Self-contained, and the one the owner wants soonest. Needs the key decision of §3.4 answered first | **done 2026-09-14** — §9; revision `3e7b84796603` |
 | 3 | **The `api` connection kind**, with its scheme fields and its endpoint selection | The heart. Needs §3.2 answered first | **done 2026-09-14** — §10; revision `4e830842f081` |
 | 4 | **Project cardinality** — one destination, at most one source, many API connections | Depends on 3 existing | **done 2026-09-15** — §11; revision `6985f2a1ac4a` |
-| 5 | **Remove `AuthProfile`** and migrate what exists onto `api` connections | Last: it is the removal that only becomes safe once 3 and 4 carry what it carried | not built |
+| 5 | **Remove `AuthProfile`** and migrate what exists onto `api` connections | Last: it is the removal that only becomes safe once 3 and 4 carry what it carried | **done 2026-09-15** — §12; revision `02f30fd8f45b` |
 
 ---
 
@@ -424,3 +424,41 @@ API connection is in a project by being called from one, and `members` keeps
 its narrower job — which APIs this investigation concerns, with or without a
 credential. The tab that listed them was called *Source Connections*; it is
 called *APIs* now, because that is what it lists.
+
+---
+
+## 12. Stage 5, as built (2026-09-15)
+
+**Removed, not renamed.** `lab/profiles/` is gone, with its routes, its
+screens, its tab on the project, its nav entry and its tests. Nothing called
+`ApiConnection` or `Profile` survives; the scheme vocabulary had already
+moved to `lab/connections/scheme.py` in stage 3, and the connection is the
+one entity that authenticates anything.
+
+**Migrated, not dropped.** Revision `02f30fd8f45b` turns every profile into
+`api` connections: one per API it answered — the API it was bound to, and
+every API a saved request used it against — selecting no operations (the
+whole API), keeping the profile's name, reference, description and notes,
+and every saved request that named the profile is rewritten to call through
+the connection made for its API. A profile that answered no API and was
+named by no request has no connection to become; its fields are written to
+`change_event` as a deletion, so what was configured is on the record even
+though nothing used it. Then `saved_request.auth_profile_key` and
+`auth_profile_id` go, and the `auth_profile` table with them.
+
+**What a request selects.** `RunRequest.connection`, `SavedRequest.connection_id`,
+`SanityCheckPayload.connection`. The endpoint's JSON says `credentials`
+with an `offered` list — the `auth_profiles.profiles` key stage 3 kept for
+compatibility is retired here — and the chooser is called *Credential*. The
+run manifest records the label under `credential`, where `auth_profile`
+was. The Secrets screen's "In use" now lists what connections name, which
+§9 had left for later; a held password shows as what it is.
+
+**What did not move.** `Connection.model_fields` still has no
+`auth_profile_id`, and no model has a field a value could occupy; both are
+pinned by tests that survived the removal. Every behaviour worth keeping
+from the profile tests — verdicts against alternatives, an unsupported
+scheme offered but not selectable, a missing credential blocking even where
+the API calls auth optional, the credential reaching the transport and never
+the evidence, the manifest recording a name only — is asserted again in
+`tests/test_api_connections.py`, against connections.

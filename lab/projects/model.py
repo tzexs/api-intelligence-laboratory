@@ -46,7 +46,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from lab.core.redaction import credential_header_reason
 
@@ -170,34 +170,19 @@ class SavedRequest(BaseModel):
     date_window: DateWindow = Field(default_factory=DateWindow)
     experiments: tuple[str, ...] = DEFAULT_EXPERIMENTS
     experiment_config: dict[str, dict[str, Any]] = Field(default_factory=dict)
-    #: Which authentication profile this request uses, by id. Profiles are
-    #: workspace-level and owned by nobody, so this is a reference out of the
-    #: project rather than into it -- and the same profile answers requests in
-    #: any number of projects without being copied.
+    #: Which ``api`` connection this request calls through, by id (Proposal
+    #: 0018 §3.1). Connections are workspace-level and owned by nobody, so this
+    #: is a reference out of the project rather than into it -- and the same
+    #: connection answers requests in any number of projects without being
+    #: copied.
     #:
     #: ``None`` means none was chosen, and the API's own configuration acts
-    #: exactly as it did before profiles existed. An explicit selection, never
-    #: inherited and never defaulted: two states, not a chain.
-    auth_profile_id: str | None = None
-    #: Which ``api`` connection this request calls through, by id (Proposal
-    #: 0018 §3.1). A reference out of the project, exactly like
-    #: ``auth_profile_id``, and the two are exclusive: a request naming both
-    #: would carry two answers to which credential it presents, and Forge API
-    #: does not choose between real answers.
+    #: exactly as it did before credentials could be selected. An explicit
+    #: selection, never inherited and never defaulted: two states, not a chain.
     connection_id: str | None = None
 
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
-
-    @model_validator(mode="after")
-    def _one_credential(self) -> SavedRequest:
-        if self.auth_profile_id and self.connection_id:
-            raise ValueError(
-                f"a saved request selects one credential: this one names both the "
-                f"profile {self.auth_profile_id!r} and the connection "
-                f"{self.connection_id!r}. Clear one of them."
-            )
-        return self
 
     @field_validator("headers")
     @classmethod

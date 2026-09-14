@@ -345,11 +345,11 @@ still stands: `corpus/` and `runs/` are facts, on the filesystem.
 Whether the record itself should move is
 [Proposal 0010](docs/proposals/0010-where-the-record-lives.md), and it is moving
 in stages, and it has moved: a connection, a dataset, an authentication
-profile, a declared secret reference, a project and everything inside one, and
+declared secret reference, a project and everything inside one, and
 an API somebody adds through the interface are all rows since
 [Proposal 0013](docs/proposals/0013-the-workspace-leaves-the-repository.md),
 written by their registries, attributed to whoever made them, and never files
-in this repository (`connections/`, `datasets/`, `profiles/`, `secrets/` and
+in this repository (`connections/`, `datasets/`, `secrets/` and
 `projects/` are ignored). What a
 workspace had as files is adopted into rows once, on the machine that has
 them. A workspace belongs to whoever is signed in rather than to the directory, so

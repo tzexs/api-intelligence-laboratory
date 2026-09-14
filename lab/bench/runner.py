@@ -107,9 +107,10 @@ def run_endpoints(
     # the redactor here, which is before the client exists and therefore before
     # anything can be sent or written.
     # The caller may supply the configuration instead of the API's own. That is
-    # how an authentication profile reaches the transport: the product layer
-    # resolves a profile to an `AuthConfig`, and the runner never learns that
-    # profiles exist. Registration with the redactor happens here either way,
+    # how a selected credential -- an api connection -- reaches the transport:
+    # the product layer resolves it to an `AuthConfig`, and the runner never
+    # learns what a connection is. Registration with the redactor happens here
+    # either way,
     # which is before the client exists and therefore before anything can be
     # sent or written.
     auth = auth or api.auth_for(target)
@@ -270,9 +271,9 @@ def run_endpoints(
         "experiment_config": {k: dict(v) for k, v in (experiment_config or {}).items()},
         "credentials": credential_note(spec, auth),
         # Which authentication configuration was used, by name. A label, chosen
-        # by the caller -- the runner does not know what a profile is. Names and
-        # a reference; the value is not here and has nowhere here to be.
-        "auth_profile": auth_label,
+        # by the caller -- the runner does not know what a connection is. Names
+        # and a reference; the value is not here and has nowhere here to be.
+        "credential": auth_label,
         "dry_run": dry_run,
         "written_at": datetime.now(UTC).isoformat(),
     }

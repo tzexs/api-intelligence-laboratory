@@ -3,8 +3,8 @@
 Moved here from ``lab.destinations.snowflake`` when ``Destination`` became a
 :class:`~lab.connections.model.Connection` with ``direction="destination"``.
 Nothing about the SQL changed; what changed is that the credential arrives on
-the connection itself rather than through an
-:class:`~lab.profiles.model.AuthProfile`, which was only ever an API-shaped
+the connection itself rather than through
+an authentication profile (gone since Proposal 0018), which was only ever an API-shaped
 entity being asked to hold one string.
 
 Deliberately not a pipeline. There is no schedule, no watermark, no state

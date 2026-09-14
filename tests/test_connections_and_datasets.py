@@ -692,8 +692,9 @@ def test_a_connection_names_its_own_credential_whichever_way_it_points(
         assert c["auth"]["state"] == "ok"
         assert c["ready_to_test"] is True
 
-    # And no profile was created or consulted to get there.
-    assert client.get("/api/profiles").json()["profiles"] == []
+    # And no profile was created or consulted to get there: there is no such
+    # thing to create (Proposal 0018 stage 5), and the route is gone with it.
+    assert client.get("/api/profiles").status_code == 404
 
 
 def test_the_home_screen_reads_a_workspace_of_connections(client: TestClient):

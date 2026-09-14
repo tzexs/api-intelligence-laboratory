@@ -39,8 +39,6 @@ from lab.core.context import Environment
 from lab.core.redaction import Redactor
 from lab.db.records import Records
 from lab.destinations import DELIVERY_EXPERIMENT, SourcePayload, deliver
-from lab.profiles import AuthProfile
-from lab.profiles import registry as profiles
 from lab.runtime.budget import RequestBudget
 from lab.runtime.client import LabClient
 from lab.runtime.recorder import Recorder
@@ -364,18 +362,21 @@ def test_a_destination_with_no_url_aborts_before_anything_is_sent(
 # ---------------------------------------------------------------------------
 
 
-def test_a_destination_names_a_reference_and_a_request_names_a_profile(root: Path):
+def test_a_destination_names_a_reference_and_a_request_names_a_connection(root: Path):
     """The claim this phase retired, stated as what replaced it.
 
     One AuthProfile used to answer a source API *and* a destination — the point
     being that authentication is one idea across the pipeline. It is not: an API
     is authenticated by a scheme, and a warehouse by a user and a password. So a
-    saved request still names a profile, and a connection names a secret
-    reference, and neither borrows the other's shape.
+    request calls through an ``api`` connection that carries the scheme, a
+    destination names a secret reference, and neither borrows the other's
+    shape -- both are connections, and that is the one entity (Proposal 0018).
     """
-    profiles.create_profile(
-        Records.local(root), AuthProfile(id="pending", name="Company Key", type="api_key_header",
-                          parameter="X-API-Key", secret_ref="env:COMPANY_KEY"))
+    caller = create_connection(
+        Records.local(root), Connection(id="pending", name="Company Key", direction="api",
+                         type="api", config={"api": "demo", "auth": "api_key_header",
+                                             "parameter": "X-API-Key"},
+                         secret_ref="env:COMPANY_KEY"))
     destination = create_connection(
         Records.local(root), Connection(id="pending", name="Sink", direction="destination",
                          type="http", config={"url": "https://sink.invalid"},
@@ -384,8 +385,8 @@ def test_a_destination_names_a_reference_and_a_request_names_a_profile(root: Pat
     assert destination.secret_ref == "env:COMPANY_KEY"
     assert "auth_profile_id" not in Connection.model_fields
     # The same *reference* can still serve both, which was the useful half of
-    # the original claim -- it is the entity that stopped being shared.
-    assert profiles.load_profile(Records.local(root), "company-key").secret_ref == destination.secret_ref
+    # the original claim -- it is the entity that stopped being two.
+    assert caller.secret_ref == destination.secret_ref
 
 
 
@@ -409,7 +410,7 @@ def test_a_destination_holds_a_reference_never_a_credential(root: Path):
 
 
 def test_no_second_authentication_model_was_introduced():
-    """One AuthProfile, and it is the APIs'. No warehouse variant of it.
+    """One credential shape, the connection's. No warehouse variant, no profile beside it.
 
     The original property was "no SourceAuthProfile, no DestinationAuthProfile"
     — one model for both sides. The resolution went the other way: a warehouse

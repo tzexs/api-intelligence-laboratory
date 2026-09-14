@@ -9,7 +9,7 @@ thing that pays it back:
     answer.
 
 This is that, and it is step 5 of Proposal 0013. Every registry already knows
-how to write its own objects as YAML -- ``dump_connection``, ``dump_profile``,
+how to write its own objects as YAML -- ``dump_connection``,
 ``dump_project`` and the rest were kept for exactly this -- so what is here is
 composition and two decisions.
 
@@ -39,7 +39,6 @@ from lab.apis import registry as apis_mod
 from lab.connections import registry as connections_mod
 from lab.datasets import registry as datasets_mod
 from lab.db.records import Records
-from lab.profiles import registry as profiles_mod
 from lab.projects import ingestion as ingestion_mod
 from lab.projects import registry as projects_mod
 from lab.secrets import registry as secrets_mod
@@ -62,7 +61,6 @@ What it holds:
 |---|---|
 | `connections/` | how this workspace reaches a system, either direction |
 | `datasets/` | one saved query each, and the connection it runs on |
-| `profiles/` | how this workspace authenticates to an API |
 | `secrets/` | credential references somebody wrote down. **Names, never values** |
 | `projects/` | one investigation each, with its requests and plans |
 | `corpus/` | the APIs somebody added through the interface |
@@ -140,13 +138,6 @@ def export_workspace(
             datasets_mod.dump_dataset(dataset),
         )
         report.record("datasets")
-
-    for profile in profiles_mod.load_profiles(records).profiles:
-        _write(
-            target / profiles_mod.PROFILES_DIRNAME / f"{profile.id}.yaml",
-            profiles_mod.dump_profile(profile),
-        )
-        report.record("profiles")
 
     for secret in secrets_mod.load_secrets(records).secrets:
         _write(

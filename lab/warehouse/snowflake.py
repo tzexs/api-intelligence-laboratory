@@ -31,11 +31,6 @@ from lab.warehouse.base import (
 )
 from lab.warehouse.base import open_session as _open_session
 
-#: Profile types Snowflake can present, for the destination side that once
-#: reached its credential through an :class:`~lab.profiles.model.AuthProfile`.
-#: Kept until the last reader of it goes.
-USABLE_PROFILE_TYPES: frozenset[str] = frozenset({"basic"})
-
 #: A preview's row cap bounds what is *shown*; this bounds what the warehouse
 #: is asked to *do*. Thirty seconds is generous for a query somebody is
 #: iterating on and far short of a runaway.
@@ -275,7 +270,6 @@ __all__ = [
     "SESSION_KEYS",
     "STATEMENT_TIMEOUT_SECONDS",
     "UNSUPPORTED",
-    "USABLE_PROFILE_TYPES",
     "WAREHOUSE",
     "Credential",
     "CredentialUnavailable",

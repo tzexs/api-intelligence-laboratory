@@ -294,7 +294,6 @@ def _request_model(row: Any) -> SavedRequest:
         date_window=DateWindow(start=window.get("start"), end=window.get("end")),
         experiments=tuple(row.experiments or ()),
         experiment_config=dict(row.experiment_config or {}),
-        auth_profile_id=row.auth_profile_key,
         connection_id=row.connection_key,
         created_at=_aware(row.created_at),
         updated_at=_aware(row.updated_at),
@@ -308,7 +307,6 @@ def _request_values(request: SavedRequest) -> dict[str, Any]:
         "api_key": request.api_id,
         "endpoint_key": request.endpoint_id,
         "target_key": request.target_id,
-        "auth_profile_key": request.auth_profile_id,
         "connection_key": request.connection_id,
         "parameters": dict(request.parameters),
         "headers": dict(request.headers),
@@ -428,18 +426,6 @@ def _connection_id(session: Any, workspace_id: int, key: str | None) -> int | No
     ).scalar_one_or_none()
 
 
-def _profile_id(session: Any, workspace_id: int, key: str | None) -> int | None:
-    if not key:
-        return None
-    from sqlalchemy import select  # noqa: PLC0415
-
-    from lab.db.models import Profile  # noqa: PLC0415
-
-    return session.execute(
-        select(Profile.id).filter_by(workspace_id=workspace_id, profile_key=key)
-    ).scalar_one_or_none()
-
-
 def _endpoint_id(session: Any, api_row_id: int | None, endpoint_key: str) -> int | None:
     if api_row_id is None:
         return None
@@ -457,7 +443,6 @@ def _resolve_request(session: Any, workspace_id: int, row: Any, request: SavedRe
         setattr(row, name, value)
     api_row_id = _api_id(session, workspace_id, request.api_id)
     row.endpoint_id = _endpoint_id(session, api_row_id, request.endpoint_id)
-    row.auth_profile_id = _profile_id(session, workspace_id, request.auth_profile_id)
     row.connection_id = _connection_id(session, workspace_id, request.connection_id)
 
 
@@ -1095,8 +1080,8 @@ def read_files(root: Path) -> tuple[tuple[ReadProject, ...], tuple[str, ...]]:
 def adopt_files(records: Records, root: Path) -> AdoptionReport:
     """Take the workspace's project trees into rows, once.
 
-    Run after connections and profiles, so a destination reference and a
-    request's profile resolve to rows. A plan whose saved request is missing
+    Run after connections, so a destination reference and a request's
+    connection resolve to rows. A plan whose saved request is missing
     from the files is reported rather than adopted: the registry refuses one
     at creation, and adoption must not be the door that lets one in.
     """

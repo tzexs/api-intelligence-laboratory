@@ -162,13 +162,21 @@ def _by_reference(session: Any, workspace_id: int, reference: str) -> Any:
 
 
 def _still_named(session: Any, row: Any) -> bool:
-    """Whether an API or a profile still names this reference."""
+    """Whether an API or a connection still names this reference.
+
+    A connection names its reference as a string (Proposal 0018: it is the
+    one workspace object that carries a credential reference), so the match
+    is on the reference itself rather than on a resolved id.
+    """
     from sqlalchemy import exists, or_, select  # noqa: PLC0415
 
-    from lab.db.models import Api, Profile  # noqa: PLC0415
+    from lab.db.models import Api, Connection  # noqa: PLC0415
 
     return bool(session.execute(select(or_(
-        exists().where(Profile.secret_ref_id == row.id),
+        exists().where(
+            Connection.workspace_id == row.workspace_id,
+            Connection.secret_ref == row.reference,
+        ),
         exists().where(Api.auth_secret_ref_id == row.id),
     ))).scalar_one())
 

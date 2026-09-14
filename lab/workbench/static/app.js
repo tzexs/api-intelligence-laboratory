@@ -51,15 +51,12 @@ const S = {
   // A chosen file, held in the browser until Analyze posts its bytes. Its name
   // is shown here and goes nowhere else.
   specFile: null,
-  // Which profile answers this endpoint, for this request. Explicit: nothing
-  // fills it in, and leaving it null is the pre-profile behaviour.
-  authProfileId: null,
-  // Or which api connection the request calls through (Proposal 0018 §3.1).
-  // One or the other; both is refused by the server rather than ranked.
+  // Which api connection the request calls through (Proposal 0018 §3.1).
+  // Explicit: nothing fills it in, and leaving it null is the API's own
+  // configuration acting, as before a credential could be chosen.
   connectionId: null,
   // Operations per API, fetched once for the selection picker on the form.
   connEndpoints: {},
-  profileDraft: null,
 
   apis: [],
   apiId: null,
@@ -113,7 +110,7 @@ const el = (tag, attrs = {}, ...kids) => {
 
 /* ── the index of an area ──────────────────────────────────────
  *
- * Each workspace area — Projects, APIs, Authentication Profiles, Destinations
+ * Each workspace area — Projects, APIs, Connections, Destinations
  * — opens on a list of what it holds, and that list belongs in the content
  * area rather than in the nav column. The column is 200px wide: it can hold a
  * name and a truncated count, which is enough to *switch* between things you
@@ -141,7 +138,7 @@ const indexEmpty = (text) => el('p', { class: 'muted' }, text);
 
 /* ── the pieces every table is built from ──────────────────────
  *
- * Four areas list things a person acts on — projects, APIs, profiles,
+ * Four areas list things a person acts on — projects, APIs, connections,
  * destinations — and until now each one invented its own row: a button here, a
  * link there, `delete` as bare text at the end of a line. Four dialects of the
  * same sentence. These are the words all four use now, so a row learned in one
@@ -340,11 +337,11 @@ const LEARN = {
         + 'rather than a constant.'],
       ['basic', 'A user and a password, base64 in the Authorization header. '
         + 'Some providers make the "user" a compound of several fields; that is '
-        + 'the basic_composite profile type.'],
+        + 'the basic_composite scheme.'],
       ['oauth2 / client credentials', 'You exchange an id and a secret for a '
         + 'short-lived token, then send the token. Two calls where the others '
-        + 'need one, and the token expires — which is why it is a profile type '
-        + 'and not something you paste in.'],
+        + 'need one, and the token expires — which is why it is a scheme of its '
+        + 'own and not something you paste in.'],
     ],
   },
   credentials: {
@@ -423,8 +420,8 @@ const LEARN = {
     title: 'Destinations — where the result lands',
     body: [
       ['Configuration, not credentials', 'Account, warehouse, database, schema, '
-        + 'role. The password comes from an authentication profile, by '
-        + 'reference — there is no field for one here.'],
+        + 'role. The password is the connection\'s own: a reference, or typed '
+        + 'and held sealed — never a field beside the configuration.'],
       ['append vs replace', 'Replace truncates first, so re-running leaves the '
         + 'table holding exactly what this load put there. There is no '
         + 'incremental mode, because incremental needs a record identity the '
@@ -708,7 +705,7 @@ const MEMBER_STATE = {
 // the interface, which made every API in the corpus invisible until somebody
 // added it to a project.
 const WORKSPACE_VIEWS = new Set(
-  ['home', 'projects', 'library', 'workspace-profiles', 'workspace-destinations',
+  ['home', 'projects', 'library', 'workspace-destinations',
     'workspace-connections', 'workspace-datasets',
     'workspace-secrets', 'workspace-access', 'account', 'console'],
 );
@@ -1033,8 +1030,6 @@ function navHead() {
       el('div', { class: 'nav-group' }, 'Integrations'),
       item('workspace-connections', 'Connections', () => showWorkspaceConnections(),
         'Systems you read from and write to, and the credentials that reach them.'),
-      item('workspace-profiles', 'Authentication Profiles',
-        () => showWorkspaceProfiles(), 'How you authenticate against an API.'),
       item('workspace-secrets', 'Secrets', () => showSecrets(),
         'Where credential values live, and whether this machine can reach them.'),
 
@@ -1193,7 +1188,6 @@ async function showHome() {
     connections: (it) => (it.connection_id ? showConnection(it.connection_id)
       : showWorkspaceConnections()),
     destinations: () => showWorkspaceConnections('destination'),
-    profiles: () => showWorkspaceProfiles(),
     secrets: () => showSecrets(),
   };
 
@@ -1313,7 +1307,6 @@ async function showHome() {
       inv(c.apis, 'APIs', () => showApis()),
       inv(c.endpoints, 'endpoints', null),
       inv(c.connections, 'connections', () => showWorkspaceConnections()),
-      inv(c.profiles, 'auth profiles', () => showWorkspaceProfiles()),
       inv(c.runs, 'runs', null)),
 
     el('div', { class: 'inventory credentials' },
@@ -1908,8 +1901,8 @@ async function showAccess() {
       createAction('+ Add account', () => showUserForm())),
     el('p', { class: 'field-note dim' },
       'This is the platform login and nothing else. It is not related to '
-      + 'Authentication Profiles, which are the credentials a request presents to '
-      + 'a provider — an account never reaches an API, and a profile never signs '
+      + 'Connections, which carry the credentials a request presents to a '
+      + 'provider — an account never reaches an API, and a connection never signs '
       + 'anybody in.'),
     el('div', { class: data.enabled ? 'banner info' : 'banner warn' },
       el('b', {}, data.enabled
@@ -3063,7 +3056,7 @@ async function showApiSettings(apiId) {
       ...row('tier', 'Tier', tier),
       ...row('auth-mode', 'Authentication', mode,
         'What the provider demands. Changing it does not change what a saved '
-        + 'request sends — a profile still has to be chosen.'),
+        + 'request sends — a credential still has to be chosen.'),
       ...row('secret_ref', 'Credential reference',
         input('secret_ref', a.auth.credential ? a.auth.credential.secret_ref : '',
           'ocm/api-key · aws:prod/lab/ocm#api_key'),
@@ -3590,7 +3583,7 @@ async function showSecrets() {
       : null,
 
     // Declared before "in use", because this is the half a person owns. The
-    // other table is a consequence of what the corpus and the profiles name.
+    // other table is a consequence of what the corpus and the connections name.
     el('h3', {}, `Declared (${data.declared.length})`),
     el('p', { class: 'muted' },
       'References written down here, whether or not anything uses one yet. '
@@ -3656,7 +3649,7 @@ async function showSecrets() {
             ...s.used_by.map((u) => el('div', {}, `${u.kind} · ${u.name}`)))))))
       : el('p', { class: 'muted' },
         'No credential references yet. They appear here as soon as an API, a '
-        + 'target or a profile names one.'),
+        + 'target or a connection names one.'),
 
     ...(data.errors || []).map((e) => el('div', { class: 'banner warn' },
       el('b', {}, 'A declared secret file could not be read'), e))));
@@ -3838,99 +3831,6 @@ function showDeclareSecret(prefill = {}) {
   (prefill.ref ? name : ref).focus();
 }
 
-/** The workspace's profiles, reached without going through a project. */
-async function showWorkspaceProfiles() {
-  leaveForArea('workspace-profiles', '#/profiles');
-
-  const data = await api('/api/profiles');
-
-  // Grouped by how far a profile reaches: bound to one API, or offered for
-  // any. There used to be a Source and a Destination heading as well, from
-  // the time a warehouse reached its password through a profile; a
-  // connection names its own reference now, so a profile has no side and the
-  // screen stopped offering one (Proposal 0018 stage 1).
-  const groups = [
-    ['One API', data.profiles.filter((p) => p.bound_api)],
-    ['Any API', data.profiles.filter((p) => !p.bound_api)],
-  ];
-
-  $('#welcome').hidden = true;
-  const ws = $('#workspace');
-  ws.hidden = false;
-  ws.replaceChildren(el('div', { class: 'workspace' },
-    wsHead('Authentication Profiles',
-      'how Forge API authenticates to a provider · not how you sign in here',
-      createAction('+ Create Profile', () => showProfileForm())),
-    el('p', { class: 'muted' },
-      'How you authenticate to somebody else, described once. A profile is owned '
-      + 'by nobody: not by an API, whose requirement says what the provider '
-      + 'demands, and not by a project, because the same key answers endpoints '
-      + 'across several. It names a credential by reference and never holds one. '
-      + 'A warehouse password is not a profile: a connection, source or '
-      + 'destination, names its own reference.'),
-    // Two things called authentication, and they must never be confused. One is
-    // the key Forge API presents to Yardi; the other is the password that
-    // gets a person into Forge API. Nothing here can do the second.
-    el('p', { class: 'field-note dim' },
-      'These are the credentials a request carries — an API key, a bearer token. '
-      + 'They are not accounts: no profile can sign anybody in, and no account is '
-      + 'ever presented to a provider. Who may sign in to Forge API lives under '
-      + 'your profile menu, in Accounts.'),
-    // The same table the library and the projects use: a name with its
-    // description under it, states as pills, and every action behind the ⋯ at
-    // the end of the row.
-    data.profiles.length
-      ? el('table', { class: 'rows' },
-        el('thead', {}, el('tr', {},
-          el('th', { class: 'w-name' }, 'profile'), el('th', {}, 'type'),
-          el('th', {}, 'sends'), el('th', {}, 'credential'),
-          el('th', { class: 'w-menu' }, ''))),
-        // One tbody per group, so the three headings an operator asked for are
-        // rows in the table they label rather than a second list somewhere else.
-        ...groups.filter(([, m]) => m.length).map(([heading, members]) => el('tbody', {},
-          el('tr', { class: 'group-row' },
-            el('td', { colspan: '5' }, heading)),
-          ...members.map((pr) => el('tr', {
-            class: 'clickable', onclick: () => showProfile(pr.id),
-          },
-          el('td', { class: 'w-name' },
-            el('div', { class: 'index-name' }, pr.name),
-            pr.bound_api
-              ? el('div', { class: 'field-note' }, 'answers ', el('code', {}, pr.bound_api))
-              : null,
-            (pr.tags || []).length
-              ? el('div', { class: 'tags' },
-                ...pr.tags.map((t) => el('span', { class: 'tag' }, t)))
-              : null,
-            !pr.executable
-              ? el('div', { class: 'field-note unknown-val' },
-                'configured · unsupported for execution')
-              : null),
-          el('td', { class: 'mono' }, pr.type),
-          el('td', { class: 'mono' }, profileSends(pr)),
-          el('td', {}, credentialPill(pr.credential)),
-          el('td', { class: 'w-menu' }, rowMenu([
-            { label: 'Edit', onclick: () => showProfileForm(pr) },
-            { label: 'Info', onclick: () => showProfile(pr.id) },
-            {
-              label: 'Delete',
-              danger: true,
-              onclick: async () => {
-                if (!confirm(`Delete profile "${pr.name}"?\n\n`
-                  + 'Saved requests in ANY project that selected it keep the selection '
-                  + 'and report it as missing — nothing is silently sent '
-                  + 'unauthenticated.')) return;
-                await api(`/api/profiles/${pr.id}`, { method: 'DELETE' });
-                showWorkspaceProfiles();
-              },
-            },
-          ])))))))
-      : el('p', { class: 'muted' }, 'None yet.'),
-    ...(data.errors || []).map((e) => el('div', { class: 'banner warn' },
-      el('b', {}, 'A profile file could not be read'), e))));
-  crumbs();
-}
-
 /** The workspace's destinations, reached without going through a project.
  *
  * Same standing as the profiles screen, and for the same reason: a destination
@@ -4038,8 +3938,8 @@ async function _retiredWorkspaceDestinations() {
                   : el('p', { class: 'muted' }, 'Nothing configured yet.'),
                 el('p', { class: 'field-note' },
                   'Connection metadata only. No credential appears here or in '
-                  + 'the file behind it — the password is reached through the '
-                  + 'profile above, by reference.')))
+                  + 'the file behind it — the password is the connection\'s own, '
+                  + 'by reference or held sealed.')))
             : null,
         ].filter(Boolean))))
       : el('p', { class: 'muted' }, 'None yet.'),
@@ -4586,7 +4486,7 @@ function showProjectOverview() {
   // Syncs, which sat below three tables, so the thing a person opens
   // a project to see was the thing furthest from the top.
   const sections = {
-    activity: [], source: [], apis: [], saved: [], profiles: [], destinations: [],
+    activity: [], source: [], apis: [], saved: [], destinations: [],
     plans: [], ingestion: [],
   };
   let nodes = sections.apis;
@@ -4617,8 +4517,8 @@ function showProjectOverview() {
     'The APIs this project calls. Each is a reference to an API already known '
     + 'here — the base URL, host allowlist, budget and endpoints stay in the '
     + 'corpus, so the same API can serve any number of projects. Which credential '
-    + 'a request presents is chosen per saved request: an API connection, or an '
-    + 'authentication profile.'));
+    + 'a request presents is chosen per saved request, from the API connections '
+    + 'that cover its endpoint.'));
   if (!p.members.length) {
     nodes.push(el('p', { class: 'muted' },
       'This project has no APIs yet. Add API picks one already known here; '
@@ -4762,57 +4662,6 @@ function showProjectOverview() {
     nodes.push(el('div', { class: 'banner warn' },
       el('b', {}, 'A saved request file could not be read'), err));
   }
-
-  // -- authentication profiles --------------------------------------------
-  nodes = sections.profiles;
-  nodes.push(el('p', { class: 'muted' },
-    'Workspace-level, shown here because this is where they get used — this same '
-    + 'list appears in every project, and editing one here edits it everywhere. ',
-    el('button', {
-      class: 'btn ghost', style: 'padding:1px 8px',
-      onclick: showWorkspaceProfiles,
-    }, 'manage profiles')));
-
-  if (!(p.profiles || []).length) {
-    nodes.push(el('p', { class: 'muted' }, 'None yet.'));
-  } else {
-    nodes.push(el('table', { class: 'rows' },
-      el('thead', {}, el('tr', {},
-        el('th', {}, 'name'), el('th', {}, 'type'), el('th', {}, 'sends'),
-        el('th', {}, 'credential'), el('th', {}, ''))),
-      el('tbody', {}, p.profiles.map((pr) => el('tr', {},
-        el('td', {},
-          el('button', {
-            class: 'btn ghost', style: 'padding:1px 8px',
-            onclick: () => showProfile(pr.id),
-          }, pr.name),
-          !pr.executable
-            ? el('div', { class: 'field-note unknown-val' },
-              'configured · unsupported for execution')
-            : null),
-        el('td', { class: 'mono' }, pr.type),
-        el('td', { class: 'mono' }, profileSends(pr)),
-        el('td', {}, credentialPill(pr.credential)),
-        el('td', {}, el('button', {
-          class: 'btn ghost',
-          onclick: async () => {
-            if (!confirm(`Delete profile "${pr.name}"?\n\n`
-              + 'Saved requests that selected it keep the selection and report it '
-              + 'as missing — nothing is silently sent unauthenticated.')) return;
-            await api(`/api/profiles/${pr.id}`,
-              { method: 'DELETE' });
-            S.project = await api(`/api/projects/${S.projectId}`);
-            showProjectOverview();
-          },
-        }, 'delete')))))));
-  }
-  for (const err of p.profile_errors || []) {
-    nodes.push(el('div', { class: 'banner warn' },
-      el('b', {}, 'A profile file could not be read'), err));
-  }
-  nodes.push(el('div', { class: 'actions' },
-    el('button', { class: 'btn', onclick: () => showProfileForm() },
-      '+ Create Authentication Profile')));
 
   // -- the destination connection (Proposal 0018 §3.3: exactly one) ----------
   nodes = sections.destinations;
@@ -5015,7 +4864,6 @@ function showProjectOverview() {
     ['activity', 'Activity'],
     ['apis', 'APIs'],
     ['saved', 'Saved Requests'],
-    ['profiles', 'Authentication Profiles'],
     ['source', 'Source Connection'],
     ['destinations', 'Destination Connection'],
     ['plans', 'Syncs'],
@@ -5072,16 +4920,16 @@ async function loadProjectActivity() {
         el('span', { class: `outcome o-${k}`, style: 'margin-right:4px' }, `${k} ${v}`))))))));
 }
 
-/* ── authentication profiles ───────────────────────────────────
+/* ── authentication schemes ────────────────────────────────────
  *
- * A profile is how the *user* authenticates; an endpoint's requirement is what
- * the *provider* demands. The screens below never merge those two, and nothing
- * here selects a profile on anybody's behalf: a selection is an act, recorded
- * on the saved request.
+ * The scheme an api connection carries: how the *user* authenticates. An
+ * endpoint's requirement is what the *provider* demands, and nothing here
+ * merges the two or selects a credential on anybody's behalf: a selection is
+ * an act, recorded on the saved request.
  */
 
 /** Which fields a type gives meaning to. The form shows only these. */
-const PROFILE_FIELDS = {
+const SCHEME_FIELDS = {
   none: [],
   api_key_header: ['parameter', 'secret_ref'],
   api_key_query: ['parameter', 'secret_ref'],
@@ -5095,7 +4943,7 @@ const PROFILE_FIELDS = {
   body_credential: ['secret_ref'],
 };
 
-const PROFILE_LABELS = {
+const SCHEME_LABELS = {
   none: 'None', api_key_header: 'API Key · header', api_key_query: 'API Key · query',
   bearer: 'Bearer Token', basic: 'Basic Auth', oauth2: 'OAuth2',
   openid_connect: 'OpenID Connect', mtls: 'mTLS',
@@ -5128,7 +4976,7 @@ const FIELD_HELP = {
     + 'redactor, and never stored here.',
 };
 
-function profileSends(p) {
+function schemeSends(p) {
   if (p.type === 'api_key_header') return `${p.parameter} header`;
   if (p.type === 'api_key_query') return `${p.parameter} query`;
   if (p.type === 'bearer') return `Authorization: ${p.scheme}`;
@@ -5146,162 +4994,6 @@ function credentialPill(c) {
     el('span', { class: shape[0] }, shape[1]),
     c.ref ? el('div', { class: 'field-note mono' }, c.ref) : null);
 }
-
-/** Step 1: the type. Step 2: only the fields that type gives meaning to. */
-/* The one choice an operator makes about reach, over the one axis the model
- * keeps: bound to one API, or offered for any. The picker used to offer a
- * side as well — source, destination, either — stored as `category`; a
- * connection names its own credential now, so the side went with Proposal
- * 0018 stage 1 and the picker offers what is still true. */
-const PROFILE_SCOPES = [
-  ['api', 'One API'],
-  ['any', 'Any API'],
-];
-
-/* `null` is unbound. An empty string is "One API" chosen and no API picked
- * yet — a distinct state, so the picker stays on "One API" and renders the
- * API select, and saving refuses until one is chosen. */
-const profileScope = (d) => (d.bound_api == null ? 'any' : 'api');
-
-function applyProfileScope(d, scope) {
-  d.bound_api = scope === 'api' ? (d.bound_api || '') : null;
-}
-
-async function showProfileForm(existing = null) {
-  $('#welcome').hidden = true;
-  const ws = $('#workspace');
-  ws.hidden = false;
-  S.profileDraft = existing
-    ? {
-      bound_api: null, ...existing,
-      scopes: (existing.scopes || []).join(' '),
-      tags: (existing.tags || []).join(', '),
-    }
-    : {
-      name: '', type: 'none', bound_api: null, parameter: '',
-      scheme: 'Bearer', scopes: '', secret_ref: '', tags: '',
-    };
-
-  // The binding picker needs the corpus. Fetched once here rather than per
-  // render, and tolerated as empty: a workspace with no APIs can still create a
-  // profile, it just has nothing to bind one to.
-  if (!S.apis) {
-    try { S.apis = (await api('/api/apis')).apis; } catch { S.apis = []; }
-  }
-
-  const render = () => {
-    const d = S.profileDraft;
-    const fields = PROFILE_FIELDS[d.type] || [];
-    const grid = el('div', { class: 'grid' },
-      el('label', { for: 'pf-name' }, 'Name'),
-      el('div', {},
-        el('input', {
-          type: 'text', id: 'pf-name', value: d.name,
-          placeholder: 'OCM Production',
-          oninput: (e) => { d.name = e.target.value; },
-        }),
-        el('div', { class: 'field-note' },
-          'Yours to recognise. A filesystem-safe id is derived from it.')),
-      el('label', {}, 'Used for'),
-      el('div', {},
-        el('select', {
-          id: 'pf-scope',
-          onchange: (e) => { applyProfileScope(d, e.target.value); render(); },
-        }, PROFILE_SCOPES.map(([v, label]) => el('option', {
-          value: v, selected: v === profileScope(d) ? '' : null,
-        }, label))),
-        el('div', { class: 'field-note' },
-          'How far this credential reaches. A key that answers one provider is '
-          + 'for requests against that API alone; one that answers several is '
-          + 'for any. A warehouse password is not a profile — its connection '
-          + 'names it.')),
-      // The binding, and only when the scope calls for one. Open Charge Map's
-      // key answers Open Charge Map and nothing else — that is this field.
-      profileScope(d) === 'api'
-        ? el('label', { for: 'pf-bound' }, 'API', el('span', { class: 'req' }, ' *'))
-        : null,
-      profileScope(d) === 'api'
-        ? el('div', {},
-          el('select', {
-            id: 'pf-bound',
-            onchange: (e) => { d.bound_api = e.target.value || null; },
-          },
-          el('option', { value: '' }, '— choose an API —'),
-          (S.apis || []).map((a) => el('option', {
-            value: a.id, selected: a.id === d.bound_api ? '' : null,
-          }, a.id))),
-          el('div', { class: 'field-note' },
-            'This profile is for requests against this API. Choose "Any API" '
-            + 'instead if the credential answers more than one.'))
-        : null,
-      el('label', { for: 'pf-tags' }, 'Tags'),
-      el('div', {},
-        el('input', {
-          type: 'text', id: 'pf-tags', value: d.tags || '',
-          placeholder: 'prod, billing',
-          oninput: (e) => { d.tags = e.target.value; },
-        }),
-        el('div', { class: 'field-note dim' },
-          'Comma separated. Tags filter lists — no tag ever decides which '
-          + 'profile answers a request. That is what "Used for" is for.')),
-      el('label', {}, 'Authentication type'),
-      el('div', {},
-        el('select', {
-          id: 'pf-type',
-          onchange: (e) => { d.type = e.target.value; render(); },
-        }, Object.keys(PROFILE_FIELDS).map((t) => el('option', {
-          value: t, selected: t === d.type ? '' : null,
-        }, PROFILE_LABELS[t]))),
-        !EXECUTABLE_TYPES.has(d.type)
-          ? el('div', { class: 'banner warn', style: 'margin-top:8px' },
-            el('b', {}, 'Configured, unsupported for execution'),
-            `${PROFILE_LABELS[d.type]} can be described and kept here, and it will take `
-            + 'part in matching. This build\'s transport cannot present it, so a request '
-            + 'selecting it is refused rather than sent unauthenticated. That is not the '
-            + 'same as the profile being invalid.')
-          : null),
-    );
-
-    for (const f of fields) {
-      grid.append(el('label', { for: `pf-${f}` }, FIELD_LABELS[f]));
-      grid.append(el('div', {},
-        el('input', {
-          type: 'text', id: `pf-${f}`, value: d[f] || '',
-          placeholder: f === 'secret_ref' ? 'ocm/prod-key' : '',
-          oninput: (e) => { d[f] = e.target.value; },
-        }),
-        el('div', { class: 'field-note' }, FIELD_HELP[f])));
-    }
-
-    ws.replaceChildren(el('div', { class: 'workspace' },
-      el('div', { class: 'ws-head' },
-        el('div', { class: 'ws-title' },
-          existing ? `Edit ${existing.name}` : 'Create Authentication Profile'),
-        el('div', { class: 'ws-sub' }, S.project ? S.project.name : S.projectId)),
-      el('p', { class: 'muted' },
-        'A profile describes what you can present. Which endpoints it satisfies is '
-        + 'worked out by matching it against what each endpoint requires — you do not '
-        + 'attach it to an API here.'),
-      grid,
-      learnPanel(['authentication', 'credentials'],
-        { title: 'Which type do I need?' }),
-      el('div', { class: 'actions' },
-        el('button', { class: 'btn primary', onclick: () => saveProfile(existing) },
-          existing ? 'Save profile' : 'Create Profile'),
-        el('button', { class: 'btn ghost', onclick: showProjectOverview }, 'Cancel')),
-      el('div', { id: 'profile-error' })));
-  };
-  render();
-}
-
-/* ---------------------------------------------------------------------------
- * Destination connections
- *
- * A destination is workspace-level and reached through a project, so these
- * forms create/edit the shared definition and the project holds a reference.
- * `config` is connection metadata only — the model has no field a credential
- * could occupy, and the password is reached through the selected profile.
- * ------------------------------------------------------------------------- */
 
 /** Return to wherever the form was opened from. */
 function leaveDestinationForm() {
@@ -5676,7 +5368,7 @@ function apiMethod(config) {
   const auth = (config || {}).auth || 'none';
   const secretless = auth === 'none' || auth === 'mtls';
   return {
-    id: auth, label: PROFILE_LABELS[auth] || auth, required: [], optional: [],
+    id: auth, label: SCHEME_LABELS[auth] || auth, required: [], optional: [],
     secret_kind: secretless ? null : 'credential',
     secret_placeholder: 'env:OCM_API_KEY',
     secret_help: secretless
@@ -6091,7 +5783,7 @@ async function showWorkspaceConnections(direction = null) {
             el('div', { class: 'cell-name' }, c.name),
             el('div', { class: 'cell-sub' },
               (c.direction === 'api'
-                ? [c.config.api, PROFILE_LABELS[c.config.auth] || c.config.auth,
+                ? [c.config.api, SCHEME_LABELS[c.config.auth] || c.config.auth,
                   (c.endpoints || []).length
                     ? `${c.endpoints.length} operation${c.endpoints.length === 1 ? '' : 's'}`
                     : 'every operation']
@@ -6214,7 +5906,7 @@ async function showConnection(connectionId) {
         ? [
           ...row('API', el('span', { class: 'mono' }, c.config.api)),
           ...row('Direction', 'api · requests call it'),
-          ...row('Scheme', PROFILE_LABELS[c.config.auth] || c.config.auth),
+          ...row('Scheme', SCHEME_LABELS[c.config.auth] || c.config.auth),
           ...row('Sends', c.sends || el('span', { class: 'unknown-val' }, 'nothing')),
           ...row('Operations', (c.endpoints || []).length
             ? el('span', { class: 'mono' }, c.endpoints.join(', '))
@@ -6475,16 +6167,16 @@ async function showConnectionForm(existing = null, direction = 'source') {
         el('select', {
           id: 'cf-scheme',
           onchange: (e) => { d.config.auth = e.target.value; render(); },
-        }, Object.keys(PROFILE_FIELDS).map((t) => el('option', {
+        }, Object.keys(SCHEME_FIELDS).map((t) => el('option', {
           value: t, selected: t === (d.config.auth || 'api_key_header') ? '' : null,
-        }, PROFILE_LABELS[t]))),
+        }, SCHEME_LABELS[t]))),
         !EXECUTABLE_TYPES.has(d.config.auth || 'api_key_header')
           ? el('div', { class: 'field-note unknown-val' },
             'Configurable and preserved; this build\'s transport cannot present it.')
           : el('div', { class: 'field-note' },
             'The shape of authentication: where the credential goes, never the '
             + 'credential.')));
-      for (const key of (PROFILE_FIELDS[d.config.auth || 'api_key_header'] || [])) {
+      for (const key of (SCHEME_FIELDS[d.config.auth || 'api_key_header'] || [])) {
         if (key === 'secret_ref') continue;
         grid.append(el('label', { for: `cf-${key}` }, FIELD_LABELS[key] || key));
         grid.append(el('div', {},
@@ -7226,89 +6918,6 @@ async function savePlan(existing) {
     $('#plan-error').replaceChildren(
       el('div', { class: 'banner warn' }, el('b', {}, 'Not saved'), e.message));
   }
-}
-
-async function saveProfile(existing) {
-  const d = S.profileDraft;
-  const body = {
-    name: d.name,
-    type: d.type,
-    bound_api: d.bound_api || null,
-    tags: (d.tags || '').split(',').map((t) => t.trim()).filter(Boolean),
-    parameter: d.parameter || null,
-    scheme: d.scheme || null,
-    scopes: (d.scopes || '').split(/\s+/).filter(Boolean),
-    secret_ref: d.secret_ref || null,
-  };
-  // A scope of "One API" with no API chosen would silently store an unbound
-  // profile — the opposite of what was asked for.
-  if (profileScope(d) === 'api' && !body.bound_api) {
-    $('#profile-error').replaceChildren(
-      el('div', { class: 'banner warn' },
-        el('b', {}, 'Choose an API'),
-        'This profile is scoped to one API, so it needs to say which. Pick one, '
-        + 'or change "Used for" to "Any API".'));
-    return;
-  }
-  try {
-    if (existing) {
-      await api(`/api/profiles/${existing.id}`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-    } else {
-      await post('/api/profiles', body);
-    }
-    if (S.projectId) {
-      S.project = await api(`/api/projects/${S.projectId}`);
-      showProjectOverview();
-    } else {
-      await showWorkspaceProfiles();
-    }
-    toast(`Profile "${d.name}" saved.`);
-  } catch (e) {
-    $('#profile-error').replaceChildren(
-      el('div', { class: 'banner blocked' },
-        el('b', {}, 'The profile was not saved'), String(e.message)));
-  }
-}
-
-async function showProfile(profileId) {
-  const p = await api(`/api/profiles/${profileId}`);
-  $('#welcome').hidden = true;
-  const ws = $('#workspace');
-  ws.hidden = false;
-  ws.replaceChildren(el('div', { class: 'workspace' },
-    el('div', { class: 'ws-head' },
-      el('div', { class: 'ws-title' }, p.name),
-      el('div', { class: 'ws-sub' }, PROFILE_LABELS[p.type] || p.type)),
-    !p.executable
-      ? el('div', { class: 'banner warn' },
-        el('b', {}, 'Configured, unsupported for execution'), p.unsupported_detail)
-      : null,
-    el('dl', { class: 'kv' },
-      el('dt', {}, 'Authentication'), el('dd', {}, PROFILE_LABELS[p.type] || p.type),
-      p.parameter ? el('dt', {}, 'Parameter') : null,
-      p.parameter ? el('dd', {}, p.parameter) : null,
-      p.type === 'bearer' ? el('dt', {}, 'Scheme') : null,
-      p.type === 'bearer' ? el('dd', {}, p.scheme) : null,
-      p.scopes.length ? el('dt', {}, 'Scopes') : null,
-      p.scopes.length ? el('dd', {}, p.scopes.join(' ')) : null,
-      el('dt', {}, 'Credential'), el('dd', {}, credentialPill(p.credential)),
-      el('dt', {}, 'Used by'), el('dd', {},
-        p.used_by
-          ? `${p.used_by.endpoints} endpoint(s) across ${p.used_by.apis} API(s)`
-          : 'unknown')),
-    el('p', { class: 'muted' },
-      'Used by is worked out now, by matching this profile against every endpoint '
-      + 'in this project. It is not stored — a second record of which endpoints a '
-      + 'profile fits would be a second thing that can be wrong.'),
-    el('div', { class: 'actions' },
-      el('button', { class: 'btn', onclick: () => showProfileForm(p) }, 'Edit'),
-      el('button', {
-        class: 'btn ghost',
-        onclick: () => (S.projectId ? showProjectOverview() : showWorkspaceProfiles()),
-      }, S.projectId ? '← back to project' : '← back to profiles'))));
 }
 
 /* ── Add API ───────────────────────────────────────────────────
@@ -8538,7 +8147,6 @@ async function openEndpoint(endpointId, saved = null) {
   // which is why an empty override set is a perfectly ordinary saved request.
   S.savedRequestId = saved ? saved.id : null;
   S.savedRequestName = saved ? saved.name : null;
-  S.authProfileId = saved ? (saved.auth_profile_id || null) : null;
   S.connectionId = saved ? (saved.connection_id || null) : null;
   S.values = saved ? { ...saved.parameters } : {};
   S.headers = saved
@@ -8854,27 +8462,17 @@ function securityBlock(security) {
   return nodes;
 }
 
-/** Which credential answers this endpoint, and why each one does or does not.
- *
- *  Two kinds until Proposal 0018's stage 5: a profile, and an api connection
- *  whose selection covers this endpoint. A selection is one or the other. */
-function profileChooser(d) {
-  const offered = d.auth_profiles;
+/** Which api connection answers this endpoint, and why each one does or does not. */
+function credentialChooser(d) {
+  const offered = d.credentials;
   if (!offered) return [];
   const nodes = [el('h3', {}, 'Credential')];
-  const selectedId = () => S.connectionId || S.authProfileId;
-  const select = (p) => {
-    S.authProfileId = p.kind === 'connection' ? null : p.id;
-    S.connectionId = p.kind === 'connection' ? p.id : null;
-    renderWorkspace();
-  };
-  const clear = () => { S.authProfileId = null; S.connectionId = null; renderWorkspace(); };
 
   if (!offered.project) {
     nodes.push(el('p', { class: 'muted' },
-      'Profiles belong to a project. Open this API inside one to choose how to '
-      + 'authenticate; without a project the API\'s own configuration acts, exactly '
-      + 'as it always has.'));
+      'A credential is chosen on a project\'s request. Open this API inside one to '
+      + 'choose how to authenticate; without a project the API\'s own configuration '
+      + 'acts, exactly as it always has.'));
     return nodes;
   }
 
@@ -8885,22 +8483,23 @@ function profileChooser(d) {
       el('div', { class: 'field-note' },
         'Both are real answers to which credential this connection carries, so '
         + 'Forge API refuses the pair rather than ranking them. Clear the target to '
-        + 'choose a profile. The profiles themselves stay valid.')));
+        + 'choose a connection. The connections themselves stay valid.')));
     return nodes;
   }
 
-  if (!offered.profiles.length) {
+  if (!offered.offered.length) {
     nodes.push(el('p', { class: 'muted' },
-      'Nothing offers a credential for this endpoint yet: no profile, and no API '
-      + 'connection whose operations include it.'));
+      'No API connection covers this endpoint yet. Create one under Connections: '
+      + 'the API, the scheme its requests carry, the credential, and which of its '
+      + 'operations that credential is for.'));
     return nodes;
   }
 
   nodes.push(el('p', { class: 'muted' },
-    selectedId()
+    S.connectionId
       ? 'The selection travels with this request and is saved with it.'
       : 'No credential selected — the API\'s own configuration acts, which is what '
-        + 'happened before profiles existed.'));
+        + 'happened before a credential could be chosen.'));
 
   const verdictShape = {
     compatible: ['will-send', '✓ compatible'],
@@ -8909,26 +8508,31 @@ function profileChooser(d) {
     unknown: ['unknown-val', '? unknown'],
   };
 
-  for (const p of offered.profiles) {
-    const chosen = p.kind === 'connection'
-      ? p.id === S.connectionId : p.id === S.authProfileId;
-    const shape = verdictShape[p.match.verdict] || verdictShape.unknown;
+  for (const c of offered.offered) {
+    const chosen = c.id === S.connectionId;
+    const shape = verdictShape[c.match.verdict] || verdictShape.unknown;
     nodes.push(el('div', { class: 'card tight' + (chosen ? ' chosen' : '') },
       el('div', { style: 'display:flex;gap:10px;align-items:baseline;flex-wrap:wrap' },
-        el('strong', {}, chosen ? '● ' : '○ ', p.name),
-        el('span', { class: 'tag' }, p.kind === 'connection' ? 'connection' : 'profile'),
-        el('span', { class: 'mono dim' }, profileSends(p)),
-        el('span', { class: shape[0] }, shape[1])),
-      el('div', { class: 'field-note' }, p.match.detail),
-      el('div', { class: 'field-note' }, 'credential ', credentialPill(p.credential)),
+        el('strong', {}, chosen ? '● ' : '○ ', c.name),
+        el('span', { class: 'mono dim' }, schemeSends(c)),
+        el('span', { class: shape[0] }, shape[1]),
+        el('span', { class: 'field-note' },
+          (c.endpoints || []).length
+            ? `for ${c.endpoints.length} operation${c.endpoints.length === 1 ? '' : 's'}`
+            : 'for every operation')),
+      el('div', { class: 'field-note' }, c.match.detail),
+      el('div', { class: 'field-note' }, 'credential ', credentialPill(c.credential)),
       el('div', { class: 'actions' },
         chosen
-          ? el('button', { class: 'btn ghost', onclick: clear }, 'Clear selection')
+          ? el('button', {
+            class: 'btn ghost',
+            onclick: () => { S.connectionId = null; renderWorkspace(); },
+          }, 'Clear selection')
           : el('button', {
-            class: 'btn', disabled: p.selectable ? null : true,
-            title: p.selectable ? '' : 'this build cannot present this mechanism',
-            onclick: () => select(p),
-          }, `Use ${p.name}`))));
+            class: 'btn', disabled: c.selectable ? null : true,
+            title: c.selectable ? '' : 'this build cannot present this mechanism',
+            onclick: () => { S.connectionId = c.id; renderWorkspace(); },
+          }, `Use ${c.name}`))));
   }
   return nodes;
 }
@@ -9320,7 +8924,7 @@ function docTab(d) {
   }
 
   nodes.push(...securityBlock(d.security));
-  nodes.push(...profileChooser(d));
+  nodes.push(...credentialChooser(d));
 
   nodes.push(el('h3', {}, 'Declared behaviour'));
   nodes.push(el('p', { class: 'muted' },
@@ -9468,7 +9072,6 @@ function payload() {
     // never be attributed afterwards, so it is recorded at the point of asking.
     project: S.projectId,
     saved_request: S.savedRequestId,
-    auth_profile: S.authProfileId,
     connection: S.connectionId,
   };
 }
@@ -10007,11 +9610,6 @@ async function loadHistory() {
         return;
       }
       await showHome();
-      return;
-    }
-
-    if (area === 'profiles') {
-      await showWorkspaceProfiles();
       return;
     }
 
