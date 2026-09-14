@@ -227,7 +227,7 @@ WAREHOUSE = Warehouse(
     query_required=("warehouse",),
     help={
         "account": "Account identifier, e.g. ab12345.eu-west-1. Not a URL.",
-        "user": "The Snowflake login name. Its password comes from the reference below.",
+        "user": "The Snowflake login name. Its password is the field below: typed, or a reference.",
         "warehouse": "The compute a query runs on. Not needed to test the connection; "
                      "a dataset cannot preview without one.",
         "database": "Optional. The default database for the session.",
