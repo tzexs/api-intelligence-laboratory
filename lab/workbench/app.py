@@ -2266,6 +2266,15 @@ def create_app(root: Path | None = None) -> FastAPI:
     def list_datasets(connection_id: str | None = None) -> dict[str, Any]:
         return workbench.datasets(connection_id)
 
+    @app.get("/api/syncs")
+    def list_syncs() -> dict[str, Any]:
+        """Every sync in the workspace, with the project that owns each.
+
+        Read-only here: a sync is created, run and deleted through its
+        project's routes, because the references it holds are the project's.
+        """
+        return workbench.syncs()
+
     @app.post("/api/datasets")
     def create_dataset(payload: DatasetPayload, request: Request) -> dict[str, Any]:
         return workbench.create_dataset(payload.model_dump(), user=signed_in(request))

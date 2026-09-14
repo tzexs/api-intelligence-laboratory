@@ -706,7 +706,7 @@ const MEMBER_STATE = {
 // added it to a project.
 const WORKSPACE_VIEWS = new Set(
   ['home', 'projects', 'library', 'workspace-destinations',
-    'workspace-connections', 'workspace-datasets',
+    'workspace-connections', 'workspace-datasets', 'workspace-syncs',
     'workspace-secrets', 'workspace-access', 'account', 'console'],
 );
 
@@ -1018,6 +1018,8 @@ function navHead() {
         'The corpus: every API Forge API knows how to describe.'),
       item('workspace-datasets', 'Datasets', () => showWorkspaceDatasets(),
         'Saved queries. Each one runs on a connection.'),
+      item('workspace-syncs', 'Syncs', () => showWorkspaceSyncs(),
+        'What moves where: a saved request into a project\'s destination.'),
 
       // Integrations is the umbrella: the three things that are about
       // *reaching* something outside this workspace. They were spread across
@@ -1249,7 +1251,7 @@ async function showHome() {
         () => showWorkspaceConnections()),
       startCard('sync', 'Build a sync',
         'Move what a saved request returns into a destination',
-        () => backToProjects())),
+        () => showWorkspaceSyncs())),
 
     /* ── what has been happening ───────────────────────────────────
        A count is orientation; a shape is a question. A flat week after
@@ -6392,6 +6394,184 @@ function datasetState(d) {
  * query can run and what it runs on — the SQL itself is identity, so it sits
  * under the name rather than in a column competing with it.
  */
+/* ── Syncs: every sync in the workspace ───────────────────────────
+ *
+ * A sync belongs to a project, and until now the only way to one was through
+ * its project. This is the other door: the same rows, listed together, so
+ * "what moves where" is one screen -- the owner's point that the Ingestion
+ * Plan only ever works through syncs. Creating one still starts by choosing
+ * the project, because the two references a sync holds are the project's.
+ */
+async function showWorkspaceSyncs() {
+  leaveForArea('workspace-syncs', '#/syncs');
+  S.syncSearch = S.syncSearch || '';
+
+  const ws = $('#workspace');
+  ws.hidden = false;
+  ws.replaceChildren(el('div', { class: 'workspace' },
+    el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Reading…')));
+
+  let data;
+  try {
+    data = await api('/api/syncs');
+  } catch (e) {
+    if (e.unauthorized) return;
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'banner warn' }, el('b', {}, 'Could not load'), e.message)));
+    return;
+  }
+
+  const notReady = data.syncs.filter((s) => !s.ready_to_run).length;
+  const canHold = data.projects.filter((p) => p.saved_request_count > 0);
+
+  const render = () => {
+    const q = (S.syncSearch || '').trim().toLowerCase();
+    const shown = data.syncs.filter((s) => !q
+      || `${s.name} ${s.project_name} ${s.source.name || ''} ${s.destination.name || ''} `
+        + `${s.destination_table || ''}`.toLowerCase().includes(q));
+
+    ws.replaceChildren(el('div', { class: 'workspace' },
+      el('div', { class: 'page-head' },
+        el('div', { class: 'page-head-text' },
+          el('h1', {}, 'Syncs'),
+          el('p', { class: 'page-sub' },
+            'What moves where. Each sync is one of a project\'s saved requests '
+            + 'moving into that project\'s destination, with the record path you '
+            + 'confirmed and the table it lands in. The Ingestion Plan orders these.')),
+        el('div', { class: 'page-actions' },
+          el('button', { class: 'btn primary', onclick: () => showSyncFromWorkspace(data) },
+            'New sync'))),
+
+      data.syncs.length
+        ? el('div', { class: 'toolbar' },
+          el('input', {
+            type: 'search', class: 'search-input', value: S.syncSearch,
+            placeholder: 'Filter by name, project, source, destination…',
+            'aria-label': 'Filter syncs',
+            oninput: (e) => { S.syncSearch = e.target.value; render(); },
+          }),
+          notReady
+            ? el('span', { class: 'status warn' }, `${notReady} not ready`)
+            : null,
+          el('div', { class: 'spacer' }),
+          el('div', { class: 'toolbar-count' }, `${shown.length} of ${data.syncs.length}`))
+        : null,
+
+      shown.length
+        ? el('table', { class: 'rows' },
+          el('thead', {}, el('tr', {},
+            el('th', { style: 'width:130px' }, 'Status'),
+            el('th', {}, 'Sync'),
+            el('th', {}, 'Source'),
+            el('th', {}, 'Destination'),
+            el('th', { class: 'w-menu' }, ''))),
+          el('tbody', {}, shown.map((sy) => {
+            const state = sy.ready_to_run
+              ? { tone: 'ok', label: 'Ready', detail: 'Everything it needs is linked.' }
+              : { tone: 'warn', label: 'Not ready', detail: `Needs ${sy.missing.join(', ')}.` };
+            const openProject = async () => {
+              S.projectTab = 'plans';
+              await openProject(sy.project_id);
+            };
+            return el('tr', {
+              class: 'row-link', tabindex: '0', role: 'link',
+              'aria-label': `${sy.name}, ${state.label}`,
+              onclick: (ev) => { if (!ev.target.closest('button')) openProject(); },
+              onkeydown: (ev) => {
+                if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openProject(); }
+              },
+            },
+              el('td', {},
+                statusEl(state),
+                sy.ready_to_run ? null
+                  : el('div', { class: 'field-note unknown-val' }, `needs ${sy.missing.join(', ')}`)),
+              el('td', {},
+                el('div', { class: 'cell-name' }, sy.name),
+                el('div', { class: 'cell-sub' }, `project · ${sy.project_name}`
+                  + (sy.project_status === 'paused' ? ' · paused' : ''))),
+              el('td', { class: 'mono' },
+                sy.source.state === 'ok'
+                  ? el('div', {}, sy.source.name,
+                    el('div', { class: 'field-note' }, `${sy.source.api_id} · ${sy.source.endpoint_id}`))
+                  : el('span', { class: 'unknown-val cred-missing' }, sy.source.detail)),
+              el('td', { class: 'mono' },
+                sy.destination.state === 'ok'
+                  ? el('div', {}, sy.destination.name,
+                    el('div', { class: 'field-note' },
+                      sy.destination_table || 'table not set'))
+                  : el('span', { class: 'unknown-val' }, sy.destination.detail)),
+              el('td', { class: 'w-menu' },
+                el('div', { class: 'row-actions' }, rowMenu([
+                  { label: 'Open project', onclick: openProject },
+                  {
+                    label: 'Run',
+                    note: sy.ready_to_run ? null : 'not ready',
+                    disabled: !sy.ready_to_run || sy.project_status === 'paused',
+                    onclick: () => { S.projectId = sy.project_id; runPlan(sy); },
+                  },
+                  {
+                    label: 'Delete',
+                    danger: true,
+                    onclick: async () => {
+                      if (!confirm(`Delete sync "${sy.name}" from project "${sy.project_name}"?`)) return;
+                      await api(`/api/projects/${sy.project_id}/plans/${sy.id}`, { method: 'DELETE' });
+                      showWorkspaceSyncs();
+                      toast(`"${sy.name}" deleted.`);
+                    },
+                  },
+                ]))));
+          })))
+        : el('div', { class: 'empty' },
+          el('div', { class: 'empty-title' },
+            data.syncs.length ? 'Nothing matches that filter.' : 'No syncs yet.'),
+          el('p', {}, data.syncs.length
+            ? 'Clear the search to see them all.'
+            : (canHold.length
+              ? 'A sync moves what a saved request returns into a project\'s destination. '
+                + 'Create one: choose the project, then the request and the table.'
+              : 'A sync needs a project with a saved request to move. Open a project, '
+                + 'save a request on one of its endpoints, and come back here.')),
+          data.syncs.length ? null : el('button', {
+            class: 'btn primary', onclick: () => showSyncFromWorkspace(data),
+          }, 'New sync')),
+      el('div', { id: 'plan-run' })));
+  };
+
+  render();
+}
+
+/** New sync, from the workspace: choose the project first, then the form the
+ *  project's own Syncs tab uses. The two references a sync holds are the
+ *  project's, so there is no form that skips the choice. */
+async function showSyncFromWorkspace(data) {
+  const candidates = (data.projects || []).filter((p) => p.saved_request_count > 0);
+  if (!candidates.length) {
+    toast('No project has a saved request yet. Save a request on an endpoint first.');
+    return;
+  }
+  let projectId = candidates[0].id;
+  if (candidates.length > 1) {
+    const choice = prompt(
+      'Which project will this sync belong to?\n\n'
+      + candidates.map((p) => `  ${p.id}  (${p.saved_request_count} saved request`
+        + `${p.saved_request_count === 1 ? '' : 's'}`
+        + `${p.destination_id ? `, writes to ${p.destination_id}` : ', no destination yet'})`).join('\n'),
+      projectId);
+    if (!choice) return;
+    projectId = choice.trim();
+    if (!candidates.some((p) => p.id === projectId)) {
+      toast(`No project "${projectId}" with a saved request.`);
+      return;
+    }
+  }
+  try {
+    S.project = await api(`/api/projects/${projectId}`);
+  } catch (e) { toast(e.message); return; }
+  S.projectId = projectId;
+  S.projectTab = 'plans';
+  showPlanForm();
+}
+
 async function showWorkspaceDatasets() {
   leaveForArea('workspace-datasets', '#/datasets');
   S.dsSearch = S.dsSearch || '';
@@ -9627,6 +9807,11 @@ async function loadHistory() {
 
     if (area === 'datasets') {
       await showWorkspaceDatasets();
+      return;
+    }
+
+    if (area === 'syncs') {
+      await showWorkspaceSyncs();
       return;
     }
 

@@ -2514,6 +2514,41 @@ class Workbench:
             "updated_at": dataset.updated_at.isoformat(),
         }
 
+    def syncs(self) -> dict[str, Any]:
+        """Every sync in the workspace, whichever project owns it.
+
+        A sync belongs to a project -- it is one of that project's saved
+        requests moving into that project's destination -- and until now the
+        only way to one was through its project. This is the other door: the
+        same rows, resolved the same way (:meth:`_plan`), listed together so
+        "what moves where, tonight" is one screen. Creating one still starts
+        by choosing the project, because the two references a sync holds are
+        the project's; the projects that can hold one are listed here so the
+        choice is made from what exists.
+        """
+        out: list[dict[str, Any]] = []
+        candidates: list[dict[str, Any]] = []
+        for project_id in projects_mod.project_ids(self._records()):
+            try:
+                project = projects_mod.load_project(self._records(), project_id)
+            except ProjectError:
+                continue
+            requests = projects_mod.load_requests(self._records(), project_id).requests
+            candidates.append({
+                "id": project.id, "name": project.name, "status": project.status,
+                "saved_request_count": len(requests),
+                "destination_id": project.destination,
+            })
+            for plan in projects_mod.load_plans(self._records(), project_id).plans:
+                out.append({
+                    **self._plan(project_id, plan, project),
+                    "project_id": project.id,
+                    "project_name": project.name,
+                    "project_status": project.status,
+                })
+        out.sort(key=lambda s: (s["project_name"], s["name"]))
+        return {"syncs": out, "projects": candidates}
+
     def datasets(self, connection_id: str | None = None) -> dict[str, Any]:
         loaded = datasets_mod.load_datasets(self._records())
         found = [

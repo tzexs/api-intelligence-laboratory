@@ -482,6 +482,7 @@ There are two places to reach them, and the difference matters:
 |---|---|
 | **Workspace → Destinations** | every destination, including ones no project has adopted. Create, edit, test, delete. Creating here associates nothing. |
 | **Project → Destination Connections** | only this project's. Creating here also adds the reference to the project; `Add existing destination` adopts one that already exists. |
+| **Workspace → Syncs** | every sync in the workspace, whichever project owns it, with its source, its destination and what it still needs; run or delete from the row. *New sync* asks which project first, because the two references a sync holds are the project's, then opens that project's sync form. The Ingestion Plan orders these. |
 
 A destination deleted from the workspace screen is reported as `missing` by every
 project and plan that referenced it, rather than silently removed from them.
