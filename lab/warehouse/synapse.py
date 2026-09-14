@@ -107,7 +107,7 @@ WAREHOUSE = Warehouse(
         AuthMethod(
             id="sql_password", label="SQL login",
             required=("user",),
-            help={"user": "The SQL login. Its password comes from the reference below."},
+            help={"user": "The SQL login. Its password is the field below: typed, or a reference."},
             secret_kind="password", secret_placeholder="env:SYNAPSE_PASSWORD",
             secret_help="The password of the SQL login.",
         ),

@@ -5251,11 +5251,17 @@ async function showDestinationForm(existing = null) {
   const ws = $('#workspace');
   ws.hidden = false;
   await ensureWarehouses();
+  const held = Boolean(existing && existing.password_held);
   S.destDraft = {
     name: (existing && existing.name) || '',
     description: (existing && existing.description) || '',
     type: (existing && existing.type) || null,
-    secret_ref: (existing && existing.secret_ref) || '',
+    // The same two ways a source connection has, because a destination is a
+    // connection: typed by default, or a reference picked from Secrets.
+    credential: held ? 'held' : ((existing && existing.secret_ref) ? 'reference' : 'held'),
+    held_ref: held ? existing.secret_ref : null,
+    password: '',
+    secret_ref: held ? '' : ((existing && existing.secret_ref) || ''),
     config: { ...((existing && existing.config) || {}) },
   };
   const steps = [{ id: 'system', label: 'System' }, { id: 'details', label: 'Details' }];
@@ -5320,9 +5326,10 @@ async function showDestinationForm(existing = null) {
     }
 
     grid.append(...secretField('df-secret', method, d, null,
-      'Where it lives — not the value. Same field a source connection has, '
-      + 'because a destination *is* a connection: one entity, two directions. '
-      + '`env:NAME` reads it from the environment the server was started with.'));
+      'Same field a source connection has, because a destination is a connection: '
+      + 'one entity, two directions. `env:NAME` reads it from the environment the '
+      + 'server was started with; a vault reference reads it there.',
+      { rerender: render }));
 
     shell(
       'Connection metadata here, the credential behind a reference. Creating a '
@@ -5359,10 +5366,14 @@ async function showDestinationForm(existing = null) {
 async function saveDestination(existing, { thenTest = false } = {}) {
   const d = S.destDraft;
   const config = configFromDraft(warehouseSpec(d.type), d.config);
+  const typed = d.credential !== 'reference';
   const body = {
     name: d.name, type: d.type, config,
     description: (d.description || '').trim() || null,
-    secret_ref: (d.secret_ref || '').trim() || null,
+    // Typed: a new password travels once, write-only; none typed sends the held
+    // reference back to mean "keep it". By reference: the reference, no password.
+    secret_ref: typed ? (d.password ? null : d.held_ref) : ((d.secret_ref || '').trim() || null),
+    password: typed && d.password ? d.password : null,
   };
   try {
     let saved;
@@ -5671,15 +5682,17 @@ function methodFields(grid, method, draftConfig, prefix, gates) {
   }
 }
 
-/** The credential, worded by the method; absent when the method wants no
- *  secret, because a box for a value that does not exist is a lie.
+/** The credential, named by what it is -- "password", "private key (PEM)" --
+ *  and absent when the method wants no secret, because a box for a value that
+ *  does not exist is a lie.
  *
- *  Two ways to give it (Proposal 0018 §3.4). A reference is the path for
- *  anybody with a vault, and the one an export carries. A typed password is
- *  sealed with the workspace's key and held in a row that goes with the
- *  connection; it is never shown again, and it does not travel. The reference
- *  comes first and is the default, so the convenience stays a deliberate
- *  choice rather than the path that makes the other wither. */
+ *  Two ways to give it (Proposal 0018 §3.4). Typing it is the default, by the
+ *  owner's decision after testing: a person arrives with a password, not with
+ *  a vault. A typed password is sealed with the workspace's key and held in a
+ *  row that goes with the connection; it is never shown again and does not
+ *  travel with an export. Beside it, "Choose from Secrets" is the other path:
+ *  a reference picked from what the workspace has declared or already uses,
+ *  which is what an export carries, and which anybody with a vault wants. */
 function secretField(id, method, draft, gates, extraNote, { rerender = null } = {}) {
   if (!method || method.secret_kind === null) {
     return method ? [
@@ -5688,35 +5701,49 @@ function secretField(id, method, draft, gates, extraNote, { rerender = null } = 
         method.secret_help || 'This method presents no secret of its own.')),
     ] : [];
   }
-  const typed = draft.credential === 'held';
+  const typed = draft.credential !== 'reference';
+  const switchTo = (value) => {
+    draft.credential = value;
+    draft.pickingSecret = false;
+    if (rerender) rerender(); else if (gates) gates();
+  };
   const seg = (value, label) => el('button', {
     class: 'seg-item' + ((typed ? 'held' : 'reference') === value ? ' on' : ''),
     role: 'radio', 'aria-checked': String((typed ? 'held' : 'reference') === value),
-    onclick: () => {
-      draft.credential = value;
-      if (rerender) rerender(); else if (gates) gates();
-    },
+    onclick: () => switchTo(value),
   }, label);
-  const chooser = el('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Credential' },
-    seg('reference', 'By reference'), seg('held', 'Typed here'));
+  const chooser = el('div', { class: 'cred-chooser' },
+    el('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Credential' },
+      seg('held', 'Type it'), seg('reference', 'By reference')),
+    el('button', {
+      class: 'btn ghost', type: 'button',
+      onclick: () => { draft.pickingSecret = !draft.pickingSecret; if (rerender) rerender(); },
+    }, draft.pickingSecret ? 'Close' : 'Choose from Secrets…'));
+  const picker = draft.pickingSecret
+    ? secretPicker((ref) => { draft.secret_ref = ref; switchTo('reference'); })
+    : null;
 
   if (!typed) {
     return [
-      el('label', { for: id }, `${method.secret_kind} reference`),
+      el('label', { for: id }, method.secret_kind),
       el('div', {},
         chooser,
+        picker,
         el('input', {
           type: 'text', id, value: draft.secret_ref || '',
           placeholder: method.secret_placeholder || 'env:NAME',
           oninput: (e) => { draft.secret_ref = e.target.value; if (gates) gates(); },
         }),
-        el('div', { class: 'field-note' }, `${method.secret_help || ''} ${extraNote}`)),
+        el('div', { class: 'field-note' },
+          `A reference to where the ${method.secret_kind} lives, never the value. `
+          + `${extraNote}`)),
     ];
   }
   return [
-    el('label', { for: id }, `${method.secret_kind}`),
+    el('label', { for: id }, method.secret_kind),
     el('div', {},
       chooser,
+      picker,
       el('input', {
         type: 'password', id, value: draft.password || '', autocomplete: 'new-password',
         placeholder: draft.held_ref ? '•••••••• (held — leave empty to keep it)' : '',
@@ -5726,11 +5753,57 @@ function secretField(id, method, draft, gates, extraNote, { rerender = null } = 
         (draft.held_ref
           ? 'A password is held for this connection. Leave this empty to keep it, '
             + 'or type a new one to replace it. '
-          : '')
+          : `${method.secret_help || ''} `)
         + 'Sealed with the workspace\'s key before it is stored, held in a row that '
         + 'goes with this connection, and never shown again. It does not travel with '
-        + 'an export: prefer a reference if you keep a vault.')),
+        + 'an export; choose a reference from Secrets if you keep a vault.')),
   ];
+}
+
+/** The workspace's secrets, to pick a reference from rather than type one from
+ *  memory. Declared references first -- the half a person wrote down -- then
+ *  the ones the corpus and the profiles already use. Names and states only;
+ *  no value is fetched, and the stores themselves are browsed on the Secrets
+ *  screen, where a browse becomes a declaration. */
+function secretPicker(onPick) {
+  const box = el('div', { class: 'card tight secret-picker' });
+  const render = (data) => {
+    const declared = data.declared || [];
+    const inUse = (data.secrets || []).filter((s) =>
+      !declared.some((d) => d.ref === s.ref) && !(s.ref || '').startsWith('held:'));
+    const stateOf = (ref) => (data.secrets || []).find((s) => s.ref === ref);
+    const row = (ref, name, provider) => el('div', { class: 'secret-row' },
+      el('div', {},
+        name ? el('div', { class: 'index-name' }, name) : null,
+        el('div', { class: 'mono dim' }, ref)),
+      el('div', {}, stateOf(ref)
+        ? credentialPill({ ...stateOf(ref), ref: null })
+        : el('span', { class: 'unknown-val' }, 'unknown')),
+      el('button', { class: 'btn', type: 'button', onclick: () => onPick(ref) }, 'Use'));
+    box.replaceChildren(
+      declared.length ? el('h3', {}, `Declared (${declared.length})`) : null,
+      ...declared.map((d) => row(d.ref, d.name, d.provider)),
+      inUse.length ? el('h3', {}, `In use (${inUse.length})`) : null,
+      ...inUse.map((s) => row(s.ref, null, s.provider)),
+      declared.length || inUse.length ? null : el('p', { class: 'muted' },
+        'Nothing declared yet, and nothing in use. A reference can still be typed '
+        + 'in the box below.'),
+      el('p', { class: 'field-note dim' },
+        'To browse a vault for a name, or to declare a new reference, use ',
+        el('button', { class: 'link-button', type: 'button', onclick: () => showSecrets() },
+          'Secrets'),
+        '. Nothing here fetches a value.'));
+  };
+  if (S.secretsData) {
+    render(S.secretsData);
+  } else {
+    box.replaceChildren(el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Reading…'));
+    api('/api/secrets')
+      .then((data) => { S.secretsData = data; render(data); })
+      .catch((e) => box.replaceChildren(el('div', { class: 'banner warn' },
+        el('b', {}, 'Could not list secrets'), e.message)));
+  }
+  return box;
 }
 
 /** The draft's configuration as the API takes it: the spec's keys, the method's
@@ -6143,10 +6216,11 @@ async function showConnectionForm(existing = null, direction = 'source') {
     description: (existing && existing.description) || '',
     direction: (existing && existing.direction) || direction,
     type: (existing && existing.type) || null,
-    // Which of the two ways the credential is given. A held password is not
-    // shown, so the form remembers only that there is one, and sends its
-    // reference back to mean "keep it".
-    credential: held ? 'held' : 'reference',
+    // Which of the two ways the credential is given. Typing is the default
+    // (the owner's decision, 2026-09-14); an existing reference keeps its way.
+    // A held password is not shown, so the form remembers only that there is
+    // one, and sends its reference back to mean "keep it".
+    credential: held ? 'held' : ((existing && existing.secret_ref) ? 'reference' : 'held'),
     held_ref: held ? existing.secret_ref : null,
     password: '',
     secret_ref: held ? '' : ((existing && existing.secret_ref) || ''),

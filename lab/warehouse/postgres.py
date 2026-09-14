@@ -143,7 +143,7 @@ WAREHOUSE = Warehouse(
     query_required=(),
     help={
         "host": "Host name or address. Not a URL.",
-        "user": "The login role. Its password comes from the reference below.",
+        "user": "The login role. Its password is the field below: typed, or a reference.",
         "database": "The database to connect to.",
         "port": "Optional. 5432 when left out.",
         "schema": "Optional. The session's search_path; a query may still name any schema.",

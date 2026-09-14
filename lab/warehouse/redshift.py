@@ -81,7 +81,7 @@ WAREHOUSE = Warehouse(
     help={
         "host": "The cluster or workgroup endpoint, e.g. "
                 "example.abc123.eu-west-1.redshift.amazonaws.com. Not a URL.",
-        "user": "The database user. Its password comes from the reference below.",
+        "user": "The database user. Its password is the field below: typed, or a reference.",
         "database": "The database to connect to.",
         "port": "Optional. 5439 when left out.",
         "schema": "Optional. The session's search_path; a query may still name any schema.",

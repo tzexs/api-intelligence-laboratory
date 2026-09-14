@@ -424,18 +424,21 @@ one warehouse must not be able to hold two versions of it. Six systems can be
 reached — Snowflake, PostgreSQL, Amazon Redshift, Databricks, Google BigQuery
 and Azure Synapse — and [warehouses.md](warehouses.md) says what each needs.
 The form asks for each system's own keys; the secret (a password, a token, a
-service-account key) is never configuration. It is given one of two ways
-(Proposal 0018 §3.4): **by reference** — `secret_ref`, an environment variable
-or a vault entry, which is what an export carries — or **typed here**, for
-somebody who will not stand up a vault. A typed password is sealed with the
+service-account key) is never configuration. The field is called what it is —
+*password*, *private key (PEM)* — and it is given one of two ways (Proposal
+0018 §3.4). **Typing it** is the default: a typed password is sealed with the
 workspace's key and held in a row of its own that goes with the connection;
 the connection names it by reference, `held:connection/<id>`, so no model
 gains a field a value could occupy. It is never shown again and does not
-travel with an export. The key is a secret like every other, reached by
-reference — `env:LAB_HELD_SECRET_KEY` unless `LAB_HELD_SECRET_KEY_REF` names
-a vault entry — and never held; without a reachable key, typing a password is
-refused and a reference is the only path, which is how a workspace that must
-not hold passwords says so. The Secrets screen shows the key's state.
+travel with an export. **By reference** — `secret_ref`, an environment
+variable or a vault entry, which is what an export carries — is the other way,
+and *Choose from Secrets…* beside the field lists what the workspace has
+declared or already uses, so a reference is picked rather than typed from
+memory. The key is a secret like every other, reached by reference —
+`env:LAB_HELD_SECRET_KEY` unless `LAB_HELD_SECRET_KEY_REF` names a vault entry
+— and never held; without a reachable key, typing a password is refused and
+a reference is the only path, which is how a workspace that must not hold
+passwords says so. The Secrets screen shows the key's state.
 
 **New connection walks three steps.** Direction first — a source that datasets
 read from, a destination that ingestion plans write to, or an API that requests

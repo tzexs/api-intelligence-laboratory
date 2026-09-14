@@ -313,13 +313,19 @@ key, because sealing needs one and a typed password is refused at save time
 with the sentence that says so. That refusal is the enterprise setting, with
 no setting to add.
 
-**Typed is the second choice, on purpose.** The form offers *By reference*
-first and by default; *Typed here* sits beside it with what it costs said
-plainly: never shown again, does not travel with an export. A password
-shorter than the redactor's minimum is refused before the key is touched,
-because a password the redactor cannot mask is one that would be written into
-evidence verbatim the first time a driver quoted it. A draft is tested with
-its typed password presented once, under `held:draft`, and stored nowhere.
+**Typed is the default, by the owner's decision.** As first built, the form
+offered *By reference* first, on §5's argument that the convenience should
+stay a deliberate choice. The owner tested it and reversed that on
+2026-09-14: the field is called what it is — *password*, *private key (PEM)*
+— typing is the default, and beside it *Choose from Secrets…* lists what the
+workspace has declared or already uses, so a reference is picked rather than
+typed from memory. The argument of §5 survives in a different place: the
+picker is the door to the reference path, and the Secrets screen is where a
+vault is browsed and a reference declared. A password shorter than the
+redactor's minimum is still refused before the key is touched, because a
+password the redactor cannot mask is one that would be written into evidence
+verbatim the first time a driver quoted it. A draft is tested with its typed
+password presented once, under `held:draft`, and stored nowhere.
 
 **What an export says.** `secret_ref: held:connection/<id>` — a reference,
 committable, and one that resolves to *absent* on any other installation with

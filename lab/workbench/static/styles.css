@@ -1542,3 +1542,12 @@ button.btn.take { padding: 3px 9px; font-size: 11px; white-space: nowrap; }
  * One operation per row, so a selection reads as a list and not as prose. */
 .check-row { display: flex; gap: 8px; align-items: baseline; margin: 4px 0; cursor: pointer; }
 .check-row input { flex: none; margin-top: 2px; }
+
+/* ── the credential block: two ways, and a picker ─────────────────
+ * The way-chooser and the Secrets button on one line; a picked reference is a
+ * row of name, reference, state and a Use button. */
+.cred-chooser { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.secret-picker { margin-bottom: 8px; }
+.secret-picker h3 { margin: 6px 0; font-size: 12px; }
+.secret-row { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center;
+  padding: 6px 0; border-top: 1px solid var(--line); }
