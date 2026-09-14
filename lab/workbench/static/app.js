@@ -6010,9 +6010,11 @@ async function showConnectionForm(existing = null, direction = 'source') {
     // Which operations an api connection is for. Empty means every operation.
     endpoints: [...((existing && existing.endpoints) || [])],
   };
-  if (!S.apis.length) {
-    try { S.apis = (await api('/api/apis')).apis; } catch { S.apis = []; }
-  }
+  // Asked every time the form opens, not once per page load: an API added
+  // under APIs a minute ago is the one this connection is most likely for,
+  // and a list remembered from before it existed would leave it off the
+  // picker while the APIs screen shows it. On failure the last list stands.
+  try { S.apis = (await api('/api/apis')).apis; } catch { /* keep what we had */ }
   const steps = [
     { id: 'direction', label: 'Direction' },
     { id: 'system', label: 'System' },
