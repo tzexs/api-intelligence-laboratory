@@ -841,6 +841,12 @@ class Project(Attributed, Row):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     tags: Mapped[list | None] = mapped_column(Json, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The connection this project reads from -- at most one (Proposal 0018
+    #: §3.3): what the project *says*, and what that resolved to.
+    source_connection_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    source_connection_id: Mapped[int | None] = mapped_column(
+        BigId, ForeignKey("connection.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 

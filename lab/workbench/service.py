@@ -1906,12 +1906,33 @@ class Workbench:
             "profiles": [self._profile(p) for p in all_profiles.profiles],
             "profile_errors": list(all_profiles.errors),
             # The destination side of this project, by reference. Same ownership
-            # as a profile and same rendering as a membership.
+            # as a profile and same rendering as a membership. One (Proposal
+            # 0018 §3.3): the first is the destination, any others are from
+            # before the narrowing and are marked for the screen to resolve.
             "destinations": [
                 {**self._project_destination(d.destination),
-                 "added_at": d.added_at.isoformat(), "notes": d.notes}
-                for d in project.destinations
+                 "added_at": d.added_at.isoformat(), "notes": d.notes,
+                 "extra": index > 0}
+                for index, d in enumerate(project.destinations)
             ],
+            "destination": (
+                self._project_destination(project.destination)
+                if project.destination else None
+            ),
+            "destination_conflict": (
+                {
+                    "count": len(project.destinations),
+                    "detail": (
+                        f"this project references {len(project.destinations)} "
+                        f"destinations from before a project wrote to one. Keep one "
+                        f"and remove the others; nothing is added until then."
+                    ),
+                }
+                if project.extra_destinations else None
+            ),
+            # The source side (0018 §3.3): at most one connection this project
+            # reads from. `None` is a project with no source side.
+            "source": self._project_source(project.source) if project.source else None,
             "plans": [self._plan(project_id, p, project) for p in plans.plans],
             "plan_errors": list(plans.errors),
             # Proposal 0015: the graph, beside the one-call syncs. Stage 1 is
@@ -1942,6 +1963,56 @@ class Workbench:
             }
         return {**self._destination(destination),
                 "destination_id": destination.id, "state": "available"}
+
+    def _project_source(self, connection_id: str) -> dict[str, Any]:
+        """The project's source connection, resolved. Three states, never two."""
+        try:
+            connection = connections_mod.load_connection(self._records(), connection_id)
+        except ConnectionError_:
+            return {
+                "connection_id": connection_id, "name": connection_id, "type": None,
+                "direction": None, "state": "missing",
+                "detail": (
+                    f"no connection {connection_id!r} in this workspace. The project "
+                    f"keeps the reference"
+                ),
+            }
+        view = {**self._connection(connection), "connection_id": connection.id}
+        if not connection.reads:
+            return {
+                **view, "state": "wrong_direction",
+                "detail": (
+                    f"{connection.id!r} is a {connection.direction!r} connection; a "
+                    f"project reads from a source. Choose one that reads."
+                ),
+            }
+        return {**view, "state": "available", "detail": None}
+
+    def set_project_source(
+        self, project_id: str, connection_id: str | None, user: Any = None
+    ) -> dict[str, Any]:
+        """Point a project at the connection it reads from, or at none.
+
+        Checked here, where a sentence can be said: the connection has to
+        exist and read. A saved reference that later stops resolving is a
+        state the view renders, not a reason to refuse the project.
+        """
+        self.project(project_id)
+        if connection_id:
+            connection = self._connection_model(connection_id)
+            if not connection.reads:
+                raise WorkbenchError(
+                    f"{connection.id!r} is a {connection.direction!r} connection; a "
+                    f"project reads from a source connection, and this is not one."
+                )
+        try:
+            projects_mod.set_source(
+                self._records(), project_id, connection_id or None,
+                actor_key=self._holder_key(user),
+            )
+        except ProjectError as exc:
+            raise WorkbenchError(str(exc)) from exc
+        return self.project_detail(project_id)
 
     def _member(self, api_id: str, cache: dict[str, Any] | None = None) -> dict[str, Any]:
         """One membership, resolved against the corpus. Three states, never two.

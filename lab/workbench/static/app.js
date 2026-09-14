@@ -4292,7 +4292,7 @@ function renderProjectNav() {
  * Activity has none on purpose: its count is the run history, which is not on
  * the project payload and would cost a request to put on a tab label. */
 const TAB_COUNTS = {
-  source: (p) => p.members.length,
+  apis: (p) => p.members.length,
   saved: (p) => p.saved_requests.length,
   destinations: (p) => (p.destinations || []).length,
   plans: (p) => (p.plans || []).length,
@@ -4586,10 +4586,10 @@ function showProjectOverview() {
   // Syncs, which sat below three tables, so the thing a person opens
   // a project to see was the thing furthest from the top.
   const sections = {
-    activity: [], source: [], saved: [], profiles: [], destinations: [], plans: [],
-    ingestion: [],
+    activity: [], source: [], apis: [], saved: [], profiles: [], destinations: [],
+    plans: [], ingestion: [],
   };
-  let nodes = sections.source;
+  let nodes = sections.apis;
 
   const head = el('div', { class: 'ws-head' },
       el('div', { class: 'ws-head-row' },
@@ -4612,13 +4612,13 @@ function showProjectOverview() {
             : null),
         createAction('+ Add API', showAddApi)));
 
-  // -- source connections -------------------------------------------------
+  // -- the APIs this project calls ------------------------------------------
   nodes.push(el('p', { class: 'muted' },
-    'Where this project reads from. Each is a reference to an API already '
-    + 'known here — the base URL, host allowlist, budget and endpoints stay in '
-    + 'the corpus, so the same API can serve any number of projects. Which '
-    + 'credential a request presents is chosen per saved request, from the '
-    + 'authentication profiles below.'));
+    'The APIs this project calls. Each is a reference to an API already known '
+    + 'here — the base URL, host allowlist, budget and endpoints stay in the '
+    + 'corpus, so the same API can serve any number of projects. Which credential '
+    + 'a request presents is chosen per saved request: an API connection, or an '
+    + 'authentication profile.'));
   if (!p.members.length) {
     nodes.push(el('p', { class: 'muted' },
       'This project has no APIs yet. Add API picks one already known here; '
@@ -4657,6 +4657,55 @@ function showProjectOverview() {
           },
         }, 'remove')))))));
   }
+
+  // -- the source connection (Proposal 0018 §3.3: at most one) ---------------
+  nodes = sections.source;
+  nodes.push(el('p', { class: 'muted' },
+    'The one connection this project reads from — a warehouse or database at '
+    + 'the workspace level, referenced here. Datasets are saved queries on it. '
+    + 'A project may have no source side at all; the APIs it calls are under APIs.'));
+  const src = p.source;
+  if (!src) {
+    nodes.push(el('p', { class: 'muted' }, 'No source connection chosen.'));
+  } else {
+    nodes.push(el('table', { class: 'rows' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'connection'), el('th', {}, 'system'), el('th', {}, 'state'),
+        el('th', {}, 'credential'))),
+      el('tbody', {}, el('tr', {},
+        el('td', {},
+          src.state === 'missing'
+            ? el('span', { class: 'unknown-val' }, src.connection_id)
+            : el('button', {
+              class: 'btn ghost', style: 'padding:1px 8px',
+              onclick: () => showConnection(src.connection_id),
+            }, src.name),
+          src.detail ? el('div', { class: 'field-note cred-missing' }, src.detail) : null),
+        el('td', { class: 'mono' }, src.type || el('span', { class: 'unknown-val' }, '—')),
+        el('td', {}, src.state === 'available'
+          ? statusEl(connectionState(src))
+          : el('span', { class: 'unknown-val' }, src.state.replace('_', ' '))),
+        el('td', {}, src.auth && src.auth.credential
+          ? credentialPill(src.auth.credential)
+          : el('span', { class: 'unknown-val' }, 'none needed'))))));
+  }
+  nodes.push(el('div', { class: 'actions' },
+    el('button', { class: 'btn', onclick: showChooseSource },
+      src ? 'Change source connection' : 'Choose source connection'),
+    src ? el('button', {
+      class: 'btn ghost',
+      onclick: async () => {
+        if (!confirm('Clear this project\'s source connection?\n\nThe connection '
+          + 'itself stays in the workspace; only this project\'s reference goes.')) return;
+        S.project = await api(`/api/projects/${S.projectId}/source`, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ connection_id: null }),
+        });
+        showProjectOverview();
+      },
+    }, 'clear') : null,
+    el('button', { class: 'btn ghost', onclick: () => showWorkspaceConnections('source') },
+      'manage connections')));
 
   // -- saved requests -----------------------------------------------------
   nodes = sections.saved;
@@ -4765,26 +4814,31 @@ function showProjectOverview() {
     el('button', { class: 'btn', onclick: () => showProfileForm() },
       '+ Create Authentication Profile')));
 
-  // -- destination connections --------------------------------------------
+  // -- the destination connection (Proposal 0018 §3.3: exactly one) ----------
   nodes = sections.destinations;
   nodes.push(el('p', { class: 'muted' },
-    'Where this project writes to. A destination is defined once for the whole '
-    + 'workspace and referenced here, so two projects pointing at one warehouse '
-    + 'cannot hold two versions of it. Its credential is a reference to a '
-    + 'destination-side authentication profile — no password is stored in the '
-    + 'destination, and none is shown here.'));
+    'The one destination this project writes to. A destination is defined once '
+    + 'for the whole workspace and referenced here, so two projects pointing at '
+    + 'one warehouse cannot hold two versions of it. Its credential is the '
+    + 'connection\'s own — a reference, or a password typed on it and held sealed; '
+    + 'none is shown here.'));
 
   const dests = p.destinations || [];
+  if (p.destination_conflict) {
+    nodes.push(el('div', { class: 'banner warn' },
+      el('b', {}, `${p.destination_conflict.count} destinations, and a project writes to one`),
+      p.destination_conflict.detail));
+  }
   if (!dests.length) {
     nodes.push(el('p', { class: 'muted' },
-      'None yet. Create one, or add a destination that already exists in the '
+      'None yet. Create one, or choose a destination that already exists in the '
       + 'workspace.'));
   } else {
     nodes.push(el('table', { class: 'rows' },
       el('thead', {}, el('tr', {},
         el('th', {}, 'name'), el('th', {}, 'type'), el('th', {}, 'connection'),
         el('th', {}, 'credential'), el('th', {}, ''))),
-      el('tbody', {}, dests.map((d) => el('tr', {},
+      el('tbody', {}, dests.map((d) => el('tr', { class: d.extra ? 'extra-destination' : '' },
         el('td', {},
           d.state === 'missing'
             ? el('span', { class: 'unknown-val' }, d.destination_id)
@@ -4792,6 +4846,10 @@ function showProjectOverview() {
               class: 'btn ghost', style: 'padding:1px 8px',
               onclick: () => showDestinationForm(d),
             }, d.name),
+          d.extra
+            ? el('div', { class: 'field-note cred-missing' },
+              'a second destination — keep one, remove the others')
+            : null,
           d.state === 'missing'
             ? el('div', { class: 'field-note cred-missing' }, d.detail)
             : null,
@@ -4830,11 +4888,14 @@ function showProjectOverview() {
           }, 'remove')))))));
   }
   nodes.push(el('div', { id: 'destination-test' }));
+  // One destination: the ways to add appear only while there is none. With
+  // one chosen, replacing it is remove then add, and the server refuses a
+  // second by name either way.
   nodes.push(el('div', { class: 'actions' },
-    el('button', { class: 'btn', onclick: () => showDestinationForm() },
+    dests.length ? null : el('button', { class: 'btn', onclick: () => showDestinationForm() },
       '+ Create Destination Connection'),
-    el('button', { class: 'btn ghost', onclick: showAddDestination },
-      'Add existing destination'),
+    dests.length ? null : el('button', { class: 'btn ghost', onclick: showAddDestination },
+      'Choose existing destination'),
     el('button', { class: 'btn ghost', onclick: showWorkspaceDestinations },
       'manage destinations')));
 
@@ -4952,10 +5013,11 @@ function showProjectOverview() {
 
   const TABS = [
     ['activity', 'Activity'],
-    ['source', 'Source Connections'],
+    ['apis', 'APIs'],
     ['saved', 'Saved Requests'],
     ['profiles', 'Authentication Profiles'],
-    ['destinations', 'Destination Connections'],
+    ['source', 'Source Connection'],
+    ['destinations', 'Destination Connection'],
     ['plans', 'Syncs'],
     ['ingestion', 'Ingestion Plan'],
   ];
@@ -5441,6 +5503,32 @@ async function showAddDestination() {
     showProjectOverview();
     toast(`Added "${choice.trim()}" to this project.`);
   } catch (e) { toast(e.message); }
+}
+
+/** Pick the one connection this project reads from, among the workspace's sources. */
+async function showChooseSource() {
+  let listed;
+  try {
+    listed = (await api('/api/connections?direction=source')).connections;
+  } catch (e) { toast(e.message); return; }
+  if (!listed.length) {
+    toast('No source connections exist yet. Create one under Connections first.');
+    return;
+  }
+  const current = S.project.source ? S.project.source.connection_id : null;
+  const choice = prompt(
+    'Source connection id:\n\n'
+    + listed.map((c) => `  ${c.id}  (${c.type})${c.id === current ? '  ← current' : ''}`).join('\n'),
+    current || '');
+  if (!choice) return;
+  try {
+    S.project = await api(`/api/projects/${S.projectId}/source`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ connection_id: choice.trim() }),
+    });
+    showProjectOverview();
+    toast(`This project reads from "${choice.trim()}".`);
+  } catch (e) { toast(e.message, { sticky: true }); }
 }
 
 /** Contact the destination, once, on an explicit click. */

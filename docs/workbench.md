@@ -405,14 +405,22 @@ a working request into a rejection that reads like the endpoint's fault.
 ## 13. Connections: the two sides of a project
 
 A project associates a source side and a destination side. Both are references;
-neither is a copy.
+neither is a copy. Since Proposal 0018 §3.3 a project writes to **one**
+destination and reads from **at most one** source connection; the APIs it
+calls are as many as it needs, and each saved request names the one it asks.
 
 ```text
 Project
-├── Source Connections        → corpus/<api>/          (+ saved requests)
-├── Destination Connections   → destinations/<id>.yaml
-└── Ingestion Plans           → one saved request + one destination
+├── APIs                      → the APIs this investigation concerns
+├── Saved Requests            → one question each, to one endpoint, through one credential
+├── Source Connection         → at most one workspace connection that reads
+├── Destination Connection    → exactly one workspace connection that writes
+└── Syncs / Ingestion Plans   → one saved request + the destination
 ```
+
+A project that referenced two destinations before the narrowing keeps both:
+the screen names the count, marks every reference after the first as one to
+remove, and refuses to add another until one is left.
 
 **Source Connections** is the APIs section under its product name. An API's base
 URL, host allowlist, budget and endpoints stay in the corpus, and which

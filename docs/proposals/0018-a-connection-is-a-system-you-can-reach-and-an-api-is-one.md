@@ -209,7 +209,7 @@ confusion, and its old category.
 | 1 | **Drop `destination` from `AuthProfile`** — the category, the screen's grouping, the form's scope | Independent of everything else, agreed, and removes a lie the screen tells today | **done 2026-09-14** — §8; revision `dac41eeeb270` |
 | 2 | **Two password models on the connection form** | Self-contained, and the one the owner wants soonest. Needs the key decision of §3.4 answered first | **done 2026-09-14** — §9; revision `3e7b84796603` |
 | 3 | **The `api` connection kind**, with its scheme fields and its endpoint selection | The heart. Needs §3.2 answered first | **done 2026-09-14** — §10; revision `4e830842f081` |
-| 4 | **Project cardinality** — one destination, at most one source, many API connections | Depends on 3 existing | not built |
+| 4 | **Project cardinality** — one destination, at most one source, many API connections | Depends on 3 existing | **done 2026-09-15** — §11; revision `6985f2a1ac4a` |
 | 5 | **Remove `AuthProfile`** and migrate what exists onto `api` connections | Last: it is the removal that only becomes safe once 3 and 4 carry what it carried | not built |
 
 ---
@@ -392,3 +392,35 @@ projects still reference APIs through `members` and destinations through
 profile screens still exist (stage 5). `SanityCheckPayload` accepts
 `connection` so the batch test can run through one, but the API screen's
 button does not offer the choice yet.
+
+---
+
+## 11. Stage 4, as built (2026-09-15)
+
+**One destination.** `Project.destinations` stays a tuple, because a project
+written before this stage may reference two and refusing to load it would
+take somebody's work off every screen (§3.3). What changes is the rule:
+`with_destination` refuses a second by name — *remove the current one first*
+— and the project screen shows the ways to add only while there is none. A
+project that already has two shows a banner naming the count, marks every
+reference after the first as *a second destination — keep one, remove the
+others*, and refuses to add a third. No migration touches a row.
+
+**At most one source.** `Project.source` is a new reference to a workspace
+connection that reads (`project.source_connection_key`, resolved to
+`source_connection_id`, revision `6985f2a1ac4a`). One slot, so setting it is
+replacing it; `PUT /api/projects/{id}/source` with `null` clears it. The
+service refuses a connection that does not read — a destination, an `api`
+connection — with a sentence; a reference that later stops resolving is
+rendered as *missing*, never repaired. The project screen gained a *Source
+Connection* tab beside *Destination Connection*, both singular.
+
+**Many API connections: already true, and derived.** §3.3 wrote "many `api`
+connections — the tasks" against `members`. Building a second membership
+list for connections would have been the second way to say which endpoint
+that §5 forbids: a saved request already names its endpoint and, since stage
+3, the connection it calls through. So the tasks *are* the saved requests, an
+API connection is in a project by being called from one, and `members` keeps
+its narrower job — which APIs this investigation concerns, with or without a
+credential. The tab that listed them was called *Source Connections*; it is
+called *APIs* now, because that is what it lists.

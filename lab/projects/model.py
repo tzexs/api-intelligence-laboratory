@@ -265,10 +265,20 @@ class Project(BaseModel):
     tags: tuple[str, ...] = ()
     notes: str | None = None
     members: tuple[Membership, ...] = ()
-    #: Destinations this project writes to, by reference. The source side is
-    #: ``members``; this is the other half, and the project is what associates
-    #: them. Empty for every project written before destinations existed.
+    #: The destination this project writes to, by reference -- **one**
+    #: (Proposal 0018 §3.3). Still a tuple, because a project written before
+    #: the narrowing may reference two, and refusing to load it would take
+    #: somebody's work off every screen: the first is *the* destination, the
+    #: rest are :attr:`extra_destinations`, rendered as a state to resolve,
+    #: and :meth:`with_destination` refuses to add a second from now on.
     destinations: tuple[DestinationRef, ...] = ()
+    #: The connection this project reads from, by id -- **at most one**
+    #: (0018 §3.3). A ``source`` connection at the workspace level, referenced
+    #: here the way a destination is; ``None`` is a project with no source
+    #: side, which every project had before this field existed. The APIs a
+    #: project calls are not this: they are :attr:`members`, and the
+    #: credential each request carries is its own ``api`` connection.
+    source: str | None = None
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
 
@@ -314,16 +324,53 @@ class Project(BaseModel):
     def has_destination(self, destination_id: str) -> bool:
         return any(d.destination == destination_id for d in self.destinations)
 
+    @property
+    def destination(self) -> str | None:
+        """The destination this project writes to, or ``None``."""
+        return self.destinations[0].destination if self.destinations else None
+
+    @property
+    def extra_destinations(self) -> tuple[DestinationRef, ...]:
+        """References beyond the first, from before a project had one destination.
+
+        A state to resolve -- keep one, remove the others -- never a reason
+        to refuse the project.
+        """
+        return self.destinations[1:]
+
     def with_destination(self, destination_id: str) -> Project:
-        """This project plus ``destination_id``. Idempotent, like ``with_member``."""
+        """This project plus ``destination_id``. Idempotent, like ``with_member``.
+
+        A project writes to **one** destination (Proposal 0018 §3.3). A second
+        is refused by name rather than appended: which warehouse a project
+        loads into is a decision, and two of them would make every sync ask
+        the question again. Replace it -- remove the current one first.
+        """
         if self.has_destination(destination_id):
             return self
+        if self.destinations:
+            current = ", ".join(d.destination for d in self.destinations)
+            raise ValueError(
+                f"project {self.id!r} already writes to {current}. A project writes "
+                f"to one destination: remove it first to replace it with "
+                f"{destination_id!r}."
+            )
         return self.model_copy(
             update={
                 "destinations": (*self.destinations, DestinationRef(destination=destination_id)),
                 "updated_at": now(),
             }
         )
+
+    def with_source(self, connection_id: str | None) -> Project:
+        """This project reading from ``connection_id``, or from nothing.
+
+        One slot, so setting it *is* replacing it; ``None`` clears it. Whether
+        the connection exists and reads is the service's check, for the reason
+        ``with_member`` does not check an api_id: a reference may dangle, and
+        the interface renders that.
+        """
+        return self.model_copy(update={"source": connection_id or None, "updated_at": now()})
 
     def without_destination(self, destination_id: str) -> Project:
         """This project minus ``destination_id``.
