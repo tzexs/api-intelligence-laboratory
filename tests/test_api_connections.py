@@ -10,9 +10,9 @@ answers -- and it is enforced where the profile's binding never was: an
 endpoint outside the selection is not offered the connection, and a request
 that names one anyway is refused by name.
 
-The selection is workspace-level and carries no values; a saved request is
+The selection is workspace-level and carries no values; a sync is
 project-level and carries them. The owner agreed to that split, and
-:func:`test_a_saved_request_calls_through_a_connection_with_its_own_values`
+:func:`test_a_sync_calls_through_a_connection_with_its_own_values`
 is what it looks like.
 """
 
@@ -38,7 +38,7 @@ from lab.db.engine import engine_for
 from lab.db.migrate import upgrade
 from lab.db.records import Records
 from lab.projects import registry as projects_mod
-from lab.projects.model import SavedRequest
+from lab.projects.model import Sync
 from lab.workbench.app import create_app
 
 BASE = "https://api.demo.invalid"
@@ -339,13 +339,13 @@ def test_a_warehouse_connection_cannot_authenticate_a_request(
     assert "warehouse" in response.json()["error"]
 
 
-def test_a_saved_request_calls_through_a_connection_with_its_own_values(
+def test_a_sync_calls_through_a_connection_with_its_own_values(
     client: TestClient, project: str, corpus: Path
 ):
-    """§3.2 as built: the connection says which operations, the request says
+    """§3.2 as built: the connection says which operations, the sync says
     with which values, and neither copies the other."""
     make_api_connection(client, endpoints=["get__things"])
-    created = client.post(f"/api/projects/{project}/requests", json={
+    created = client.post(f"/api/projects/{project}/syncs", json={
         "name": "Things", "api_id": "demo", "endpoint_id": "get__things",
         "request": {"connection": "demo-key", "parameters": {"page": "2"}},
     }).json()
@@ -354,30 +354,32 @@ def test_a_saved_request_calls_through_a_connection_with_its_own_values(
     assert "auth_profile_id" not in created
     assert created["state"] == "ok"
 
-    stored = projects_mod.load_request(Records.local(corpus), project, "things")
+    stored = projects_mod.load_sync(Records.local(corpus), project, "things")
     assert stored.connection_id == "demo-key"
     assert stored.parameters == {"page": "2"}
-    exported = yaml.safe_load(projects_mod.dump_request(stored).split("\n\n", 1)[1])
+    exported = yaml.safe_load(projects_mod.dump_sync(stored).split("\n\n", 1)[1])
     assert exported["connection_id"] == "demo-key"
     for copied in ("parameter", "secret_ref", "endpoints", "scheme"):
         assert copied not in exported
 
 
-def test_a_saved_request_survives_its_connection_and_says_so(
+def test_a_sync_survives_its_connection_and_says_so(
     client: TestClient, project: str
 ):
     make_api_connection(client)
-    client.post(f"/api/projects/{project}/requests", json={
+    client.post(f"/api/projects/{project}/syncs", json={
         "name": "Things", "api_id": "demo", "endpoint_id": "get__things",
         "request": {"connection": "demo-key"},
     })
     client.delete("/api/connections/demo-key")
 
     view = client.get(f"/api/projects/{project}").json()
-    request = next(r for r in view["saved_requests"] if r["id"] == "things")
-    assert request["connection_id"] == "demo-key"
-    assert request["state"] == "connection_missing"
-    assert "demo-key" in request["detail"]
+    sync = next(s for s in view["syncs"] if s["id"] == "things")
+    assert sync["connection_id"] == "demo-key"
+    assert sync["state"] == "connection_missing"
+    assert "demo-key" in sync["detail"]
+    # And it is not ready: a call that does not resolve is the first gap named.
+    assert "a call that resolves" in sync["missing"]
 
 
 # ---------------------------------------------------------------------------
@@ -385,13 +387,13 @@ def test_a_saved_request_survives_its_connection_and_says_so(
 # ---------------------------------------------------------------------------
 
 
-def test_the_migration_adds_the_selection_and_the_request_s_connection(root: Path):
+def test_the_migration_adds_the_selection_and_the_sync_s_connection(root: Path):
     url = f"sqlite:///{(root / 'api.sqlite3').resolve()}"
     upgrade(url, "head")
     engine = engine_for(url=url)
     inspector = inspect(engine)
     connection = {c["name"] for c in inspector.get_columns("connection")}
-    saved = {c["name"] for c in inspector.get_columns("saved_request")}
+    saved = {c["name"] for c in inspector.get_columns("sync")}
     engine.dispose()
     assert "endpoints" in connection
     assert {"connection_key", "connection_id"} <= saved
@@ -539,5 +541,5 @@ def test_no_authentication_model_survives_beside_the_connection():
     import importlib.util
 
     assert importlib.util.find_spec("lab.profiles") is None
-    assert "auth_profile_id" not in SavedRequest.model_fields
+    assert "auth_profile_id" not in Sync.model_fields
     assert "auth_profile_id" not in Connection.model_fields

@@ -1,18 +1,18 @@
-"""Project-scoped connections: source, destination, and the plan that joins them.
+"""Project-scoped connections: source, destination, and the sync that joins them.
 
 The shape under test is the product decision this slice implements:
 
     Project
-      ├── Source Connections       (API references + saved requests)
+      ├── Source Connections       (API references)
       ├── Destination Connections  (workspace destinations, referenced)
-      └── Ingestion Plans          (source reference + destination reference)
+      └── Syncs                    (a call, and where its records land)
 
 Three properties are asserted throughout, because each is a thing that would be
 easy to lose and expensive to notice later:
 
 **Nothing is copied.** A project stores ids. Neither an API's configuration nor a
-warehouse's account, and certainly not a credential, appears in a project file,
-a plan file, or an API response.
+warehouse's account, and certainly not a credential, appears in a project, a
+sync, or an API response.
 
 **A credential has nowhere to live.** The destination model forbids a
 secret-shaped field, the payload model has none, and the Snowflake test resolves
@@ -21,9 +21,13 @@ a password once and registers it with the redactor before the driver exists.
 matters most.
 
 **A credential is the connection's own.** A destination names its reference
-(or holds a typed password, sealed), and a request calls through an ``api``
+(or holds a typed password, sealed), and a sync calls through an ``api``
 connection that carries the scheme. The authentication profile that once sat
 between them went with Proposal 0018 stage 5.
+
+A sync is one row for the call and its landing (Proposal 0019 §3.1). What was
+a saved request pointed at by a plan is the sync itself, so the readiness a
+plan used to report is reported on the sync.
 """
 
 from __future__ import annotations
@@ -92,10 +96,16 @@ def make_project(client: TestClient, name: str = "Alpha") -> str:
     return created["id"]
 
 
-def make_saved_request(client: TestClient, project_id: str, name: str = "Things") -> str:
-    return client.post(f"/api/projects/{project_id}/requests", json={
+def make_sync(
+    client: TestClient, project_id: str, name: str = "Things", **landing: Any
+) -> dict[str, Any]:
+    """One sync of GET /things, with as much of its landing as the test says."""
+    response = client.post(f"/api/projects/{project_id}/syncs", json={
         "name": name, "api_id": "demo", "endpoint_id": "get__things", "request": {},
-    }).json()["id"]
+        **landing,
+    })
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
 def make_destination(client: TestClient, project_id: str, **fields: Any) -> dict[str, Any]:
@@ -155,18 +165,18 @@ def test_one_destination_serves_several_projects_without_being_copied(
         assert view["destinations"][0]["config"]["warehouse"] == "BIGGER_WH"
 
 
-def test_a_request_references_an_api_connection(client: TestClient, corpus: Path):
-    """Acceptance 3. The saved request holds the reference and nothing else."""
+def test_a_sync_references_an_api_connection(client: TestClient, corpus: Path):
+    """Acceptance 3. The sync holds the reference and nothing else."""
     project_id = make_project(client)
     client.post("/api/connections", json={
         "name": "Demo Key", "direction": "api", "type": "api",
         "config": {"api": "demo", "auth": "api_key_header", "parameter": "X-API-Key"},
         "secret_ref": "env:DEMO"})
-    client.post(f"/api/projects/{project_id}/requests", json={
+    client.post(f"/api/projects/{project_id}/syncs", json={
         "name": "Things", "api_id": "demo", "endpoint_id": "get__things",
         "request": {"connection": "demo-key"}})
 
-    raw = _exported(projects_mod.dump_request(projects_mod.load_request(
+    raw = _exported(projects_mod.dump_sync(projects_mod.load_sync(
         Records.local(corpus), project_id, "things")))
     assert raw["connection_id"] == "demo-key"
     for leaked in ("secret_ref", "type", "parameter", "config", "secret", "token"):
@@ -414,99 +424,108 @@ def test_a_destination_payload_has_no_field_a_secret_could_occupy(client: TestCl
 
 
 # ---------------------------------------------------------------------------
-# Acceptance 13-15: ingestion plan references a destination
+# Acceptance 13-15: a sync references a destination
 # ---------------------------------------------------------------------------
 
 
-def test_a_plan_persists_two_references_and_duplicates_neither(
+def test_a_sync_persists_its_references_and_duplicates_none(
     client: TestClient, corpus: Path
 ):
-    """Acceptance 13, 14 and 15 together."""
+    """Acceptance 13, 14 and 15 together, on the one row a sync is now."""
     project_id = make_project(client)
     warehouse = make_destination(client, project_id)
-    request_id = make_saved_request(client, project_id)
 
-    plan = client.post(f"/api/projects/{project_id}/plans", json={
-        "name": "Things nightly", "saved_request_id": request_id,
-        "destination_id": warehouse["id"], "record_path": "$.data"}).json()
+    sync = make_sync(client, project_id, "Things nightly",
+                     destination_id=warehouse["id"], record_path="$.data")
 
-    assert plan["destination_id"] == warehouse["id"]
-    assert plan["destination"]["state"] == "ok"
-    assert plan["source"]["state"] == "ok"
+    assert sync["destination_id"] == warehouse["id"]
+    assert sync["destination"]["state"] == "ok"
+    assert sync["state"] == "ok"  # the call resolves
+    assert sync["draft"] is False
 
-    raw = _exported(projects_mod.dump_plan(projects_mod.load_plan(
-        Records.local(corpus), project_id, plan["id"])))
+    raw = _exported(projects_mod.dump_sync(projects_mod.load_sync(
+        Records.local(corpus), project_id, sync["id"])))
     assert raw["destination_id"] == warehouse["id"]
-    assert raw["saved_request_id"] == request_id
-    # Acceptance 15: not one byte of either configuration is copied in.
+    assert (raw["api_id"], raw["endpoint_id"]) == ("demo", "get__things")
+    # Acceptance 15: not one byte of either configuration is copied in. The
+    # call is three pointers and the delta the person typed; the landing is a
+    # destination by reference, a table and a record path.
     #
     # `destination_table` is on this list and is not an exception to it. The
     # destination is the warehouse -- account, user, credential; the table is
-    # where *this plan* puts its rows, and two plans filling two tables in one
+    # where *this sync* puts its rows, and two syncs filling two tables in one
     # warehouse would collide if it lived on the destination instead.
-    assert set(raw) == {"id", "name", "description", "saved_request_id",
-                        "destination_id", "record_path", "destination_table",
-                        "notes", "created_at", "updated_at"}
+    assert set(raw) == {"id", "name", "description", "api_id", "endpoint_id",
+                        "target_id", "parameters", "headers", "accept", "body",
+                        "date_window", "experiments", "experiment_config",
+                        "connection_id", "destination_id", "record_path",
+                        "destination_table", "notes", "created_at", "updated_at"}
     for leaked in ("account", "user", "warehouse", "config", "auth_profile_id",
-                   "api_id", "endpoint_id", "secret_ref", "password"):
+                   "base_url", "allowed_hosts", "secret_ref", "password"):
         assert leaked not in raw
 
 
-def test_a_plan_may_be_created_before_a_destination_is_chosen(client: TestClient):
-    """``None`` is a real state: the create flow reaches it before the last step."""
+def test_a_sync_may_be_created_before_a_destination_is_chosen(client: TestClient):
+    """``None`` is a real state: a draft. The endpoint page makes one every time."""
     project_id = make_project(client)
-    request_id = make_saved_request(client, project_id)
-    plan = client.post(f"/api/projects/{project_id}/plans", json={
-        "name": "Later", "saved_request_id": request_id}).json()
+    sync = make_sync(client, project_id, "Later")
 
-    assert plan["destination_id"] is None
-    assert plan["destination"]["state"] == "unset"
+    assert sync["destination_id"] is None
+    assert sync["destination"]["state"] == "unset"
+    assert sync["draft"] is True
     warehouse = make_destination(client, project_id)
-    updated = client.put(f"/api/projects/{project_id}/plans/{plan['id']}", json={
-        "name": "Later", "saved_request_id": request_id,
+    # Only the landing is sent; the call and the name are not repeated.
+    updated = client.put(f"/api/projects/{project_id}/syncs/{sync['id']}", json={
         "destination_id": warehouse["id"]}).json()
     assert updated["destination"]["state"] == "ok"
+    assert updated["draft"] is False
+    assert updated["name"] == "Later"
 
 
-def test_a_plan_cannot_select_a_destination_the_project_does_not_have(
+def test_a_sync_cannot_select_a_destination_the_project_does_not_have(
     client: TestClient
 ):
     """Refused at write time. Not a state that deletion can produce, so not rendered."""
     alpha, beta = make_project(client, "Alpha"), make_project(client, "Beta")
     warehouse = make_destination(client, beta)
-    request_id = make_saved_request(client, alpha)
 
-    response = client.post(f"/api/projects/{alpha}/plans", json={
-        "name": "Cross", "saved_request_id": request_id,
+    response = client.post(f"/api/projects/{alpha}/syncs", json={
+        "name": "Cross", "api_id": "demo", "endpoint_id": "get__things",
         "destination_id": warehouse["id"]})
     assert response.status_code == 400
     assert "is not a destination of project" in response.json()["error"]
+    assert "before a sync can select it" in response.json()["error"]
 
 
-def test_a_plan_needs_a_source_that_exists(client: TestClient):
+def test_a_sync_needs_a_call_that_resolves(client: TestClient):
+    """A sync IS the call. There is no request to point at and miss; what can
+    be missing is the endpoint, and that is refused before anything is stored."""
     project_id = make_project(client)
-    response = client.post(f"/api/projects/{project_id}/plans", json={
-        "name": "Orphan", "saved_request_id": "nope"})
+    response = client.post(f"/api/projects/{project_id}/syncs", json={"name": "Orphan"})
     assert response.status_code == 400
-    assert "no saved request 'nope'" in response.json()["error"]
+    assert "needs api_id and endpoint_id" in response.json()["error"]
+
+    response = client.post(f"/api/projects/{project_id}/syncs", json={
+        "name": "Orphan", "api_id": "demo", "endpoint_id": "get__nothing"})
+    assert response.status_code == 400
+    assert "get__nothing" in response.json()["error"]
+    assert client.get(f"/api/projects/{project_id}").json()["syncs"] == []
 
 
-def test_removing_a_destination_leaves_the_plan_and_reports_the_gap(client: TestClient):
+def test_removing_a_destination_leaves_the_sync_and_reports_the_gap(client: TestClient):
     """A reference outlives what it points at, and says so."""
     project_id = make_project(client)
     warehouse = make_destination(client, project_id)
-    request_id = make_saved_request(client, project_id)
-    client.post(f"/api/projects/{project_id}/plans", json={
-        "name": "Nightly", "saved_request_id": request_id,
-        "destination_id": warehouse["id"]})
+    make_sync(client, project_id, "Nightly", destination_id=warehouse["id"])
 
     client.delete(f"/api/projects/{project_id}/destinations/{warehouse['id']}")
     view = client.get(f"/api/projects/{project_id}").json()
 
     assert view["destinations"] == []
-    assert len(view["plans"]) == 1
-    assert view["plans"][0]["destination"]["state"] == "not_in_project"
-    assert view["plans"][0]["destination_id"] == warehouse["id"]
+    assert len(view["syncs"]) == 1
+    assert view["syncs"][0]["destination"]["state"] == "not_in_project"
+    assert view["syncs"][0]["destination_id"] == warehouse["id"]
+    assert "a destination that resolves" in view["syncs"][0]["missing"]
 
 
 def test_deleting_the_destination_itself_is_reported_not_repaired(
@@ -528,25 +547,28 @@ def test_deleting_the_destination_itself_is_reported_not_repaired(
 
 
 def test_existing_source_behaviour_is_unchanged(client: TestClient, corpus: Path):
-    """Acceptance 12. Adding destinations changed nothing about APIs or requests."""
+    """Acceptance 12. Adding destinations changed nothing about APIs or calls."""
     project_id = make_project(client)
-    request_id = make_saved_request(client, project_id)
+    sync_id = make_sync(client, project_id)["id"]
     view = client.get(f"/api/projects/{project_id}").json()
 
     assert [m["api_id"] for m in view["members"]] == ["demo"]
     assert view["members"][0]["state"] == "available"
-    assert [r["id"] for r in view["saved_requests"]] == [request_id]
-    assert view["saved_requests"][0]["state"] == "ok"
+    assert [s["id"] for s in view["syncs"]] == [sync_id]
+    assert view["syncs"][0]["state"] == "ok"
 
-    # And a project with no destination side is a complete, valid project.
-    assert view["destinations"] == [] and view["plans"] == []
+    # And a project with no destination side is a complete, valid project:
+    # its sync is a draft, which is a state and not an error.
+    assert view["destinations"] == [] and view["syncs"][0]["draft"] is True
     raw = _exported(projects_mod.dump_project(projects_mod.load_project(
         Records.local(corpus), project_id)))
     assert raw["destinations"] == []
 
 
-def test_the_registry_round_trips_a_plan_and_a_destination_reference(root: Path):
+def test_the_registry_round_trips_a_sync_and_a_destination_reference(root: Path):
     """Directly, without the service, so the persistence is pinned on its own."""
+    from lab.projects.model import Sync
+
     records = Records.local(root)
     project = projects_mod.create_project(records, "Alpha")
     connections_mod.create_connection(records, Connection(
@@ -555,33 +577,29 @@ def test_the_registry_round_trips_a_plan_and_a_destination_reference(root: Path)
         secret_ref="env:PW"))
     projects_mod.add_destination(records, project.id, "warehouse")
 
-    from lab.projects.model import IngestionPlan
-
-    request = projects_mod.create_request(records, project.id, __import__(
-        "lab.projects.model", fromlist=["SavedRequest"]).SavedRequest(
-            id="pending", name="Things", api_id="demo", endpoint_id="get__things"))
-    plan = projects_mod.create_plan(records, project.id, IngestionPlan(
-        id="pending", name="Nightly", saved_request_id=request.id,
+    sync = projects_mod.create_sync(records, project.id, Sync(
+        id="pending", name="Nightly", api_id="demo", endpoint_id="get__things",
         destination_id="warehouse", record_path="$.data"))
 
     reloaded = projects_mod.load_project(records, project.id)
     assert [d.destination for d in reloaded.destinations] == ["warehouse"]
     assert reloaded.has_destination("warehouse")
 
-    stored = projects_mod.load_plan(records, project.id, plan.id)
-    assert (stored.saved_request_id, stored.destination_id) == (request.id, "warehouse")
+    stored = projects_mod.load_sync(records, project.id, sync.id)
+    assert (stored.endpoint_id, stored.destination_id) == ("get__things", "warehouse")
     assert stored.record_path == "$.data"
+    assert stored.lands is True
 
 
-def test_a_plan_has_nowhere_to_put_destination_configuration():
+def test_a_sync_has_nowhere_to_put_destination_configuration():
     """Structural: acceptance 16 holds because there is no field to fill."""
-    from lab.projects.model import IngestionPlan
+    from lab.projects.model import Sync
 
     for field in ("config", "account", "warehouse", "secret_ref", "password",
                   "auth_profile_id"):
         with pytest.raises(ValueError, match=field):
-            IngestionPlan(**{"id": "x", "name": "x", "saved_request_id": "r",
-                             field: "value"})
+            Sync(**{"id": "x", "name": "x", "api_id": "demo", "endpoint_id": "e",
+                    field: "value"})
 
 
 # ---------------------------------------------------------------------------
@@ -589,34 +607,32 @@ def test_a_plan_has_nowhere_to_put_destination_configuration():
 # ---------------------------------------------------------------------------
 
 
-def test_a_plan_reports_what_it_still_needs_before_it_can_run(client: TestClient):
-    """Answered on the plan, not after the button is pressed.
+def test_a_sync_reports_what_it_still_needs_before_it_can_run(client: TestClient):
+    """Answered on the sync, not after the button is pressed.
 
     An action offered and then refused teaches nothing. Each gap is named as it
     is closed, so the interface can say what is left instead.
     """
     project_id = make_project(client)
-    request_id = make_saved_request(client, project_id)
 
-    plan = client.post(f"/api/projects/{project_id}/plans", json={
-        "name": "Bare", "saved_request_id": request_id}).json()
-    assert plan["ready_to_run"] is False
-    assert plan["missing"] == ["a destination", "a confirmed record path",
+    sync = make_sync(client, project_id, "Bare")
+    assert sync["ready_to_run"] is False
+    assert sync["missing"] == ["a destination", "a confirmed record path",
                                "a destination table"]
     warehouse = make_destination(client, project_id)
 
     def update(**fields):
-        return client.put(f"/api/projects/{project_id}/plans/{plan['id']}", json={
-            "name": "Bare", "saved_request_id": request_id, **fields}).json()
+        # Only what changed. What is not sent keeps its value, so each call
+        # here closes one gap and reopens none.
+        return client.put(
+            f"/api/projects/{project_id}/syncs/{sync['id']}", json=fields).json()
 
     # Each field closes exactly one gap.
     assert update(destination_id=warehouse["id"])["missing"] == [
         "a confirmed record path", "a destination table"]
-    assert update(destination_id=warehouse["id"], record_path="$.data")["missing"] == [
-        "a destination table"]
+    assert update(record_path="$.data")["missing"] == ["a destination table"]
 
-    complete = update(destination_id=warehouse["id"], record_path="$.data",
-                      destination_table="RAW.PUBLIC.THINGS")
+    complete = update(destination_table="RAW.PUBLIC.THINGS")
     assert complete["missing"] == []
     assert complete["ready_to_run"] is True
 
@@ -627,30 +643,25 @@ def test_a_plan_reports_what_it_still_needs_before_it_can_run(client: TestClient
 
 
 def test_a_missing_destination_is_reported_as_a_gap_not_a_crash(client: TestClient):
-    """A reference that stopped resolving makes the plan unready, and says so."""
+    """A reference that stopped resolving makes the sync unready, and says so."""
     project_id = make_project(client)
-    request_id = make_saved_request(client, project_id)
     warehouse = make_destination(client, project_id)
-    client.post(f"/api/projects/{project_id}/plans", json={
-        "name": "Nightly", "saved_request_id": request_id,
-        "destination_id": warehouse["id"], "record_path": "$.data",
-        "destination_table": "RAW.PUBLIC.THINGS"})
+    make_sync(client, project_id, "Nightly", destination_id=warehouse["id"],
+              record_path="$.data", destination_table="RAW.PUBLIC.THINGS")
 
     client.delete(f"/api/destinations/{warehouse['id']}")
-    plan = client.get(f"/api/projects/{project_id}").json()["plans"][0]
+    sync = client.get(f"/api/projects/{project_id}").json()["syncs"][0]
 
-    assert plan["ready_to_run"] is False
-    assert "a destination that resolves" in plan["missing"]
+    assert sync["ready_to_run"] is False
+    assert "a destination that resolves" in sync["missing"]
 
 
-def test_running_a_plan_that_is_not_ready_is_refused_with_the_reason(client: TestClient):
+def test_running_a_sync_that_is_not_ready_is_refused_with_the_reason(client: TestClient):
     """The server refuses too. The button is a courtesy, not the guard."""
     project_id = make_project(client)
-    request_id = make_saved_request(client, project_id)
-    plan = client.post(f"/api/projects/{project_id}/plans", json={
-        "name": "Bare", "saved_request_id": request_id}).json()
+    sync = make_sync(client, project_id, "Bare")
 
-    response = client.post(f"/api/projects/{project_id}/plans/{plan['id']}/run")
+    response = client.post(f"/api/projects/{project_id}/syncs/{sync['id']}/run")
     assert response.status_code == 400
     assert "no destination selected" in response.json()["error"]
 
@@ -684,17 +695,17 @@ def test_the_interface_is_told_what_a_destination_requires(client: TestClient):
     assert "usable_profile_types" not in listing
 
 
-def test_a_plan_written_under_the_old_name_loads_and_is_written_back_under_the_new():
+def test_a_sync_written_under_the_old_name_loads_and_is_written_back_under_the_new():
     """`dataset_path` became `record_path`. The files on disk did not all get the memo.
 
     Two projects in this repository were written under the old key, and so was
     every plan anybody made before the rename. They load; what they load into is
     `record_path`; and the next save writes the new key and not the old one.
     """
-    from lab.projects.model import IngestionPlan
+    from lab.projects.model import Sync
 
-    plan = IngestionPlan.model_validate({
-        "id": "nightly", "name": "Nightly", "saved_request_id": "req",
+    plan = Sync.model_validate({
+        "id": "nightly", "name": "Nightly", "api_id": "demo", "endpoint_id": "e",
         "dataset_path": "$.data",
     })
 

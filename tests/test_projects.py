@@ -1,9 +1,10 @@
-"""Projects and saved requests, at the model and filesystem layer.
+"""Projects and syncs, at the model and registry layer.
 
 The claim under test throughout is the boundary: a project references API
-knowledge and never copies it, and a saved request is the planner's ``caller``
-layer and never a snapshot of an endpoint. Most of these tests are therefore
-assertions about what is *absent* from a stored file.
+knowledge and never copies it, and a sync is the planner's ``caller`` layer
+plus where its records land -- never a snapshot of an endpoint, and never a
+copy of a destination's configuration. Most of these tests are therefore
+assertions about what is *absent* from what is stored.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import yaml
 
 from lab.db.records import Records
 from lab.projects import registry as reg
-from lab.projects.model import DateWindow, Project, SavedRequest, slugify
+from lab.projects.model import DateWindow, Project, Sync, slugify
 
 
 @pytest.fixture
@@ -24,14 +25,14 @@ def records(root: Path) -> Records:
     return Records.local(root)
 
 
-def _request(**overrides) -> SavedRequest:
+def _sync(**overrides) -> Sync:
     base = {
         "id": "pending",
         "name": "Current Generation",
         "api_id": "elexon",
         "endpoint_id": "get__generation_outturn_current",
     }
-    return SavedRequest(**{**base, **overrides})
+    return Sync(**{**base, **overrides})
 
 
 # ---------------------------------------------------------------------------
@@ -168,24 +169,27 @@ def test_a_project_id_that_is_not_a_slug_is_refused(records: Records, root: Path
 
 
 # ---------------------------------------------------------------------------
-# Saved requests
+# Syncs
 # ---------------------------------------------------------------------------
 
 
-def test_create_and_load_a_saved_request(records: Records, root: Path):
+def test_create_and_load_a_sync(records: Records, root: Path):
     reg.create_project(records, "My API Tests")
-    stored = reg.create_request(records, "my-api-tests", _request())
+    stored = reg.create_sync(records, "my-api-tests", _sync())
 
     assert stored.id == "current-generation"
     assert not (root / "projects").exists()  # a row, not a file
 
-    loaded = reg.load_request(records, "my-api-tests", "current-generation")
+    loaded = reg.load_sync(records, "my-api-tests", "current-generation")
     assert loaded.name == "Current Generation"
     assert loaded.api_id == "elexon"
     assert loaded.endpoint_id == "get__generation_outturn_current"
+    # Nothing said where the records land, so this is a draft: a state the
+    # screen renders, not a reason to refuse the call.
+    assert loaded.lands is False
 
 
-def test_a_saved_request_holds_the_caller_layer_and_nothing_else(records: Records):
+def test_a_sync_holds_the_caller_layer_and_the_landing_and_nothing_else(records: Records):
     """The whole boundary, asserted against what is actually persisted.
 
     Read as data rather than as text: the export's explanatory header names the
@@ -193,10 +197,10 @@ def test_a_saved_request_holds_the_caller_layer_and_nothing_else(records: Record
     comment that documents the rule.
     """
     reg.create_project(records, "My API Tests")
-    reg.create_request(records, "my-api-tests", _request(parameters={"format": "csv"}))
+    reg.create_sync(records, "my-api-tests", _sync(parameters={"format": "csv"}))
     raw = yaml.safe_load(
-        reg.dump_request(
-            reg.load_request(records, "my-api-tests", "current-generation")
+        reg.dump_sync(
+            reg.load_sync(records, "my-api-tests", "current-generation")
         ).split("\n\n", 1)[1]
     )
 
@@ -205,107 +209,132 @@ def test_a_saved_request_holds_the_caller_layer_and_nothing_else(records: Record
         "id", "name", "description", "api_id", "endpoint_id", "target_id",
         "parameters", "headers", "accept", "body", "date_window",
         "experiments", "experiment_config", "created_at", "updated_at",
-        # A reference to the api connection the request calls through
-        # (Proposal 0018 §3.1), never the configuration and never a
-        # credential. `None` when nothing was selected.
+        # A reference to the api connection the call goes through (Proposal
+        # 0018 §3.1), never the configuration and never a credential. `None`
+        # when nothing was selected.
         "connection_id",
+        # Where the records land (Proposal 0019 §3.1): the destination by
+        # reference, the table this sync fills, and the record path the person
+        # confirmed. Not one byte of the warehouse's configuration.
+        "destination_id", "record_path", "destination_table", "notes",
     }
-    # No key anywhere in the document may describe the API rather than the
-    # intent, and no value may be a URL.
+    # No key anywhere in the document may describe the API or the warehouse
+    # rather than the intent, and no value may be a URL.
     flat = yaml.safe_dump(raw)
     for leaked in (
         "base_url", "allowed_hosts", "budget", "server", "secret_ref", "env_var",
-        "allow_evaluation", "constraints", "dependencies", "https://", "http://",
+        "allow_evaluation", "constraints", "dependencies", "account", "password",
+        "https://", "http://",
     ):
-        assert leaked not in flat, f"{leaked!r} must not be persisted in a saved request"
+        assert leaked not in flat, f"{leaked!r} must not be persisted in a sync"
 
 
 def test_an_empty_override_set_is_valid(records: Records):
     """`parameters: {}` is the common case, not a degenerate one.
 
-    Elexon already pins `format: json` in bench.yaml, so a saved request that
-    accepts it overrides nothing. Storing the effective value instead would fork
-    a copy that stops tracking the default it came from.
+    Elexon already pins `format: json` in bench.yaml, so a sync that accepts
+    it overrides nothing. Storing the effective value instead would fork a
+    copy that stops tracking the default it came from.
     """
     reg.create_project(records, "My API Tests")
-    stored = reg.create_request(records, "my-api-tests", _request())
+    stored = reg.create_sync(records, "my-api-tests", _sync())
     assert stored.parameters == {}
-    assert reg.load_request(records, "my-api-tests", stored.id).parameters == {}
+    assert reg.load_sync(records, "my-api-tests", stored.id).parameters == {}
 
 
-def test_several_saved_requests_can_address_one_endpoint(records: Records):
+def test_several_syncs_can_address_one_endpoint(records: Records):
     reg.create_project(records, "My API Tests")
-    a = reg.create_request(records, "my-api-tests", _request(name="As JSON"))
-    b = reg.create_request(records, "my-api-tests", _request(
+    a = reg.create_sync(records, "my-api-tests", _sync(name="As JSON"))
+    b = reg.create_sync(records, "my-api-tests", _sync(
         name="As CSV", parameters={"format": "csv"}, accept="text/csv"))
 
     assert a.id != b.id
     assert a.endpoint_id == b.endpoint_id
-    loaded = reg.load_requests(records, "my-api-tests").requests
-    assert {r.name for r in loaded} == {"As JSON", "As CSV"}
+    loaded = reg.load_syncs(records, "my-api-tests").syncs
+    assert {s.name for s in loaded} == {"As JSON", "As CSV"}
 
 
 def test_a_name_collision_suffixes_rather_than_overwrites(records: Records):
     """Never delete somebody's work to save them a decision."""
     reg.create_project(records, "My API Tests")
-    first = reg.create_request(records, "my-api-tests", _request(name="Current Generation"))
-    second = reg.create_request(records, "my-api-tests", _request(name="Current Generation"))
+    first = reg.create_sync(records, "my-api-tests", _sync(name="Current Generation"))
+    second = reg.create_sync(records, "my-api-tests", _sync(name="Current Generation"))
     assert first.id == "current-generation"
     assert second.id == "current-generation-2"
-    assert len(reg.load_requests(records, "my-api-tests").requests) == 2
+    assert len(reg.load_syncs(records, "my-api-tests").syncs) == 2
 
 
-def test_updating_a_saved_request_overwrites_in_place(records: Records):
+def test_updating_a_sync_overwrites_in_place(records: Records):
     reg.create_project(records, "My API Tests")
-    stored = reg.create_request(records, "my-api-tests", _request())
-    reg.update_request(records, "my-api-tests", stored.touched(parameters={"format": "csv"})
-    )
-    reloaded = reg.load_request(records, "my-api-tests", stored.id)
+    stored = reg.create_sync(records, "my-api-tests", _sync())
+    reg.update_sync(records, "my-api-tests", stored.touched(parameters={"format": "csv"}))
+    reloaded = reg.load_sync(records, "my-api-tests", stored.id)
     assert reloaded.parameters == {"format": "csv"}
     assert reloaded.updated_at >= stored.updated_at
-    assert len(reg.load_requests(records, "my-api-tests").requests) == 1
+    assert len(reg.load_syncs(records, "my-api-tests").syncs) == 1
 
 
-def test_deleting_a_saved_request(records: Records):
+def test_a_sync_lands_once_a_destination_is_chosen(records: Records):
+    """Draft or not is one question with one answer: is a destination named.
+
+    The landing is the other half of the same row, so choosing where the
+    records go is an update of the sync, not the creation of a second thing
+    that points at it.
+    """
     reg.create_project(records, "My API Tests")
-    stored = reg.create_request(records, "my-api-tests", _request())
-    reg.delete_request(records, "my-api-tests", stored.id)
-    assert reg.load_requests(records, "my-api-tests").requests == ()
+    draft = reg.create_sync(records, "my-api-tests", _sync())
+    assert draft.lands is False
+
+    reg.update_sync(records, "my-api-tests", draft.touched(
+        destination_id="warehouse", record_path="$.data", destination_table="RAW.THINGS"))
+    landed = reg.load_sync(records, "my-api-tests", draft.id)
+    assert landed.lands is True
+    assert (landed.destination_id, landed.record_path, landed.destination_table) == (
+        "warehouse", "$.data", "RAW.THINGS")
+    # The call half did not move.
+    assert landed.endpoint_id == draft.endpoint_id
 
 
-def test_a_saved_request_in_an_unknown_project_is_refused(records: Records):
+def test_deleting_a_sync(records: Records):
+    reg.create_project(records, "My API Tests")
+    stored = reg.create_sync(records, "my-api-tests", _sync())
+    reg.delete_sync(records, "my-api-tests", stored.id)
+    assert reg.load_syncs(records, "my-api-tests").syncs == ()
+
+
+def test_a_sync_in_an_unknown_project_is_refused(records: Records):
     with pytest.raises(reg.ProjectError):
-        reg.create_request(records, "nope", _request())
+        reg.create_sync(records, "nope", _sync())
 
 
-def test_a_broken_saved_request_file_is_named_at_adoption(records: Records, root: Path):
+def test_a_broken_sync_file_is_named_at_adoption(records: Records, root: Path):
     """One hand-edited file is a repair job on one file, not a lost project.
 
     The files a workspace had are taken in once (Proposal 0013 step 3): a
-    request that cannot be read is named in the report, and the project and
-    its readable requests arrive anyway.
+    sync that cannot be read is named in the report, and the project and its
+    readable syncs arrive anyway.
     """
-    requests = root / "projects" / "my-api-tests" / "requests"
-    requests.mkdir(parents=True)
-    (requests.parent / "project.yaml").write_text(
+    syncs = root / "projects" / "my-api-tests" / "syncs"
+    syncs.mkdir(parents=True)
+    (syncs.parent / "project.yaml").write_text(
         reg.dump_project(Project(id="my-api-tests", name="My API Tests")), encoding="utf-8"
     )
-    (requests / "good.yaml").write_text(
-        reg.dump_request(_request(id="good", name="Good")), encoding="utf-8"
+    (syncs / "good.yaml").write_text(
+        reg.dump_sync(_sync(id="good", name="Good")), encoding="utf-8"
     )
-    (requests / "broken.yaml").write_text(
-        "this: [is not, a saved request\n", encoding="utf-8"
+    (syncs / "broken.yaml").write_text(
+        "this: [is not, a sync\n", encoding="utf-8"
     )
 
     report = reg.adopt_files(records, root)
     assert report.adopted == 1
     assert len(report.errors) == 1
     assert "broken.yaml" in report.errors[0]
-    assert [r.name for r in reg.load_requests(records, "my-api-tests").requests] == ["Good"]
+    assert [s.name for s in reg.load_syncs(records, "my-api-tests").syncs] == ["Good"]
 
 
 # ---------------------------------------------------------------------------
-# What a saved request structurally cannot hold
+# What a sync structurally cannot hold
 # ---------------------------------------------------------------------------
 
 
@@ -317,16 +346,13 @@ def test_allow_evaluation_cannot_be_persisted(records: Records):
     guard's opposite.
     """
     with pytest.raises(ValueError, match="allow_evaluation"):
-        SavedRequest(
-            id="x", name="x", api_id="elexon", endpoint_id="e", allow_evaluation=True
-        )
+        Sync(id="x", name="x", api_id="elexon", endpoint_id="e", allow_evaluation=True)
 
 
 @pytest.mark.parametrize("field", ["secret_ref", "secret", "token", "api_key", "base_url"])
-def test_a_saved_request_has_nowhere_to_put_a_credential_or_a_url(field: str):
+def test_a_sync_has_nowhere_to_put_a_credential_or_a_url(field: str):
     with pytest.raises(ValueError, match=field):
-        SavedRequest(**{"id": "x", "name": "x", "api_id": "a", "endpoint_id": "e",
-                        field: "value"})
+        Sync(**{"id": "x", "name": "x", "api_id": "a", "endpoint_id": "e", field: "value"})
 
 
 @pytest.mark.parametrize(
@@ -335,36 +361,38 @@ def test_a_saved_request_has_nowhere_to_put_a_credential_or_a_url(field: str):
 def test_credential_headers_cannot_be_persisted(header: str):
     """Refused in the model too, not only at the browser boundary.
 
-    A saved request is a committed, shareable artifact. One carrying a bearer
-    token would put a secret in the repository through the file-editing path,
-    which the workbench's own refusal does not cover.
+    A sync is a committed, shareable artifact. One carrying a bearer token
+    would put a secret in the repository through the file-editing path, which
+    the workbench's own refusal does not cover.
     """
     with pytest.raises(ValueError, match="carries credentials"):
-        SavedRequest(
-            id="x", name="x", api_id="a", endpoint_id="e", headers={header: "sekrit"}
-        )
+        Sync(id="x", name="x", api_id="a", endpoint_id="e", headers={header: "sekrit"})
 
 
 def test_a_benign_header_is_accepted():
-    request = SavedRequest(
-        id="x", name="x", api_id="a", endpoint_id="e", headers={"X-Trace-Id": "abc"}
-    )
-    assert request.headers == {"X-Trace-Id": "abc"}
+    sync = Sync(id="x", name="x", api_id="a", endpoint_id="e", headers={"X-Trace-Id": "abc"})
+    assert sync.headers == {"X-Trace-Id": "abc"}
 
 
 def test_a_target_is_referenced_never_defined():
     """`target_id` is a name. There is nowhere to redefine the connection."""
-    request = SavedRequest(id="x", name="x", api_id="ocpi", endpoint_id="e",
-                           target_id="peer-alpha")
-    assert request.target_id == "peer-alpha"
+    sync = Sync(id="x", name="x", api_id="ocpi", endpoint_id="e", target_id="peer-alpha")
+    assert sync.target_id == "peer-alpha"
     with pytest.raises(ValueError):
-        SavedRequest(id="x", name="x", api_id="ocpi", endpoint_id="e",
-                     target={"id": "peer-alpha", "base_url": "https://elsewhere.invalid"})
+        Sync(id="x", name="x", api_id="ocpi", endpoint_id="e",
+             target={"id": "peer-alpha", "base_url": "https://elsewhere.invalid"})
 
 
 def test_null_target_means_the_apis_own_configuration():
     """Explicitly null, never "inherit whatever the project prefers"."""
-    assert SavedRequest(id="x", name="x", api_id="a", endpoint_id="e").target_id is None
+    assert Sync(id="x", name="x", api_id="a", endpoint_id="e").target_id is None
+
+
+def test_a_sync_needs_a_call():
+    """The pointers are not optional: a sync with no endpoint is not a draft,
+    it is nothing, and the model says so before a row can be made of it."""
+    with pytest.raises(ValueError, match="endpoint_id"):
+        Sync(id="x", name="x", api_id="a")
 
 
 # ---------------------------------------------------------------------------

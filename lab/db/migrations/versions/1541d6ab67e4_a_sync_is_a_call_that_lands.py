@@ -183,7 +183,6 @@ def upgrade() -> None:
     with op.batch_alter_table('sync', schema=None) as batch_op:
         batch_op.alter_column('plan_key', new_column_name='sync_key')
         batch_op.drop_constraint('uq_plan_key', type_='unique')
-        batch_op.create_unique_constraint('uq_sync_key', ['project_id', 'sync_key'])
         batch_op.add_column(sa.Column('api_key', sa.String(length=80), nullable=True))
         batch_op.add_column(sa.Column('endpoint_key', sa.String(length=160), nullable=True))
         batch_op.add_column(sa.Column('endpoint_id', ID, nullable=True))
@@ -204,6 +203,10 @@ def upgrade() -> None:
             'fk_sync_connection_id', 'connection', ['connection_id'], ['id'],
             ondelete='SET NULL',
         )
+    # A batch of its own: SQLite rewrites the table per batch, and a unique
+    # constraint over a column renamed in the same batch was left behind.
+    with op.batch_alter_table('sync', schema=None) as batch_op:
+        batch_op.create_unique_constraint('uq_sync_key', ['project_id', 'sync_key'])
 
     # 2. Every sync takes its request's call; every request without a sync
     #    becomes a draft sync; a sync with no request left is logged and dropped.
@@ -363,13 +366,14 @@ def downgrade() -> None:
     with op.batch_alter_table('plan', schema=None) as batch_op:
         batch_op.alter_column('sync_key', new_column_name='plan_key')
         batch_op.drop_constraint('uq_sync_key', type_='unique')
-        batch_op.create_unique_constraint('uq_plan_key', ['project_id', 'plan_key'])
         batch_op.add_column(sa.Column('saved_request_key', sa.String(length=120), nullable=True))
         batch_op.add_column(sa.Column('saved_request_id', ID, nullable=True))
         batch_op.create_foreign_key(
             'fk_plan_saved_request_id', 'saved_request', ['saved_request_id'], ['id'],
             ondelete='SET NULL',
         )
+    with op.batch_alter_table('plan', schema=None) as batch_op:
+        batch_op.create_unique_constraint('uq_plan_key', ['project_id', 'plan_key'])
 
     plans = bind.execute(sa.select(PLAN)).mappings().all()
     for plan in plans:

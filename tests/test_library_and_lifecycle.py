@@ -166,10 +166,10 @@ def test_deleting_a_project_keeps_the_runs_it_asked_for(
     assert len(evidence_mod.run_dirs(corpus, "demo")) == before
 
 
-def test_deleting_a_project_takes_its_saved_requests_with_it(
+def test_deleting_a_project_takes_its_syncs_with_it(
     client: TestClient, project: str, corpus: Path
 ):
-    client.post(f"/api/projects/{project}/requests", json={
+    client.post(f"/api/projects/{project}/syncs", json={
         "name": "Things", "api_id": "demo", "endpoint_id": "get__things",
         "request": {},
     })

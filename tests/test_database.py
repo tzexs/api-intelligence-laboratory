@@ -39,9 +39,9 @@ from lab.db.models import (  # noqa: E402
     Project,
     ProjectApi,
     Run,
-    SavedRequest,
     SecretRef,
     SourceDataset,
+    Sync,
     Workspace,
 )
 from lab.db.sync import _run_status, sync_workspace  # noqa: E402
@@ -121,7 +121,7 @@ def workspace(root: Path) -> Path:
         "updated_at": "2026-01-01T00:00:00+00:00",
     }), encoding="utf-8")
 
-    (root / "projects" / "rent-roll" / "requests").mkdir(parents=True)
+    (root / "projects" / "rent-roll" / "syncs").mkdir(parents=True)
     (root / "projects" / "rent-roll" / "project.yaml").write_text(yaml.safe_dump({
         "id": "rent-roll", "name": "Rent roll", "status": "paused",
         "description": "Yardi and RealPage", "tags": ["billing"],
@@ -131,7 +131,7 @@ def workspace(root: Path) -> Path:
         "created_at": "2026-01-01T00:00:00+00:00",
         "updated_at": "2026-01-02T00:00:00+00:00",
     }), encoding="utf-8")
-    (root / "projects" / "rent-roll" / "requests" / "things.yaml").write_text(
+    (root / "projects" / "rent-roll" / "syncs" / "things.yaml").write_text(
         yaml.safe_dump({
             "id": "things", "name": "Things", "api_id": "demo",
             "endpoint_id": "get__things", "parameters": {"page": "1"},
@@ -171,7 +171,7 @@ def test_workspace_id_is_on_the_tables_a_query_starts_from(engine):
         names = {c["name"] for c in inspector.get_columns(table)}
         assert "workspace_id" in names, f"{table} should be workspace-scoped"
 
-    for table in ("endpoint", "endpoint_parameter", "saved_request", "plan",
+    for table in ("endpoint", "endpoint_parameter", "sync",
                   "observation", "interaction", "input_field"):
         names = {c["name"] for c in inspector.get_columns(table)}
         assert "workspace_id" not in names, (
@@ -429,14 +429,19 @@ def test_the_mirror_holds_references_and_not_values(workspace: Path, engine):
         assert not hasattr(writing, "password")
 
 
-def test_a_saved_request_stores_the_caller_layer_only(workspace: Path, engine):
+def test_a_sync_stores_the_caller_layer_and_where_it_lands(workspace: Path, engine):
+    """One row for the call and its landing (Proposal 0019 §3.1), and neither
+    half is a copy of what it points at."""
     sync_workspace(workspace, engine, organisation="acme")
     with session_scope(engine) as session:
-        saved = session.execute(select(SavedRequest)).scalar_one()
+        saved = session.execute(select(Sync)).scalar_one()
     assert saved.parameters == {"page": "1"}
     assert saved.endpoint_key == "get__things"
     # It points at the endpoint; it does not copy it.
     assert saved.endpoint_id is not None
+    # The file named no destination, so the sync is a draft: the landing
+    # half is empty rather than invented.
+    assert saved.destination_key is None and saved.destination_id is None
 
 
 def test_runs_are_append_only_and_synced_once(workspace: Path, engine):
