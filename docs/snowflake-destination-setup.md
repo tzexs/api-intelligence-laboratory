@@ -194,12 +194,13 @@ can widen its own access is a tool nobody can reason about.
 
 ### Where the password lives
 
-Never in the product. The destination file holds `account`, `user`, `warehouse`,
-`database`, `schema`, `role` — connection metadata, safe to commit and share —
-and an `auth_profile_id`. The profile holds a *reference*
-(`env:SNOWFLAKE_PASSWORD`), and the value is resolved once, at the moment of
-connecting, behind the redactor. There is no field in either model a secret
-could occupy.
+Never in the product as a field. The destination holds `account`, `user`,
+`warehouse`, `database`, `schema`, `role` — connection metadata, safe to commit
+and share — and either a *reference* (`secret_ref: env:SNOWFLAKE_PASSWORD`),
+resolved once at the moment of connecting, behind the redactor, or a password
+typed on the form, sealed with the workspace's key and held in a row of its
+own that the connection names by reference (Proposal 0018 §3.4). There is no
+field on the connection a secret could occupy.
 
 ---
 
@@ -284,7 +285,7 @@ research — it is a known list, checked.
 Also open, and deliberately not built yet:
 
 - **Key-pair authentication.** Snowflake's recommended method for service users,
-  and stronger than a password. Requires a profile type the model does not have.
+  and stronger than a password. Available as the `key_pair` authentication method.
 - **Warehouse sizing and auto-suspend.** Left entirely to the administrator; the
   platform only names a warehouse.
 - **A dedicated read role.** §6 suggests separating writer from reader; nothing
@@ -322,6 +323,6 @@ GRANT USAGE, CREATE SCHEMA ON DATABASE INGESTION TO ROLE INGESTION_ROLE;
 
 Then in the product: a destination with `account`, `user = INGESTION_USER`,
 `warehouse = INGESTION_WH`, `database = INGESTION`, `role = INGESTION_ROLE`, and
-a destination-side authentication profile of type `basic` whose `secret_ref`
-names the environment variable holding the password. Plans land in
+`secret_ref` naming the environment variable holding the password, or the
+password typed on the form and held sealed. Plans land in
 `INGESTION.<schema>.<table>`, where `<schema>` is created and owned by the role.

@@ -105,10 +105,8 @@ class RunPayload(BaseModel):
     experiments: list[str] = Field(default_factory=list)
     experiment_config: dict[str, dict[str, Any]] = Field(default_factory=dict)
     allow_evaluation: bool = False
-    #: Which authentication profile to use. Explicit; never defaulted.
-    auth_profile: str | None = None
-    #: Which ``api`` connection to call through (Proposal 0018 §3.1). Explicit
-    #: too, and exclusive with ``auth_profile``: two answers are refused.
+    #: Which ``api`` connection to call through (Proposal 0018 §3.1). Explicit;
+    #: never defaulted. ``None`` is the API's own configuration.
     connection: str | None = None
     #: Which declared connection to use. ``None`` is the API's own configuration.
     target: str | None = None
@@ -130,7 +128,6 @@ class RunPayload(BaseModel):
             target=self.target,
             project=self.project,
             saved_request=self.saved_request,
-            auth_profile=self.auth_profile,
             connection=self.connection,
         )
 
@@ -215,7 +212,6 @@ class SanityCheckPayload(BaseModel):
     size: int = Field(default=6, ge=1, le=12)
     target: str | None = None
     project: str | None = None
-    auth_profile: str | None = None
     connection: str | None = None
 
 
@@ -294,28 +290,6 @@ class BuildListingPayload(BaseModel):
     approved_hosts: bool = False
     endpoints: list[ManualEndpointPayload] = Field(default_factory=list)
     note: str | None = None
-
-
-class ProfilePayload(BaseModel):
-    """An authentication profile as the browser posts it.
-
-    There is no field a credential value could occupy — the same property the
-    stored model has, asserted at the boundary as well as at the model.
-    """
-
-    name: str
-    type: str = "none"
-    #: The API this profile answers, when it answers only one. A ``category``
-    #: naming a side used to sit beside this, and is ignored if an older client
-    #: still sends it — see AuthProfile.bound_api for the one axis that stays.
-    bound_api: str | None = None
-    tags: list[str] = Field(default_factory=list)
-    description: str | None = None
-    parameter: str | None = None
-    scheme: str | None = None
-    scopes: list[str] = Field(default_factory=list)
-    secret_ref: str | None = None
-    notes: str | None = None
 
 
 class DestinationPayload(BaseModel):
@@ -2160,8 +2134,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         payload = payload or SanityCheckPayload()
         return workbench.sanity_check(
             api_id, size=payload.size, target=payload.target,
-            project=payload.project, auth_profile=payload.auth_profile,
-            connection=payload.connection,
+            project=payload.project, connection=payload.connection,
         )
 
     @app.put("/api/apis/{api_id}/endpoints/{endpoint_id}/reads-despite-method")
@@ -2195,49 +2168,6 @@ def create_app(root: Path | None = None) -> FastAPI:
     # there is deliberately no /api/projects/{p}/apis/{a}/endpoints/... family:
     # an endpoint has one URL, whichever project you reached it through, and a
     # link to it stays a link to it.
-
-    # -- authentication profiles -------------------------------------------
-    #
-    # Workspace-level, deliberately not under /api/projects/{id}. A profile is
-    # not owned by a project: the same one answers requests in any number of
-    # them, and a project-scoped URL would say otherwise.
-
-    @app.get("/api/profiles")
-    def list_profiles() -> dict[str, Any]:
-        return workbench.profiles()
-
-    @app.post("/api/profiles")
-    def create_profile(payload: ProfilePayload, request: Request) -> dict[str, Any]:
-        return workbench.create_profile(payload.model_dump(), user=signed_in(request))
-
-    @app.get("/api/profiles/{profile_id}")
-    def get_profile(profile_id: str) -> dict[str, Any]:
-        return workbench.profile_detail(profile_id)
-
-    @app.put("/api/profiles/{profile_id}")
-    def update_profile(
-        profile_id: str, payload: ProfilePayload, request: Request
-    ) -> dict[str, Any]:
-        return workbench.update_profile(
-            profile_id, payload.model_dump(), user=signed_in(request)
-        )
-
-    @app.delete("/api/profiles/{profile_id}")
-    def delete_profile(profile_id: str, request: Request) -> dict[str, Any]:
-        """Remove a profile. Saved requests naming it keep the selection.
-
-        They report it as missing rather than silently going unauthenticated --
-        and with profiles shared across projects, that matters more than it did:
-        a deletion reaches work the person deleting it may never have seen.
-        """
-        return workbench.delete_profile(profile_id, user=signed_in(request))
-
-    # -- destinations ------------------------------------------------------
-    #
-    # Workspace-level, beside profiles and for the same reason: two projects
-    # writing to one warehouse must not be able to hold two versions of it. The
-    # project-scoped routes below associate a destination with a project; they
-    # never define one.
 
     @app.get("/api/destinations")
     def list_destinations() -> dict[str, Any]:
@@ -2335,6 +2265,15 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.get("/api/datasets")
     def list_datasets(connection_id: str | None = None) -> dict[str, Any]:
         return workbench.datasets(connection_id)
+
+    @app.get("/api/syncs")
+    def list_syncs() -> dict[str, Any]:
+        """Every sync in the workspace, with the project that owns each.
+
+        Read-only here: a sync is created, run and deleted through its
+        project's routes, because the references it holds are the project's.
+        """
+        return workbench.syncs()
 
     @app.post("/api/datasets")
     def create_dataset(payload: DatasetPayload, request: Request) -> dict[str, Any]:

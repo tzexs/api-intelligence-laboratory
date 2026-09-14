@@ -427,7 +427,7 @@ URL, host allowlist, budget and endpoints stay in the corpus, and which
 credential a request presents is chosen per saved request.
 
 **Destination Connections** are defined once for the whole workspace and
-referenced from a project, for the reason profiles are: two projects pointing at
+referenced from a project, for the reason connections are: two projects pointing at
 one warehouse must not be able to hold two versions of it. Six systems can be
 reached — Snowflake, PostgreSQL, Amazon Redshift, Databricks, Google BigQuery
 and Azure Synapse — and [warehouses.md](warehouses.md) says what each needs.
@@ -463,18 +463,18 @@ keys, the authentication method and what it needs, and the credential. Editing
 an existing connection opens the details directly; `change` beside the system
 goes back a step.
 
-**An API connection** (Proposal 0018 §3.1) is what an authentication profile
-was, on the entity it always belonged to: an API in this workspace, the
-scheme its requests carry — which header or query parameter, the word before a
-bearer token, the scopes — the credential, and **which of the API's operations
-this credential is for**. That selection is over the API's definition and
-never a copy of it; empty means every operation. It is enforced where the
-profile's binding never was: an endpoint outside the selection is not offered
-the connection, and a request that names one anyway is refused by name. On an
-endpoint, *Credential* offers profiles and covering connections side by side
-until stage 5 removes profiles; a saved request records the one it chose, and
-carries its own values — the connection says *which operations*, the request
-says *with what* (§3.2).
+**An API connection** (Proposal 0018 §3.1) is how a request to an API
+authenticates: an API in this workspace, the scheme its requests carry — which
+header or query parameter, the word before a bearer token, the scopes — the
+credential, and **which of the API's operations this credential is for**. That
+selection is over the API's definition and never a copy of it; empty means
+every operation, and it is enforced: an endpoint outside the selection is not
+offered the connection, and a request that names one anyway is refused by
+name. On an endpoint, *Credential* offers the connections that cover it; a
+saved request records the one it chose, and carries its own values — the
+connection says *which operations*, the request says *with what* (§3.2).
+Authentication profiles, which used to carry the scheme, were turned into API
+connections by stage 5 and are gone.
 
 There are two places to reach them, and the difference matters:
 
@@ -482,15 +482,11 @@ There are two places to reach them, and the difference matters:
 |---|---|
 | **Workspace → Destinations** | every destination, including ones no project has adopted. Create, edit, test, delete. Creating here associates nothing. |
 | **Project → Destination Connections** | only this project's. Creating here also adds the reference to the project; `Add existing destination` adopts one that already exists. |
+| **Workspace → Syncs** | every sync in the workspace, whichever project owns it, with its source, its destination and what it still needs; run or delete from the row. *New sync* asks which project first, because the two references a sync holds are the project's, then opens that project's sync form. The Ingestion Plan orders these. |
 
 A destination deleted from the workspace screen is reported as `missing` by every
 project and plan that referenced it, rather than silently removed from them.
 
-**Authentication profiles have no side.** A profile is how a request to an API
-is authenticated. A warehouse's password is named on its connection, source or
-destination, so a profile has nothing to say about that side and no longer
-claims to: the `category` a profile used to carry went with Proposal 0018
-stage 1, and a profile file written with one still adopts, without it.
 
 Setting Snowflake up — the user, the role, the warehouse, and who grants what —
 is in [snowflake-destination-setup.md](snowflake-destination-setup.md). It also
@@ -506,7 +502,7 @@ reports one of four outcomes:
 |---|---|
 | `ok` | the warehouse answered the probe |
 | `failed` | it was contacted and refused, or the probe failed |
-| `blocked` | we declined to try: no profile, no credential, missing config |
+| `blocked` | we declined to try: no credential, missing config |
 | `unsupported` | the driver is not installed in this build |
 
 `blocked` and `unsupported` are statements about *us*, not about the warehouse.

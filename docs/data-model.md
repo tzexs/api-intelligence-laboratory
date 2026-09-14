@@ -18,7 +18,7 @@ entirely absent changes **what we can ask**, never what the instrument does.
 
 **And the exception is now most of the schema.** Since
 [Proposal 0013](proposals/0013-the-workspace-leaves-the-repository.md) every
-workspace object is the record — `connection`, `dataset`, `auth_profile`, a
+workspace object is the record — `connection`, `dataset`, a
 declared `secret_ref`, `project`, `project_api`, `project_destination`,
 `saved_request`, `plan`, and an `api` whose `origin` is `workspace` — written
 by their registries, attributed, never files. The sync counts them, settles
@@ -48,7 +48,7 @@ because only an `INTEGER PRIMARY KEY` gets the rowid alias that makes
 autoincrement work — one machine and one product, same code.
 
 **`workspace_id` is on nine tables and deliberately nowhere else.** `api`,
-`project`, `secret_ref`, `auth_profile`, `connection`, `dataset`, `run`,
+`project`, `secret_ref`, `connection`, `dataset`, `run`,
 `input_event`, `change_event` — the tables a query ever *starts from*. Every
 other row reaches its workspace through its parent, and therefore **cannot end
 up in a different one**. The trade is a join on deep queries; what it buys is
@@ -93,7 +93,6 @@ erDiagram
 
     WORKSPACE ||--o{ API : holds
     WORKSPACE ||--o{ SECRET_REF : declares
-    WORKSPACE ||--o{ AUTH_PROFILE : declares
     WORKSPACE ||--o{ CONNECTION : declares
     WORKSPACE ||--o{ PROJECT : holds
     WORKSPACE ||--o{ RUN : holds
@@ -252,7 +251,7 @@ One row per reference anything names, created on first sight. Since
 a *declaration* is the same row with `secret_key` set — the record, written by
 `lab.secrets.registry`, attributed, never a file — so one reference can never
 be two rows, and "declared" is a predicate rather than a second table.
-Undeclaring clears those columns and keeps the row while an API or a profile
+Undeclaring clears those columns and keeps the row while an API or a connection
 still names the reference.
 
 ### `api`
@@ -326,31 +325,13 @@ A document somebody acquired, and where it came from.
 `byte_length`, `fetched_at`. Content-addressed, so "did the spec change" is a
 comparison rather than a memory.
 
-### `auth_profile` *(class `Profile`)*
-What we can present to an API, by reference.
-
-| column | type | note |
-|---|---|---|
-| `workspace_id` | bigint FK | isolation boundary |
-| `profile_key` | varchar(80) | **UK** with `workspace_id` |
-| `type` | varchar(40) | `bearer`, `api_key_header`, `oauth2_client_credentials`, … |
-| `parameter`, `scheme`, `scopes` | text, varchar(40), json | what a header, query or OAuth profile carries |
-| `secret_ref` | text | nullable. The reference the profile *says* — a string, never a value |
-| `secret_ref_id` | bigint FK → `secret_ref` (SET NULL) | nullable; resolved from `secret_ref` at write time, the row created on first sight |
-| `bound_api_key` | varchar(80) | nullable. The API the profile *says* it is bound to. An `api` connection's `endpoints` is what this became (Proposal 0018 §3.1) |
-| `bound_api_id` | bigint FK → `api` (SET NULL) | nullable; resolved from `bound_api_key` when the corpus has been mirrored, and settled by the sync when it is mirrored later |
-| `description`, `notes` | text | nullable |
-| `tags` | json | nullable |
-| `updated_at` | timestamptz | |
-
-**The record, not a mirror**, since Proposal 0013 step 2 — written by
-`lab.profiles.registry`, attributed, with a `change_event` per write. The
-strings are what the profile says; the two ids are what the database can
-resolve them to, and either may be NULL without the profile being wrong.
-There is no side: a profile is for an API, and which side a warehouse
-credential is for is a question its connection answers. The `category` column
-that used to say `source` \| `destination` \| `both` went with Proposal 0018
-stage 1 (revision `dac41eeeb270`).
+### `auth_profile` — gone
+Removed by Proposal 0018 stage 5 (revision `02f30fd8f45b`). What a profile
+carried — a scheme and a credential reference, reusable across projects — is
+what an `api` connection carries; the revision made one connection per API
+each profile answered, rewrote every saved request onto it, and wrote a
+profile that answered no API to `change_event` as a deletion rather than
+dropping it in silence.
 
 ### `connection`
 How a system is reached. **One table for both directions.**

@@ -112,8 +112,6 @@ from lab.discover import propose as propose_api_config
 from lab.library import registry as library_mod
 from lab.library.model import PERSONAL, PUBLISHED, REJECTED, SUBMITTED, LibraryEntry
 from lab.library.registry import LibraryError
-from lab.profiles import AuthProfile, ProfileError
-from lab.profiles import registry as profiles_mod
 from lab.projects import ingestion as ingestion_mod
 from lab.projects import registry as projects_mod
 from lab.projects.model import (
@@ -230,11 +228,11 @@ class SpecDraft:
 
 @dataclass(frozen=True)
 class SelectedCredential:
-    """What a request chose to authenticate with: a profile, or an api connection.
+    """What a request chose to authenticate with: an api connection.
 
-    One shape for the two kinds while both exist (Proposal 0018, until stage
-    5), so the plan view, the authentication view and the run manifest do not
-    learn which one acted -- they read a kind, an id, a name and a scheme.
+    ``kind`` stays, because the plan view, the authentication view and the run
+    manifest read a kind, an id, a name and a scheme rather than a connection,
+    and a target's own credential is another kind they read the same way.
     """
 
     kind: str
@@ -718,11 +716,11 @@ class Workbench:
                 for c in applicable_constraints(endpoint, api.config)
             ],
             "security": self._security(api, endpoint),
-            # Which of the project's profiles could answer this endpoint, and
-            # why each one does or does not. A query parameter rather than a
-            # path segment: the project is context, and the endpoint keeps one
-            # URL whichever project you reached it through.
-            "auth_profiles": self._profiles_for_endpoint(api, endpoint, project_id, target),
+            # Which api connections could answer this endpoint, and why each
+            # one does or does not. A query parameter rather than a path
+            # segment: the project is context, and the endpoint keeps one URL
+            # whichever project you reached it through.
+            "credentials": self._credentials_for_endpoint(api, endpoint, project_id, target),
             "dependencies": [
                 {
                     "parameter": d.parameter,
@@ -770,46 +768,30 @@ class Workbench:
             "experiments": self.experiments_for(api_id, endpoint_id),
         }
 
-    def _profiles_for_endpoint(
+    def _credentials_for_endpoint(
         self, api: BenchApi, endpoint: EndpointDefinition, project_id: str | None,
         target: Any,
     ) -> dict[str, Any]:
-        """Every profile in the project, each with its verdict for this endpoint.
+        """Every api connection that covers this endpoint, each with its verdict.
 
-        Runs the phase 1 matcher once per profile. Nothing is ranked and nothing
-        is pre-selected: which profile answers this question is a decision, and
-        offering a default here would be the inherited chain we are avoiding.
+        Runs the phase 1 matcher once per connection. Nothing is ranked and
+        nothing is pre-selected: which credential answers this question is a
+        decision, and offering a default here would be the inherited chain we
+        are avoiding. A connection is offered only where its selection reaches
+        (Proposal 0018 §3.2): the right API, and this endpoint among the
+        operations it is for -- or every operation, when it selects none. The
+        same check is made again when the request is sent.
         """
         blocked = (
-            f"target {target.id!r} provides its own authentication, so a profile cannot "
-            f"also be selected for this request"
+            f"target {target.id!r} provides its own authentication, so a credential "
+            f"cannot also be selected for this request"
             if target is not None and target.auth is not None
             else None
         )
         if not project_id:
-            return {"project": None, "blocked_by_target": blocked, "profiles": []}
-
-        try:
-            loaded = profiles_mod.load_profiles(self._records())
-        except ProfileError as exc:
-            raise WorkbenchError(str(exc)) from exc
+            return {"project": None, "blocked_by_target": blocked, "offered": []}
 
         out = []
-        for profile in loaded.profiles:
-            out.append(
-                {
-                    **self._profile(profile),
-                    "kind": "profile",
-                    "match": self._verdict_for(endpoint, profile.to_candidate()),
-                    "selectable": profile.executable and blocked is None,
-                }
-            )
-
-        # An api connection is offered only where its selection reaches: the
-        # right API, and this endpoint among the operations it is for -- or
-        # every operation, when it selects none. That is the enforcement the
-        # profile's binding never had (Proposal 0018 §8), and it is a property
-        # of the reference, checked again when the request is sent.
         for connection in connections_mod.load_connections(self._records()).connections:
             if not connection.is_api or connection.api_id != api.id:
                 continue
@@ -841,7 +823,7 @@ class Workbench:
                     "selectable": scheme.executable and blocked is None,
                 }
             )
-        return {"project": project_id, "blocked_by_target": blocked, "profiles": out}
+        return {"project": project_id, "blocked_by_target": blocked, "offered": out}
 
     @staticmethod
     def _verdict_for(endpoint: EndpointDefinition, candidate: Any) -> dict[str, Any]:
@@ -1176,8 +1158,8 @@ class Workbench:
     # -- actions -----------------------------------------------------------
 
     def _authentication_view(
-        self, api: BenchApi, endpoint: EndpointDefinition, profile: AuthProfile | None,
-        profile_auth: Any, target: Any,
+        self, api: BenchApi, endpoint: EndpointDefinition, selected: SelectedCredential | None,
+        selected_auth: Any, target: Any,
     ) -> dict[str, Any]:
         """What will authenticate this request, and whether it fits the endpoint.
 
@@ -1186,11 +1168,11 @@ class Workbench:
         which credential, where it goes, and — through ``placement`` — what the
         request will literally carry.
         """
-        auth = profile_auth or api.auth_for(target)
+        auth = selected_auth or api.auth_for(target)
         acting = (
-            {"kind": profile.kind, "id": profile.id, "name": profile.name,
-             "type": profile.type}
-            if profile
+            {"kind": selected.kind, "id": selected.id, "name": selected.name,
+             "type": selected.type}
+            if selected
             else {"kind": "target", "id": target.id, "name": f"target {target.id}",
                   "type": str(target.auth.mode)}
             if target is not None and target.auth is not None
@@ -1198,7 +1180,7 @@ class Workbench:
                   "type": str(api.spec.auth.mode)}
         )
         candidate = (
-            profile.to_candidate() if profile else AuthCandidate.from_auth_spec(api.spec.auth)
+            selected.to_candidate() if selected else AuthCandidate.from_auth_spec(api.spec.auth)
         )
         verdicts = [
             {**best_match(r, candidate).to_json(), "basis": r.basis}
@@ -1206,93 +1188,73 @@ class Workbench:
         ]
         return {
             "acting": acting,
-            "selected_profile": profile.id if profile else None,
+            "selected_credential": selected.id if selected else None,
             "requirement_state": self._security(api, endpoint)["state"],
             "verdicts": verdicts,
             "credential": credential_view(api.spec, auth),
             "placement": _credential_placement(auth),
         }
 
-    def _resolve_profile(
+    def _resolve_credential(
         self, request: RunRequest, target: Any, *,
         api_id: str | None = None, endpoint_id: str | None = None,
     ) -> tuple[SelectedCredential | None, Any, bool | None]:
-        """The selected credential, its ``AuthConfig``, and whether to require it.
+        """The selected connection, its ``AuthConfig``, and whether to require it.
 
         Returns ``(None, None, None)`` when nothing was selected, which is the
-        behaviour that existed before profiles did — the API's own configuration
-        acts, untouched. Two states, not a chain: there is no project default
-        and no API default for a credential.
+        behaviour that existed before a credential could be chosen — the API's
+        own configuration acts, untouched. Two states, not a chain: there is no
+        project default and no API default for a credential.
 
-        Two kinds can be selected until Proposal 0018's stage 5: an
-        authentication profile, or an ``api`` connection. One at a time: a
-        request naming both carries two real answers to which credential it
-        presents, and Forge API refuses the pair rather than ranking them --
-        the same rule that refuses a profile beside a target with its own
-        credential. An api connection is also refused where its selection
-        does not reach: the wrong API, or an endpoint outside the operations
-        it is for. That is the check the profile's binding never had.
+        A target that carries its own credential and a selected connection are
+        refused *together*, rather than ranked. Both are legitimate answers to
+        "which credential", and picking one silently is how a partner's request
+        ends up authenticated as somebody else. And a connection is refused
+        where its selection does not reach -- the wrong API, or an endpoint
+        outside the operations it is for (Proposal 0018 §3.2) -- which is the
+        check a profile's binding never had.
         """
-        if request.auth_profile and request.connection:
-            raise WorkbenchError(
-                f"this request selects one credential and names two: the profile "
-                f"{request.auth_profile!r} and the connection {request.connection!r}. "
-                f"Clear one of them — Forge API will not choose between real answers."
-            )
-        if not request.auth_profile and not request.connection:
+        if not request.connection:
             return None, None, None
-        what = "an authentication profile" if request.auth_profile else "an api connection"
         if not request.project:
             raise WorkbenchError(
-                f"{what} is selected on a project's request, and this request names "
-                f"no project"
+                "an api connection is selected on a project's request, and this "
+                "request names no project"
             )
         if target is not None and target.auth is not None:
             raise WorkbenchError(
-                f"target {target.id!r} provides its own authentication, so {what} "
-                f"cannot also be selected for this request. Clear one of them — "
-                f"Forge API will not choose, because both are real answers to which "
-                f"credential this connection should carry."
+                f"target {target.id!r} provides its own authentication, so an api "
+                f"connection cannot also be selected for this request. Clear one of "
+                f"them — Forge API will not choose, because both are real answers to "
+                f"which credential this connection should carry."
             )
-
-        if request.connection:
-            connection = self._connection_model(request.connection)
-            if not connection.is_api:
-                raise WorkbenchError(
-                    f"{connection.id!r} is a {connection.direction!r} connection; a "
-                    f"request calls through an api connection, and data neither reads "
-                    f"from nor writes to an API"
-                )
-            if api_id is not None and connection.api_id != api_id:
-                raise WorkbenchError(
-                    f"connection {connection.id!r} is for the API {connection.api_id!r}, "
-                    f"and this request is against {api_id!r}"
-                )
-            if endpoint_id is not None and not connection.covers(endpoint_id):
-                raise WorkbenchError(
-                    f"connection {connection.id!r} is for {len(connection.endpoints)} "
-                    f"operation(s) of {connection.api_id!r}, and {endpoint_id!r} is not "
-                    f"among them. Widen the selection on the connection, or choose "
-                    f"another credential."
-                )
-            scheme = connection.scheme
-            selected = SelectedCredential(
-                kind="connection", id=connection.id, name=connection.name, scheme=scheme,
+        connection = self._connection_model(request.connection)
+        if not connection.is_api:
+            raise WorkbenchError(
+                f"{connection.id!r} is a {connection.direction!r} connection; a "
+                f"request calls through an api connection, and data neither reads "
+                f"from nor writes to an API"
             )
-            config = scheme.to_auth_config(connection.secret_ref)
-        else:
-            try:
-                profile = profiles_mod.load_profile(self._records(), request.auth_profile)
-            except ProfileError as exc:
-                raise WorkbenchError(str(exc)) from exc
-            selected = SelectedCredential(
-                kind="profile", id=profile.id, name=profile.name, scheme=profile.scheme_,
+        if api_id is not None and connection.api_id != api_id:
+            raise WorkbenchError(
+                f"connection {connection.id!r} is for the API {connection.api_id!r}, "
+                f"and this request is against {api_id!r}"
             )
-            config = profile.to_auth_config()
-
+        if endpoint_id is not None and not connection.covers(endpoint_id):
+            raise WorkbenchError(
+                f"connection {connection.id!r} is for {len(connection.endpoints)} "
+                f"operation(s) of {connection.api_id!r}, and {endpoint_id!r} is not "
+                f"among them. Widen the selection on the connection, or choose "
+                f"another credential."
+            )
+        scheme = connection.scheme
+        selected = SelectedCredential(
+            kind="connection", id=connection.id, name=connection.name, scheme=scheme,
+        )
+        config = scheme.to_auth_config(connection.secret_ref)
         if config is None:
             raise WorkbenchError(
-                f"the {selected.kind} {selected.name!r} is {selected.type}, which this "
+                f"the connection {selected.name!r} is {selected.type}, which this "
                 f"build's transport cannot present. The configuration is valid and is "
                 f"kept; only executing it is unavailable."
             )
@@ -1311,7 +1273,7 @@ class Workbench:
         api, endpoint = self.endpoint(api_id, endpoint_id)
         request.reject_refused_headers()
         target = self._target(api, request.target)
-        profile, profile_auth, auth_required = self._resolve_profile(
+        selected, selected_auth, auth_required = self._resolve_credential(
             request, target, api_id=api_id, endpoint_id=endpoint_id,
         )
 
@@ -1319,7 +1281,7 @@ class Workbench:
             endpoint=endpoint,
             spec=api.spec,
             config=api.config,
-            auth=profile_auth or api.auth_for(target),
+            auth=selected_auth or api.auth_for(target),
             overrides=request.parameters,
             start=request.start,
             end=request.end,
@@ -1328,9 +1290,9 @@ class Workbench:
             target=target,
             auth_required=auth_required,
         )
-        out = _plan_json(plan, api, target, auth=profile_auth, profile=profile)
+        out = _plan_json(plan, api, target, auth=selected_auth, selected=selected)
         out["authentication"] = self._authentication_view(
-            api, endpoint, profile, profile_auth, target
+            api, endpoint, selected, selected_auth, target
         )
         # Advisory, never refusing. A constraint recorded from one observation
         # can be wrong, and the cheapest way to find out is to violate it and
@@ -1370,7 +1332,7 @@ class Workbench:
         api, endpoint = self.endpoint(api_id, endpoint_id)
         request.reject_refused_headers()
         target = self._target(api, request.target)
-        profile, profile_auth, auth_required = self._resolve_profile(request, target)
+        selected, selected_auth, auth_required = self._resolve_credential(request, target)
 
         unknown = [e for e in request.experiments if e not in EXPERIMENTS]
         if unknown:
@@ -1392,9 +1354,9 @@ class Workbench:
                 allow_evaluation_corpus=request.allow_evaluation,
                 target=target,
                 origin=request.origin(),
-                auth=profile_auth,
+                auth=selected_auth,
                 auth_required=auth_required,
-                auth_label=profile.id if profile else None,
+                auth_label=selected.id if selected else None,
                 evidence_store=self._evidence(),
             )
         except EvaluationCorpusGuard as exc:
@@ -1411,7 +1373,6 @@ class Workbench:
         size: int = sanity_mod.SAMPLE_SIZE,
         target: str | None = None,
         project: str | None = None,
-        auth_profile: str | None = None,
         connection: str | None = None,
     ) -> dict[str, Any]:
         """Send a small batch and say what the pattern across it means.
@@ -1425,13 +1386,13 @@ class Workbench:
         api = self.api(api_id)
         request = RunRequest(
             parameters={}, headers={}, experiments=["basic"], target=target,
-            project=project, auth_profile=auth_profile, connection=connection,
+            project=project, connection=connection,
         )
         target_spec = self._target(api, request.target)
-        profile, profile_auth, auth_required = self._resolve_profile(
+        selected, selected_auth, auth_required = self._resolve_credential(
             request, target_spec, api_id=api_id,
         )
-        auth = profile_auth or api.spec.auth.to_config()
+        auth = selected_auth or api.spec.auth.to_config()
 
         sample = sanity_mod.choose_sample(api, size=size, auth=auth)
         if not sample:
@@ -1460,9 +1421,9 @@ class Workbench:
                 experiment_ids=["basic"],
                 target=target_spec,
                 origin=RunOrigin(kind="sanity_check", project=project),
-                auth=profile_auth,
+                auth=selected_auth,
                 auth_required=auth_required,
-                auth_label=profile.id if profile else None,
+                auth_label=selected.id if selected else None,
                 evidence_store=self._evidence(),
             )
         except EvaluationCorpusGuard as exc:
@@ -1880,7 +1841,6 @@ class Workbench:
         loaded = projects_mod.load_requests(self._records(), project_id)
         plans = projects_mod.load_plans(self._records(), project_id)
         ingestion = ingestion_mod.load_ingestion_plans(self._records(), project_id)
-        all_profiles = profiles_mod.load_profiles(self._records())
         cache: dict[str, Any] = {}
         members = [self._member(m.api, cache) for m in project.members]
         return {
@@ -1901,10 +1861,6 @@ class Workbench:
             "saved_requests": [
                 self._saved_request(project_id, r, project, cache) for r in loaded.requests
             ],
-            # Workspace-level, shown here because this is where they get used.
-            # Not owned by the project: the same list appears in every project.
-            "profiles": [self._profile(p) for p in all_profiles.profiles],
-            "profile_errors": list(all_profiles.errors),
             # The destination side of this project, by reference. Same ownership
             # as a profile and same rendering as a membership. One (Proposal
             # 0018 §3.3): the first is the destination, any others are from
@@ -2082,19 +2038,6 @@ class Workbench:
                     f"This request will not be sent against a different connection by "
                     f"default; choose one deliberately."
                 )
-        if state == "ok" and request.auth_profile_id:
-            known = {p.id for p in profiles_mod.load_profiles(self._records()).profiles}
-            if request.auth_profile_id not in known:
-                # The selection survives the profile it pointed at. Silently
-                # dropping it would send the request unauthenticated without
-                # anybody being told.
-                state = "profile_missing"
-                detail = (
-                    f"this request selects the authentication profile "
-                    f"{request.auth_profile_id!r}, which no longer exists in this project. "
-                    f"The selection is kept; choose a profile before executing."
-                )
-
         if state == "ok" and request.connection_id:
             try:
                 connection = connections_mod.load_connection(
@@ -2142,174 +2085,12 @@ class Workbench:
             },
             "experiments": list(request.experiments),
             "experiment_config": {k: dict(v) for k, v in request.experiment_config.items()},
-            "auth_profile_id": request.auth_profile_id,
             "connection_id": request.connection_id,
             "created_at": request.created_at.isoformat(),
             "updated_at": request.updated_at.isoformat(),
             "state": state,
             "detail": detail,
         }
-
-    # -- authentication profiles -------------------------------------------
-    #
-    # A profile is how the *user* authenticates; an endpoint's requirement is
-    # what the *provider* demands. Whether one satisfies the other is decided by
-    # the matching function phase 1 already has, and nothing here re-implements
-    # it. Selecting one is an act, recorded on the request — there is no
-    # inherited default anywhere in this section.
-
-    def _profile(
-        self, profile: AuthProfile, *, used_by: dict[str, int] | None = None
-    ) -> dict[str, Any]:
-        """A profile as the interface sees it. Never a credential value.
-
-        The credential is reported through the same tri-state the rest of the
-        product uses, and this method never resolves it: listing profiles must
-        not read a vault, and a status is all a person needs to know what to fix.
-        """
-        credential: dict[str, Any] = {
-            "status": "not_required",
-            "detail": "this profile presents no credential",
-            "ref": None,
-        }
-        if profile.secret_ref:
-            state = AuthConfig(secret_ref=profile.secret_ref, mode=AuthMode.BEARER).credential()
-            credential = {**state.to_json(), "ref": profile.secret_ref}
-
-        return {
-            "id": profile.id,
-            "name": profile.name,
-            "description": profile.description,
-            "type": profile.type,
-            "bound_api": profile.bound_api,
-            "tags": list(profile.tags),
-            "parameter": profile.parameter,
-            "scheme": profile.scheme,
-            "scopes": list(profile.scopes),
-            "secret_ref": profile.secret_ref,
-            "notes": profile.notes,
-            "executable": profile.executable,
-            "unsupported_detail": profile.unsupported_detail,
-            "credential": credential,
-            "created_at": profile.created_at.isoformat(),
-            "updated_at": profile.updated_at.isoformat(),
-            # Derived on demand from the project's APIs. Not stored: a second
-            # place recording which endpoints a profile fits would be a second
-            # thing that can be wrong.
-            "used_by": used_by,
-        }
-
-    def profiles(self) -> dict[str, Any]:
-        """Every profile in the workspace. No project is involved."""
-        loaded = profiles_mod.load_profiles(self._records())
-        return {
-            "profiles": [self._profile(p) for p in loaded.profiles],
-            "errors": list(loaded.errors),
-        }
-
-    def profile_detail(self, profile_id: str) -> dict[str, Any]:
-        try:
-            profile = profiles_mod.load_profile(self._records(), profile_id)
-        except ProfileError as exc:
-            raise WorkbenchError(str(exc)) from exc
-        return self._profile(profile, used_by=self._profile_usage(profile))
-
-    def _profile_usage(self, profile: AuthProfile) -> dict[str, int]:
-        """How much of the workspace this profile could satisfy.
-
-        Every API in the corpus, not one project's members: a workspace-level
-        profile is not scoped to an investigation, and reporting it as though it
-        were would understate what it is for.
-
-        Computed by asking the same matcher the endpoint screen asks. Derived
-        rather than stored, so a second record of which endpoints a profile fits
-        cannot disagree with the first.
-        """
-        candidate = profile.to_candidate()
-        cache: dict[str, Any] = {}
-        endpoints = apis = 0
-        for api_id in self.api_ids():
-            try:
-                api = self._cached_api(api_id, cache)
-            except WorkbenchError:
-                continue
-            hits = 0
-            for endpoint in api.endpoints:
-                for requirement in endpoint.security:
-                    if best_match(requirement, candidate).verdict is Match.COMPATIBLE:
-                        hits += 1
-                        break
-            if hits:
-                apis += 1
-                endpoints += hits
-        return {"endpoints": endpoints, "apis": apis}
-
-    def create_profile(self, config: dict[str, Any], user: Any = None) -> dict[str, Any]:
-        try:
-            profile = profiles_mod.create_profile(
-                self._records(), self._to_profile("pending", config),
-                actor_key=self._holder_key(user),
-            )
-        except (ProfileError, ValueError) as exc:
-            raise WorkbenchError(str(exc)) from exc
-        return self._profile(profile)
-
-    def update_profile(
-        self, profile_id: str, config: dict[str, Any], user: Any = None
-    ) -> dict[str, Any]:
-        try:
-            existing = profiles_mod.load_profile(self._records(), profile_id)
-            profile = profiles_mod.update_profile(
-                self._records(),
-                self._to_profile(existing.id, config, created_at=existing.created_at),
-                actor_key=self._holder_key(user),
-            )
-        except (ProfileError, ValueError) as exc:
-            raise WorkbenchError(str(exc)) from exc
-        return self._profile(profile)
-
-    def delete_profile(self, profile_id: str, user: Any = None) -> dict[str, Any]:
-        """Remove a profile. Saved requests naming it are left intact.
-
-        They report ``profile_missing`` rather than losing the selection: the
-        intent survives the configuration it pointed at, exactly as a saved
-        request survives a vanished endpoint.
-        """
-        try:
-            profiles_mod.delete_profile(
-                self._records(), profile_id, actor_key=self._holder_key(user)
-            )
-        except ProfileError as exc:
-            raise WorkbenchError(str(exc)) from exc
-        return self.profiles()
-
-    @staticmethod
-    def _to_profile(
-        profile_id: str, config: dict[str, Any], created_at: Any = None
-    ) -> AuthProfile:
-        """Build the stored model. Only fields the type gives meaning to."""
-        name = str(config.get("name") or "").strip()
-        if not name:
-            raise WorkbenchError("an authentication profile needs a name")
-        fields: dict[str, Any] = {
-            "id": profile_id,
-            "name": name,
-            "description": config.get("description") or None,
-            "type": str(config.get("type") or "none"),
-            "bound_api": config.get("bound_api") or None,
-            "tags": tuple(config.get("tags") or ()),
-            "parameter": (config.get("parameter") or None),
-            "secret_ref": (config.get("secret_ref") or None),
-            "notes": config.get("notes") or None,
-            "scopes": tuple(
-                s.strip() for s in (config.get("scopes") or []) if str(s).strip()
-            ),
-        }
-        if config.get("scheme"):
-            fields["scheme"] = str(config["scheme"])
-        if created_at is not None:
-            fields["created_at"] = created_at
-        return AuthProfile(**fields)
 
     # -- destinations -------------------------------------------------------
     #
@@ -2647,14 +2428,6 @@ class Workbench:
             fields["created_at"] = created_at
         return Connection(**fields)
 
-    def _profile_for(self, auth_profile_id: str | None) -> AuthProfile | None:
-        if not auth_profile_id:
-            return None
-        try:
-            return profiles_mod.load_profile(self._records(), auth_profile_id)
-        except ProfileError:
-            return None
-
     def test_connection(self, connection_id: str) -> dict[str, Any]:
         """Contact a saved connection, once, on an explicit request."""
         return connection_probe.test_connection(
@@ -2740,6 +2513,41 @@ class Workbench:
             "created_at": dataset.created_at.isoformat(),
             "updated_at": dataset.updated_at.isoformat(),
         }
+
+    def syncs(self) -> dict[str, Any]:
+        """Every sync in the workspace, whichever project owns it.
+
+        A sync belongs to a project -- it is one of that project's saved
+        requests moving into that project's destination -- and until now the
+        only way to one was through its project. This is the other door: the
+        same rows, resolved the same way (:meth:`_plan`), listed together so
+        "what moves where, tonight" is one screen. Creating one still starts
+        by choosing the project, because the two references a sync holds are
+        the project's; the projects that can hold one are listed here so the
+        choice is made from what exists.
+        """
+        out: list[dict[str, Any]] = []
+        candidates: list[dict[str, Any]] = []
+        for project_id in projects_mod.project_ids(self._records()):
+            try:
+                project = projects_mod.load_project(self._records(), project_id)
+            except ProjectError:
+                continue
+            requests = projects_mod.load_requests(self._records(), project_id).requests
+            candidates.append({
+                "id": project.id, "name": project.name, "status": project.status,
+                "saved_request_count": len(requests),
+                "destination_id": project.destination,
+            })
+            for plan in projects_mod.load_plans(self._records(), project_id).plans:
+                out.append({
+                    **self._plan(project_id, plan, project),
+                    "project_id": project.id,
+                    "project_name": project.name,
+                    "project_status": project.status,
+                })
+        out.sort(key=lambda s: (s["project_name"], s["name"]))
+        return {"syncs": out, "projects": candidates}
 
     def datasets(self, connection_id: str | None = None) -> dict[str, Any]:
         loaded = datasets_mod.load_datasets(self._records())
@@ -3203,7 +3011,7 @@ class Workbench:
                 parameters=overrides, headers=dict(request.headers), accept=request.accept,
                 start=request.date_window.start, end=request.date_window.end,
                 target=request.target_id, project=project_id, saved_request=request.id,
-                auth_profile=request.auth_profile_id, connection=request.connection_id,
+                connection=request.connection_id,
             ))
             out["preview"] = {
                 "state": "blocked" if preview["blocked"] else "ok",
@@ -3374,7 +3182,6 @@ class Workbench:
             target=request.target_id,
             project=project_id,
             saved_request=request.id,
-            auth_profile=request.auth_profile_id,
             connection=request.connection_id,
         ))
 
@@ -3616,10 +3423,9 @@ class Workbench:
             "experiment_config": {
                 k: dict(v) for k, v in (request.experiment_config or {}).items()
             },
-            # Which credential answers this endpoint's requirement, for this
-            # question: a profile, or an api connection. A reference out of the
-            # project; never the configuration and never a credential.
-            "auth_profile_id": request.auth_profile,
+            # Which api connection answers this endpoint's requirement, for this
+            # question. A reference out of the project; never the configuration
+            # and never a credential.
             "connection_id": request.connection,
         }
         if created_at is not None:
@@ -4241,7 +4047,6 @@ class Workbench:
         """
         cache: dict[str, Any] = {}
         projects = self.projects(cache=cache)
-        profiles = profiles_mod.load_profiles(self._records())
         loaded_connections = connections_mod.load_connections(self._records())
         # The home screen counts the writing half, which is what "destinations"
         # meant before the two merged.
@@ -4306,11 +4111,11 @@ class Workbench:
         # tri-state exists: `absent` sends somebody to create a secret,
         # `unresolved` sends them to fix a credential, a network or an SDK.
         def committed(row: dict[str, Any]) -> bool:
-            # A reference somebody declared or a profile somebody made is
+            # A reference somebody declared or a connection somebody made is
             # theirs. One that only an unused API names is inventory, like the
             # API -- the Store put it here, and nobody has asked for it yet.
             for u in row["used_by"]:
-                if u["kind"] in ("profile", "declared"):
+                if u["kind"] in ("connection", "declared"):
                     return True
                 if u["kind"] in ("api", "target") and u["name"].split(" · ")[0] in referenced:
                     return True
@@ -4334,7 +4139,7 @@ class Workbench:
                      "will register, so it would be written into evidence verbatim",
                      "secrets", ref=row["ref"])
 
-        # -- connections, profiles, projects ---------------------------------
+        # -- connections, projects -------------------------------------------
         # Both directions, not only the writing half: a source that cannot run a
         # query blocks every dataset on it, which is exactly the kind of thing
         # this screen exists to surface before somebody discovers it mid-run.
@@ -4362,7 +4167,6 @@ class Workbench:
                          project_id=project["id"])
 
         for label, errors, view in (
-            ("A profile file could not be read", profiles.errors, "profiles"),
             ("A connection file could not be read", loaded_connections.errors,
              "connections"),
             ("A declared secret file could not be read", inventory["errors"], "secrets"),
@@ -4378,7 +4182,6 @@ class Workbench:
                 "endpoints": endpoint_total,
                 "runs": run_total,
                 "saved_requests": sum(p.get("saved_request_count", 0) for p in projects),
-                "profiles": len(profiles.profiles),
                 # Both halves and the writing half. `destinations` stays because
                 # it answers a question somebody still asks — how much of this
                 # workspace can be written to — and it is not the same number as
@@ -4681,11 +4484,10 @@ class Workbench:
         engine = self._store_engine()
         if "records" not in self._db:
             local = Records(engine, ensure_local_workspace(engine, self.root))
-            # Declarations before profiles, so a profile's reference lands on
-            # the row that carries its declaration; connections before
-            # datasets, so a dataset's connection is a row when it is written.
+            # Declarations first, so a reference lands on the row that carries
+            # its declaration; connections before datasets, so a dataset's
+            # connection is a row when it is written.
             declared_mod.adopt_files(local, self.root)
-            profiles_mod.adopt_files(local, self.root)
             connections_mod.adopt_files(local, self.root)
             datasets_mod.adopt_files(local, self.root)
             apis_mod.adopt_files(local, self.root)
@@ -5482,8 +5284,11 @@ class Workbench:
                     note(f"env:{target.auth.env_var}", "target", label)
                 note(target.auth.secret_ref, "target", label)
 
-        for profile in profiles_mod.load_profiles(self._records()).profiles:
-            note(profile.secret_ref, "profile", profile.name)
+        # Connections name credentials too -- a warehouse password, an api
+        # connection's key -- and since Proposal 0018 they are the only
+        # workspace object that does. A held password shows as what it is.
+        for connection in connections_mod.load_connections(self._records()).connections:
+            note(connection.secret_ref, "connection", connection.name)
 
         # Declared references: the ones a person wrote down before anything used
         # them. They belong in the same inventory as the ones the corpus names --
@@ -6176,12 +5981,9 @@ class RunRequest:
     #: which is not recoverable after the fact.
     project: str | None = None
     saved_request: str | None = None
-    #: Which of the project's authentication profiles to use. Explicit: nothing
-    #: fills this in on the caller's behalf, and leaving it unset is exactly the
-    #: behaviour that existed before profiles did.
-    auth_profile: str | None = None
-    #: Or which ``api`` connection to call through (Proposal 0018 §3.1). One or
-    #: the other; both is refused rather than ranked.
+    #: Which ``api`` connection to call through (Proposal 0018 §3.1). Explicit:
+    #: nothing fills this in on the caller's behalf, and leaving it unset is
+    #: exactly the behaviour that existed before a credential could be chosen.
     connection: str | None = None
 
     def origin(self) -> RunOrigin:
@@ -6343,7 +6145,7 @@ def _plain_validation_message(exc: ValueError) -> str:
 
 def _plan_json(
     plan: Any, api: BenchApi, target: Any = None, *,
-    auth: AuthConfig | None = None, profile: Any = None,
+    auth: AuthConfig | None = None, selected: Any = None,
 ) -> dict[str, Any]:
     """A plan, with the URL as it would be sent and secrets never in it.
 
@@ -6355,14 +6157,14 @@ def _plan_json(
     auth = auth or api.auth_for(target)
     query = "&".join(f"{k}={v}" for k, v in sorted(plan.query.items()))
     credential = credential_view(api.spec, auth)
-    if profile is not None:
-        # A profile replaces the API's block whole rather than merging with it,
+    if selected is not None:
+        # A selected credential replaces the API's block whole rather than merging with it,
         # the same way a target's does: "which fields inherit?" is a question
         # with no good answer.
-        credential["authentication"]["configured"] = profile.type != "none"
-        credential["authentication"]["required"] = profile.type != "none"
-        credential["authentication"]["mode"] = profile.type
-        credential["authentication"]["from_profile"] = profile.id
+        credential["authentication"]["configured"] = selected.type != "none"
+        credential["authentication"]["required"] = selected.type != "none"
+        credential["authentication"]["mode"] = selected.type
+        credential["authentication"]["from_credential"] = selected.id
     elif target is not None and target.auth is not None:
         credential["authentication"]["required"] = target.auth.required
         credential["authentication"]["mode"] = str(target.auth.mode)

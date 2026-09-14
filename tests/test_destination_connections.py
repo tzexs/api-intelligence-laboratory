@@ -20,10 +20,10 @@ a password once and registers it with the redactor before the driver exists.
 :func:`test_a_snowflake_password_never_reaches_an_api_response` is the one that
 matters most.
 
-**A profile has no side.** One ``AuthProfile`` model, as Phase 3.0 established.
-It carried a ``category`` while a warehouse reached its password through a
-profile; a destination names its own reference now, so the field went with
-Proposal 0018 stage 1, and a profile file written with one still adopts.
+**A credential is the connection's own.** A destination names its reference
+(or holds a typed password, sealed), and a request calls through an ``api``
+connection that carries the scheme. The authentication profile that once sat
+between them went with Proposal 0018 stage 5.
 """
 
 from __future__ import annotations
@@ -43,8 +43,6 @@ from lab.connections import registry as connections_mod
 # product calls the action.
 from lab.connections.snowflake import test_connection as run_connection_test
 from lab.db.records import Records
-from lab.profiles import AuthProfile
-from lab.profiles import registry as profiles_mod
 from lab.projects import registry as projects_mod
 from lab.warehouse.snowflake import BLOCKED, FAILED, OK, PROBE, UNSUPPORTED
 from lab.workbench.app import create_app
@@ -157,20 +155,21 @@ def test_one_destination_serves_several_projects_without_being_copied(
         assert view["destinations"][0]["config"]["warehouse"] == "BIGGER_WH"
 
 
-def test_a_source_connection_references_a_source_profile(client: TestClient, corpus: Path):
+def test_a_request_references_an_api_connection(client: TestClient, corpus: Path):
     """Acceptance 3. The saved request holds the reference and nothing else."""
     project_id = make_project(client)
-    client.post("/api/profiles", json={
-        "name": "Demo Key", "type": "api_key_header",
-        "parameter": "X-API-Key", "secret_ref": "env:DEMO"})
+    client.post("/api/connections", json={
+        "name": "Demo Key", "direction": "api", "type": "api",
+        "config": {"api": "demo", "auth": "api_key_header", "parameter": "X-API-Key"},
+        "secret_ref": "env:DEMO"})
     client.post(f"/api/projects/{project_id}/requests", json={
         "name": "Things", "api_id": "demo", "endpoint_id": "get__things",
-        "request": {"auth_profile": "demo-key"}})
+        "request": {"connection": "demo-key"}})
 
     raw = _exported(projects_mod.dump_request(projects_mod.load_request(
         Records.local(corpus), project_id, "things")))
-    assert raw["auth_profile_id"] == "demo-key"
-    for leaked in ("secret_ref", "type", "parameter", "category", "secret", "token"):
+    assert raw["connection_id"] == "demo-key"
+    for leaked in ("secret_ref", "type", "parameter", "config", "secret", "token"):
         assert leaked not in raw
 
 
@@ -208,30 +207,6 @@ def test_a_destination_names_its_own_credential(client: TestClient):
     assert created["direction"] == "destination"
     assert created["auth"]["state"] == "ok"
     assert created["ready_to_test"] is True
-
-
-
-def test_a_profile_file_written_with_a_side_still_adopts(root: Path):
-    """Backward compatibility, asserted rather than assumed.
-
-    Files written between Proposals 0004 and 0018 carry ``category``. The
-    model forbids unknown keys so a credential value cannot hide in one, and
-    this is not that: it is a field the product stopped reading. Adoption
-    drops it, so a workspace's profiles are not lost to a word nothing
-    consults -- and a destination-category profile is simply a profile.
-    """
-    (root / "profiles").mkdir(parents=True)
-    (root / "profiles" / "legacy.yaml").write_text(
-        yaml.safe_dump({"id": "legacy", "name": "Legacy", "type": "basic",
-                        "category": "destination", "secret_ref": "env:LEGACY"}),
-        encoding="utf-8")
-
-    records = Records.local(root)
-    report = profiles_mod.adopt_files(records, root)
-    assert (report.adopted, report.errors) == (1, ())
-    profile = profiles_mod.load_profile(records, "legacy")
-    assert (profile.type, profile.secret_ref) == ("basic", "env:LEGACY")
-    assert "category" not in profile.model_dump()
 
 
 # ---------------------------------------------------------------------------
@@ -574,8 +549,6 @@ def test_the_registry_round_trips_a_plan_and_a_destination_reference(root: Path)
     """Directly, without the service, so the persistence is pinned on its own."""
     records = Records.local(root)
     project = projects_mod.create_project(records, "Alpha")
-    profiles_mod.create_profile(records, AuthProfile(
-        id="pending", name="WH", type="basic", secret_ref="env:PW"))
     connections_mod.create_connection(records, Connection(
         id="pending", name="Warehouse", type="snowflake",
         direction="destination", config={"account": "a1", "user": "u1"},

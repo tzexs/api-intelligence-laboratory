@@ -9,10 +9,10 @@ which is an endpoint's :class:`~lab.bench.model.SecurityRequirement` in the
 corpus. Whether one satisfies the other is the matcher's question, and nothing
 here answers it.
 
-This is the vocabulary :class:`~lab.profiles.model.AuthProfile` carried and an
-``api`` connection carries now (Proposal 0018 §3.1). It lives beside the
-connection because that is where it ends up; the profile delegates here until
-stage 5 removes it, so the two cannot drift while both exist.
+This is the vocabulary the authentication profile carried until Proposal 0018
+turned every profile into an ``api`` connection (stage 5). It lives beside the
+connection because that is where it belongs: an ``api`` connection's ``config``
+names a scheme by these types, and :class:`Scheme` is what it becomes.
 """
 
 from __future__ import annotations

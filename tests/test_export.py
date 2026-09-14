@@ -48,9 +48,6 @@ def filled(client: TestClient) -> TestClient:
         "secret_ref": "env:SNOWFLAKE_PASSWORD"})
     client.post("/api/datasets", json={
         "name": "Customers", "connection_id": "analytics", "sql": "SELECT 1"})
-    client.post("/api/profiles", json={
-        "name": "Company Key", "type": "api_key_header", "parameter": "X-API-Key",
-        "secret_ref": "env:COMPANY_KEY"})
     client.post("/api/secrets", json={
         "name": "Yardi password", "ref": "aws:prod/lab/yardi#password"})
     assert client.post("/api/apis/manual", json={
@@ -85,7 +82,7 @@ def test_everything_the_workspace_owns_comes_out(filled: TestClient, root: Path)
     report = _export(root, into)
 
     assert report.counts == {
-        "connections": 1, "datasets": 1, "profiles": 1, "declared secrets": 1,
+        "connections": 1, "datasets": 1, "declared secrets": 1,
         "projects": 1, "apis": 1,
     }
     written = sorted(str(p.relative_to(into)) for p in into.rglob("*") if p.is_file())
@@ -94,7 +91,6 @@ def test_everything_the_workspace_owns_comes_out(filled: TestClient, root: Path)
         "connections/analytics.yaml",
         "corpus/acme/api.yaml",
         "datasets/customers.yaml",
-        "profiles/company-key.yaml",
         "projects/rent-roll/project.yaml",
         "secrets/yardi-password.yaml",
     ]

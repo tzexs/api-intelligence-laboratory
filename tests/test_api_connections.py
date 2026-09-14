@@ -2,8 +2,9 @@
 its operations this credential is for.
 
 Proposal 0018 §3.1 and §3.2, stage 3. The third kind of connection, and the
-one that absorbs the authentication profile: the scheme fields moved onto the
-connection, and a request selects a connection the way it selected a profile.
+one that absorbed the authentication profile: the scheme fields moved onto the
+connection, a request selects a connection the way it selected a profile, and
+stage 5 removed the profile.
 What is new is the *selection* -- which operations of the API this credential
 answers -- and it is enforced where the profile's binding never was: an
 endpoint outside the selection is not offered the connection, and a request
@@ -21,19 +22,21 @@ import json
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+import respx
 import yaml
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import inspect
 
+from lab.bench import evidence as evidence_mod
 from lab.connections import API, Connection
 from lab.connections import registry as connections_mod
-from lab.connections.scheme import SCHEME_TYPES, Scheme
+from lab.connections.scheme import Scheme
 from lab.db.engine import engine_for
 from lab.db.migrate import upgrade
 from lab.db.records import Records
-from lab.profiles import AuthProfile
 from lab.projects import registry as projects_mod
 from lab.projects.model import SavedRequest
 from lab.workbench.app import create_app
@@ -51,13 +54,13 @@ API_YAML = {
 OTHER_YAML = {**API_YAML, "id": "other", "name": "Other API"}
 
 
-def _endpoint(endpoint_id: str, path: str) -> dict[str, Any]:
+def _endpoint(endpoint_id: str, path: str, security: list | None = None) -> dict[str, Any]:
     """Requires an API key in a header -- not what the API is configured with."""
     return {
         "id": endpoint_id,
         "operation": {"method": "GET", "path": path, "server": BASE},
         "parameters": [], "responses": [], "declared": {}, "runtime": {},
-        "security": [{
+        "security": security if security is not None else [{
             "alternatives": [{"schemes": [
                 {"id": "k", "type": "apiKey", "location": "header",
                  "parameter": "X-API-Key", "support": "supported"}]}],
@@ -66,18 +69,49 @@ def _endpoint(endpoint_id: str, path: str) -> dict[str, Any]:
     }
 
 
+#: OAuth *or* a header key: satisfied by the alternative that works.
+OAUTH_OR_KEY = [{
+    "alternatives": [
+        {"schemes": [{"id": "o", "type": "oauth2", "scopes": ["read"],
+                      "support": "unsupported", "detail": "no token flow"}]},
+        {"schemes": [{"id": "k", "type": "apiKey", "location": "header",
+                      "parameter": "X-API-Key", "support": "supported"}]},
+    ],
+    "basis": "spec", "pointer": "#/paths/~1either/get/security",
+}]
+
+#: Two keys *and*: one connection cannot satisfy it.
+BOTH_KEYS = [{
+    "alternatives": [{"schemes": [
+        {"id": "a", "type": "apiKey", "location": "header",
+         "parameter": "X-Client-Id", "support": "supported"},
+        {"id": "b", "type": "apiKey", "location": "header",
+         "parameter": "X-Api-Key", "support": "supported"},
+    ]}],
+    "basis": "spec", "pointer": "#/paths/~1both/get/security",
+}]
+
+
 @pytest.fixture
 def corpus(root: Path) -> Path:
-    for spec, endpoints in ((API_YAML, ("get__things", "get__others")),
+    for spec, endpoints in ((API_YAML, ("get__things", "get__others", "get__either", "get__both")),
                             (OTHER_YAML, ("get__elsewhere",))):
         target = root / "corpus" / spec["id"]
         (target / "endpoints").mkdir(parents=True)
         (target / "api.yaml").write_text(yaml.safe_dump(spec), encoding="utf-8")
         for endpoint_id in endpoints:
             path = "/" + endpoint_id.split("__", 1)[1]
+            security = {"get__either": OAUTH_OR_KEY, "get__both": BOTH_KEYS}.get(endpoint_id)
             (target / "endpoints" / f"{endpoint_id}.yaml").write_text(
-                yaml.safe_dump(_endpoint(endpoint_id, path)), encoding="utf-8")
+                yaml.safe_dump(_endpoint(endpoint_id, path, security)), encoding="utf-8")
     return root
+
+
+@pytest.fixture
+def upstream():
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{BASE}/things").mock(return_value=httpx.Response(200, json={"ok": 1}))
+        yield router
 
 
 @pytest.fixture
@@ -165,17 +199,6 @@ def test_the_connection_says_what_it_still_needs():
     assert not connection.ready_to_test
 
 
-@pytest.mark.parametrize("kind", sorted(SCHEME_TYPES))
-def test_the_scheme_is_the_profile_s_shape_moved(kind: str):
-    """One vocabulary while both exist: the profile delegates, so they cannot drift."""
-    profile = AuthProfile(id="x", name="x", type=kind, parameter="X-K", scheme="Token",
-                          scopes=("read",), secret_ref="env:K")
-    scheme = Scheme(type=kind, parameter="X-K", scheme="Token", scopes=("read",))
-    assert profile.to_candidate() == scheme.to_candidate()
-    assert profile.to_auth_config() == scheme.to_auth_config("env:K")
-    assert profile.executable is scheme.executable
-
-
 # ---------------------------------------------------------------------------
 # Through the API
 # ---------------------------------------------------------------------------
@@ -217,7 +240,7 @@ def test_a_scheme_of_none_is_ready_without_a_reference(client: TestClient):
 def _offered(client: TestClient, project: str, endpoint_id: str = "get__things") -> list:
     detail = client.get(
         f"/api/apis/demo/endpoints/{endpoint_id}?project={project}").json()
-    return detail["auth_profiles"]["profiles"]
+    return detail["credentials"]["offered"]
 
 
 def test_a_connection_covering_the_endpoint_is_offered_and_matched(
@@ -253,16 +276,6 @@ def test_a_connection_for_another_api_is_not_offered(client: TestClient, project
     make_api_connection(client, config={"api": "other", "auth": "api_key_header",
                                         "parameter": "X-API-Key"})
     assert _offered(client, project) == []
-
-
-def test_profiles_and_connections_are_offered_side_by_side_until_stage_5(
-    client: TestClient, project: str
-):
-    client.post("/api/profiles", json={"name": "Header Key", "type": "api_key_header",
-                                       "parameter": "X-API-Key", "secret_ref": "env:DEMO_KEY"})
-    make_api_connection(client)
-    kinds = sorted(o["kind"] for o in _offered(client, project))
-    assert kinds == ["connection", "profile"]
 
 
 # ---------------------------------------------------------------------------
@@ -326,19 +339,6 @@ def test_a_warehouse_connection_cannot_authenticate_a_request(
     assert "warehouse" in response.json()["error"]
 
 
-def test_two_credentials_on_one_request_are_refused(client: TestClient, project: str):
-    """Both are real answers; Forge API does not rank them."""
-    client.post("/api/profiles", json={"name": "Header Key", "type": "api_key_header",
-                                       "parameter": "X-API-Key", "secret_ref": "env:DEMO_KEY"})
-    make_api_connection(client)
-    response = client.post(
-        "/api/apis/demo/endpoints/get__things/preview",
-        json={"project": project, "connection": "demo-key", "auth_profile": "header-key"},
-    )
-    assert response.status_code == 400
-    assert "one" in response.json()["error"]
-
-
 def test_a_saved_request_calls_through_a_connection_with_its_own_values(
     client: TestClient, project: str, corpus: Path
 ):
@@ -351,7 +351,7 @@ def test_a_saved_request_calls_through_a_connection_with_its_own_values(
     }).json()
 
     assert created["connection_id"] == "demo-key"
-    assert created["auth_profile_id"] is None
+    assert "auth_profile_id" not in created
     assert created["state"] == "ok"
 
     stored = projects_mod.load_request(Records.local(corpus), project, "things")
@@ -380,12 +380,6 @@ def test_a_saved_request_survives_its_connection_and_says_so(
     assert "demo-key" in request["detail"]
 
 
-def test_a_saved_request_names_one_credential():
-    with pytest.raises(ValidationError, match="one credential"):
-        SavedRequest(id="x", name="x", api_id="demo", endpoint_id="get__things",
-                     auth_profile_id="p", connection_id="c")
-
-
 # ---------------------------------------------------------------------------
 # The table
 # ---------------------------------------------------------------------------
@@ -406,3 +400,144 @@ def test_the_migration_adds_the_selection_and_the_request_s_connection(root: Pat
 def test_api_is_both_a_direction_and_a_type():
     assert API == "api"
     assert api_connection().direction == API and api_connection().type == API
+
+
+# ---------------------------------------------------------------------------
+# What the profile tests asserted, asserted again against connections
+# ---------------------------------------------------------------------------
+
+
+def test_a_connection_in_the_wrong_place_is_incompatible_with_a_reason(
+    client: TestClient, project: str
+):
+    make_api_connection(client, config={"api": "demo", "auth": "api_key_query",
+                                        "parameter": "key"})
+    match = _offered(client, project)[0]["match"]
+    assert match["verdict"] == "incompatible"
+    assert "header" in match["detail"] and "query" in match["detail"]
+
+
+def test_an_or_requirement_is_satisfied_by_the_alternative_that_works(
+    client: TestClient, project: str
+):
+    make_api_connection(client)
+    assert _offered(client, project, "get__either")[0]["match"]["verdict"] == "compatible"
+
+
+def test_an_and_requirement_is_not_satisfiable_by_one_connection(
+    client: TestClient, project: str
+):
+    make_api_connection(client)
+    match = _offered(client, project, "get__both")[0]["match"]
+    assert match["verdict"] == "incompatible"
+
+
+def test_an_unsupported_scheme_is_offered_but_not_selectable(
+    client: TestClient, project: str
+):
+    make_api_connection(client, name="Petstore OAuth",
+                        config={"api": "demo", "auth": "oauth2", "scopes": "read"})
+    offered = _offered(client, project, "get__either")[0]
+    assert offered["executable"] is False
+    assert offered["selectable"] is False
+    assert "cannot present" in offered["unsupported_detail"]
+
+    response = client.post(
+        "/api/apis/demo/endpoints/get__either/preview",
+        json={"project": project, "connection": "petstore-oauth"},
+    )
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert "oauth2" in error and "cannot present" in error and "valid" in error
+
+
+def test_selecting_a_connection_that_does_not_exist_is_refused(
+    client: TestClient, project: str
+):
+    response = client.post(
+        "/api/apis/demo/endpoints/get__things/preview",
+        json={"project": project, "connection": "nope"},
+    )
+    assert response.status_code == 400
+
+
+def test_a_missing_credential_blocks_even_where_the_api_calls_auth_optional(
+    client: TestClient, project: str
+):
+    """Selecting a credential is saying "authenticate this". `required: false`
+    on the API does not quietly turn that into an unauthenticated request."""
+    make_api_connection(client)  # env:DEMO_KEY is not set in this test
+    out = client.post(
+        "/api/apis/demo/endpoints/get__things/preview",
+        json={"project": project, "connection": "demo-key"},
+    ).json()
+    assert out["executable"] is False
+    assert out["blocked"] == "missing_credentials"
+
+
+def test_without_a_credential_the_api_configuration_acts_exactly_as_before(
+    client: TestClient, project: str
+):
+    out = client.post("/api/apis/demo/endpoints/get__things/preview", json={}).json()
+    assert out["executable"] is True  # the API declares auth optional
+    assert out["credential_placement"]["rendered"] == "key=[REDACTED]"
+    assert out["authentication"]["acting"]["kind"] == "api"
+
+
+@pytest.mark.parametrize(
+    ("kind", "config", "rendered"),
+    [
+        ("header", {"auth": "api_key_header", "parameter": "X-API-Key"}, "X-API-Key: [REDACTED]"),
+        ("query", {"auth": "api_key_query", "parameter": "key"}, "key=[REDACTED]"),
+        ("header", {"auth": "bearer"}, "Authorization: Bearer [REDACTED]"),
+    ],
+)
+def test_the_preview_shows_where_the_credential_goes(
+    client: TestClient, project: str, kind: str, config: dict, rendered: str
+):
+    make_api_connection(client, config={"api": "demo", **config})
+    out = client.post(
+        "/api/apis/demo/endpoints/get__things/preview",
+        json={"project": project, "connection": "demo-key"},
+    ).json()
+    assert out["credential_placement"]["kind"] == kind
+    assert out["credential_placement"]["rendered"] == rendered
+
+
+def test_the_connection_s_credential_reaches_the_transport_and_never_the_evidence(
+    client: TestClient, corpus: Path, project: str, upstream, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("DEMO_KEY", "a-real-looking-secret-value")
+    make_api_connection(client)
+    run = client.post(
+        "/api/apis/demo/endpoints/get__things/execute",
+        json={"project": project, "connection": "demo-key", "experiments": ["basic"]},
+    ).json()
+
+    assert run["interactions"][0]["response"]["status"] == 200
+    assert run["interactions"][0]["request"]["auth_present"] is True
+
+    run_dir = evidence_mod.run_dirs(corpus, "demo")[0]
+    written = "".join(p.read_text("utf-8") for p in run_dir.iterdir() if p.is_file())
+    assert "a-real-looking-secret-value" not in written
+    manifest = evidence_mod.read_manifest(run_dir)
+    assert manifest["bench"]["credential"] == "demo-key"
+    assert "a-real-looking-secret-value" not in json.dumps(manifest)
+
+
+def test_a_run_without_a_credential_records_none(
+    client: TestClient, corpus: Path, upstream
+):
+    client.post("/api/apis/demo/endpoints/get__things/execute",
+                json={"experiments": ["basic"]})
+    manifest = evidence_mod.read_manifest(evidence_mod.run_dirs(corpus, "demo")[0])
+    assert manifest["bench"]["credential"] is None
+
+
+def test_no_authentication_model_survives_beside_the_connection():
+    """Removed, not renamed (Proposal 0018 §5)."""
+    import importlib.util
+
+    assert importlib.util.find_spec("lab.profiles") is None
+    assert "auth_profile_id" not in SavedRequest.model_fields
+    assert "auth_profile_id" not in Connection.model_fields

@@ -472,7 +472,7 @@ def test_home_counts_what_exists_and_reports_what_is_wrong(client: TestClient):
     home = client.get("/api/home").json()
     assert home["counts"] == {
         "projects": 1, "apis": 1, "endpoints": 2, "runs": 0, "saved_requests": 0,
-        "profiles": 0, "connections": 0, "destinations": 0, "secrets": 1,
+        "connections": 0, "destinations": 0, "secrets": 1,
         "declared_secrets": 0,
     }
     # `demo/api-key` is not in the environment, which is a real blocker and the

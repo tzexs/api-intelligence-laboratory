@@ -6,7 +6,7 @@ a database that is empty, stale or absent changes what we can *ask*, never what
 the instrument does.
 
 **Except where the row is the record**, which is now most of it. Since
-Proposal 0013 a connection, a dataset, a profile, a declared reference, a
+Proposal 0013 a connection, a dataset, a declared reference, a
 project and everything inside one are written by their registries and only
 read here; the files a workspace had are adopted once, on the way in. What
 this module still mirrors is the corpus, the people and the evidence tree.
@@ -46,7 +46,6 @@ from lab.db.models import (
     EndpointParameter,
     Observation,
     Organisation,
-    Profile,
     Project,
     Run,
     SecretRef,
@@ -55,7 +54,6 @@ from lab.db.models import (
 )
 from lab.db.records import Records, ensure_local_workspace
 from lab.library import registry as library_mod
-from lab.profiles import registry as profiles_mod
 from lab.projects import registry as projects_mod
 from lab.secrets import registry as declared_mod
 
@@ -141,7 +139,6 @@ def sync_workspace(
     records = Records(engine, workspace_id)
     for label, adopt in (
         ("secrets", declared_mod.adopt_files),
-        ("profiles", profiles_mod.adopt_files),
         ("connections", connections_mod.adopt_files),
         ("datasets", datasets_mod.adopt_files),
         ("projects", projects_mod.adopt_files),
@@ -159,17 +156,16 @@ def sync_workspace(
         secrets = _sync_secrets(session, root, workspace, report)
         apis = _sync_apis(session, root, workspace, secrets, report)
         _sync_store(session, root, apis, report)
-        profiles = _sync_profiles(session, root, workspace, secrets, apis, report)
         connections = _sync_connections(session, root, workspace, report)
         projects = _sync_projects(session, root, workspace, apis, connections, report)
         _sync_runs(session, root, workspace, apis, report)
-        _prune(session, workspace, apis, profiles, connections, projects, report)
+        _prune(session, workspace, apis, connections, projects, report)
 
     return report
 
 
 def _prune(
-    session: Any, workspace: Any, apis: dict[str, Any], profiles: dict[str, Any],
+    session: Any, workspace: Any, apis: dict[str, Any],
     connections: dict[str, Any], projects: dict[str, Any], report: SyncReport,
 ) -> None:
     """Forget what the filesystem no longer has.
@@ -184,7 +180,7 @@ def _prune(
     become unattributed, which the schema already represents.
 
     **Every workspace object is exempt too**, since Proposal 0013: a
-    connection, a dataset, a profile, a declaration, a project and everything
+    connection, a dataset, a declaration, a project and everything
     inside one is the record, and there is no file for it to disagree with. A
     mirror that deleted a row because a file was missing would be deleting the
     only copy. What is left to prune is the corpus, which is still files —
@@ -197,7 +193,7 @@ def _prune(
 
     from lab.db.models import Api
 
-    del connections, profiles, projects  # rows, not a mirror; see the docstring
+    del connections, projects  # rows, not a mirror; see the docstring
     for model, seen, label in ((Api, set(apis), "apis"),):
         key_column = {Api: Api.api_key}[model]
         stored = set(session.execute(
@@ -290,7 +286,7 @@ def _sync_apis(
     # Every API this workspace has, whichever kind. The workspace ones are
     # rows already (Proposal 0013 step 4) and are read rather than written;
     # they belong in this dict because every pass after it -- the Store, a
-    # profile's binding, a project's membership -- asks it whether an API
+    # project's membership -- asks it whether an API
     # exists, and answering "no" for one somebody added through the interface
     # is how a published listing quietly got withdrawn.
     rows: dict[str, Any] = {
@@ -525,34 +521,6 @@ def _unknown(value: Any) -> bool:
 # ---------------------------------------------------------------------------
 # Profiles, connections, projects
 # ---------------------------------------------------------------------------
-
-
-def _sync_profiles(
-    session: Any, root: Path, workspace: Any, secrets: dict[str, Any],
-    apis: dict[str, Any], report: SyncReport,
-) -> dict[str, Any]:
-    """Profiles are rows (Proposal 0013 step 2): read, counted, and one id settled.
-
-    A profile bound to a corpus API may have been written before the corpus
-    was mirrored, in which case its ``bound_api_id`` is NULL beside a
-    ``bound_api_key`` that now names a row. This is the pass that knows both,
-    so it is the pass that links them. Nothing else about a profile is
-    touched here.
-    """
-    from sqlalchemy import select  # noqa: PLC0415
-
-    del root, secrets  # rows, not files; the reference is resolved by the registry
-    rows: dict[str, Any] = {}
-    for row in session.execute(
-        select(Profile).filter_by(workspace_id=workspace.id)
-    ).scalars():
-        rows[row.profile_key] = row
-        bound = apis.get(row.bound_api_key) if row.bound_api_key else None
-        if bound is not None and row.bound_api_id != bound.id:
-            row.bound_api_id = bound.id
-        report.record("profiles")
-    session.flush()
-    return rows
 
 
 def _sync_connections(
