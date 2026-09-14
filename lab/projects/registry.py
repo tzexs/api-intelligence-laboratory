@@ -1027,11 +1027,11 @@ def export_project(records: Records, root: Path, project_id: str) -> Path:
     _write(target / PROJECT_FILENAME, dump_project(project))
     for sync in load_syncs(records, project_id).syncs:
         _write(syncs_dir(root, project.id) / f"{sync.id}.yaml", dump_sync(sync))
-    # Imported here: `ingestion` builds on this module, so it cannot be a
+    # Imported here: `tasks` builds on this module, so it cannot be a
     # top-level import in it.
-    from lab.projects.ingestion import export_ingestion_plans  # noqa: PLC0415
+    from lab.projects.tasks import export_tasks  # noqa: PLC0415
 
-    export_ingestion_plans(records, root, project_id)
+    export_tasks(records, root, project_id)
     with suppress(OSError):
         _clear_os_litter(target)
     return target

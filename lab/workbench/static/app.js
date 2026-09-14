@@ -4240,14 +4240,14 @@ const TAB_COUNTS = {
   syncs: (p) => (p.syncs || []).length,
 };
 
-/** One ingestion plan as a column of steps, top to bottom, in the order they run.
+/** One task as a column of steps, top to bottom, in the order they run.
  *
  *  What the picture has to make obvious, and a form never does (0015 §4):
  *  where a value comes from, how many times a step runs, and where it stops.
  *  A binding is a line between two cards labelled with the field it carries;
  *  a target that no longer exists is a line ending in nothing. */
-function ingestionPanel(plan) {
-  const kindLabel = { sync: 'sync', dataset: 'dataset', write: 'write to' };
+function taskPanel(plan) {
+  const kindLabel = { sync: 'sync', dataset: 'dataset' };
   const cards = plan.steps.map((step, i) => {
     const runs = step.runs;
     const target = runs.state === 'ok'
@@ -4295,17 +4295,17 @@ function ingestionPanel(plan) {
     // bound value shown as where it comes from, and every binding checked
     // against the earlier step's document -- before a request is spent.
     el('div', { class: 'actions' },
-      el('button', { class: 'btn', onclick: () => resolvePlan(plan.id, box) },
+      el('button', { class: 'btn', onclick: () => resolveTask(plan.id, box) },
         'Resolve — what would be sent'),
       el('span', { class: 'muted' }, 'Sends nothing.'),
       el('span', { style: 'flex:1' }),
-      el('button', { class: 'btn ghost', onclick: () => showIngestionPlanForm(plan) }, 'Edit'),
+      el('button', { class: 'btn ghost', onclick: () => showTaskForm(plan) }, 'Edit'),
       el('button', {
         class: 'btn ghost',
         onclick: async () => {
           if (!confirm(`Delete the plan "${plan.name}"? Its steps and bindings go with it.`)) return;
           try {
-            S.project = await api(`/api/projects/${S.projectId}/ingestion-plans/${plan.id}`,
+            S.project = await api(`/api/projects/${S.projectId}/tasks/${plan.id}`,
               { method: 'DELETE' });
             showProjectOverview();
           } catch (e) { toast(String(e.message), { sticky: true }); }
@@ -4321,7 +4321,7 @@ function ingestionPanel(plan) {
  * three rules the model enforces are stated inline and refused by the server
  * in the model's own sentence, which the form shows unchanged. */
 
-function showIngestionPlanForm(existing = null) {
+function showTaskForm(existing = null) {
   $('#welcome').hidden = true;
   const ws = $('#workspace');
   ws.hidden = false;
@@ -4336,15 +4336,13 @@ function showIngestionPlanForm(existing = null) {
       })),
     }
     : { name: '', description: '', notes: '', steps: [] };
-  S.ingestionDraft = d;
+  S.taskDraft = d;
 
   // What a step may run: this project's syncs, the workspace's datasets,
   // this project's destinations. Fetched once for the form.
-  const targets = { sync: [], dataset: [], write: [] };
+  const targets = { sync: [], dataset: [] };
   targets.sync = (p.syncs || []).map((r) => ({
     key: r.id, label: `${r.name} — ${r.api_id}/${r.endpoint_id}` }));
-  targets.write = (p.destinations || []).filter((x) => x.state !== 'missing').map((x) => ({
-    key: x.destination_id, label: `${x.name} (${x.type})` }));
 
   const stepsBox = el('div', {});
   const error = el('div', { id: 'ip-error' });
@@ -4376,7 +4374,7 @@ function showIngestionPlanForm(existing = null) {
           el('input', { type: 'text', value: step.id, placeholder: 'id (a slug: search)',
             style: 'width:140px', oninput: (e) => { step.id = e.target.value; } }),
           el('select', { onchange: (e) => { step.kind = e.target.value; step.runs = ''; redraw(); } },
-            ...['sync', 'dataset', 'write'].map((k) =>
+            ...['sync', 'dataset'].map((k) =>
               el('option', { value: k, selected: k === step.kind ? '' : null }, k))),
           step.kind === 'dataset'
             ? el('input', { type: 'text', value: step.runs, placeholder: 'dataset id',
@@ -4421,7 +4419,7 @@ function showIngestionPlanForm(existing = null) {
 
   ws.replaceChildren(el('div', { class: 'workspace' },
     el('div', { class: 'ws-head' },
-      el('div', { class: 'ws-title' }, existing ? `Edit “${existing.name}”` : 'New ingestion plan'),
+      el('div', { class: 'ws-title' }, existing ? `Edit “${existing.name}”` : 'New task'),
       el('div', { class: 'ws-sub' }, `in ${p.name} · an ordered list of steps; a binding reads from an earlier step only`)),
     el('div', { class: 'grid' },
       el('label', { for: 'ip-name' }, 'Name'),
@@ -4439,12 +4437,12 @@ function showIngestionPlanForm(existing = null) {
     stepsBox,
     error,
     el('div', { class: 'actions' },
-      el('button', { class: 'btn primary', onclick: () => saveIngestionPlan(existing) }, 'Save plan'),
+      el('button', { class: 'btn primary', onclick: () => saveTask(existing) }, 'Save task'),
       el('button', { class: 'btn ghost', onclick: () => { S.projectTab = 'ingestion'; showProjectOverview(); } }, 'Cancel'))));
 }
 
-async function saveIngestionPlan(existing) {
-  const d = S.ingestionDraft;
+async function saveTask(existing) {
+  const d = S.taskDraft;
   const body = {
     name: d.name, description: d.description || null, notes: d.notes || null,
     steps: d.steps.map((s) => ({
@@ -4457,12 +4455,12 @@ async function saveIngestionPlan(existing) {
   };
   try {
     if (existing) {
-      await api(`/api/projects/${S.projectId}/ingestion-plans/${existing.id}`, {
+      await api(`/api/projects/${S.projectId}/tasks/${existing.id}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
     } else {
-      await post(`/api/projects/${S.projectId}/ingestion-plans`, body);
+      await post(`/api/projects/${S.projectId}/tasks`, body);
     }
     S.project = await api(`/api/projects/${S.projectId}`);
     S.projectTab = 'ingestion';
@@ -4474,10 +4472,10 @@ async function saveIngestionPlan(existing) {
   }
 }
 
-async function resolvePlan(planId, box) {
+async function resolveTask(taskId, box) {
   box.replaceChildren(el('p', { class: 'muted' }, el('span', { class: 'spinner' }), ' Resolving…'));
   try {
-    const r = await post(`/api/projects/${S.projectId}/ingestion-plans/${planId}/resolve`, {});
+    const r = await post(`/api/projects/${S.projectId}/tasks/${taskId}/resolve`, {});
     box.replaceChildren(resolutionCard(r));
   } catch (e) {
     box.replaceChildren(el('div', { class: 'banner blocked' }, String(e.message)));
@@ -4840,35 +4838,36 @@ function showProjectOverview() {
       el('button', { class: 'btn', onclick: () => showSyncForm() }, '+ New sync')));
   }
 
-  // -- ingestion plans (Proposal 0015, stage 2: the picture, read-only) --
+  // -- the ingestion plan: the project's tasks (0019 §3.2) --------------------
   nodes = sections.ingestion;
   nodes.push(el('p', { class: 'muted' },
-    'A plan is an ordered list of steps. Each step runs something this project already '
-    + 'holds; a later step may run once per record of the one before it; a line between '
-    + 'two steps carries one field of the earlier output into a parameter of the later. '
-    + 'Nothing here is sent — the panel draws what the plan says.'));
-  for (const plan of p.ingestion_plans || []) nodes.push(ingestionPanel(plan));
-  for (const err of p.ingestion_plan_errors || []) {
+    'A task is an ordered chain of syncs. Each step runs a sync of this project, or a '
+    + 'dataset on its source; a later step runs once per record of the one before it; '
+    + 'a line between two steps carries one field of the earlier output into a parameter '
+    + 'of the later. Every sync lands where it says — there is no write step. Nothing '
+    + 'here is sent — the panel draws what the task says.'));
+  for (const task of p.tasks || []) nodes.push(taskPanel(task));
+  for (const err of p.task_errors || []) {
     nodes.push(el('div', { class: 'banner warn' },
-      el('b', {}, 'An ingestion plan could not be read'), err));
+      el('b', {}, 'A task could not be read'), err));
   }
-  if (!(p.ingestion_plans || []).length) {
+  if (!(p.tasks || []).length) {
     nodes.push(el('div', { class: 'empty' },
-      el('div', { class: 'empty-title' }, 'No ingestion plan yet'),
-      el('p', {}, 'A plan needs syncs to point at. Create one below, step by step, '
+      el('div', { class: 'empty-title' }, 'No task yet'),
+      el('p', {}, 'A task needs syncs to point at. Create one below, step by step, '
         + 'or start from the CasePortal example — a search whose records feed a '
         + 'detail call.')));
   }
   nodes.push(el('div', { class: 'actions' },
     el('button', {
-      class: 'btn' + ((p.ingestion_plans || []).length ? '' : ' primary'),
-      onclick: () => showIngestionPlanForm(),
-    }, '+ New ingestion plan'),
+      class: 'btn' + ((p.tasks || []).length ? '' : ' primary'),
+      onclick: () => showTaskForm(),
+    }, '+ New task'),
     el('button', {
       class: 'btn',
       onclick: async () => {
         try {
-          S.project = await post(`/api/projects/${S.projectId}/ingestion-plans/example`, {});
+          S.project = await post(`/api/projects/${S.projectId}/tasks/example`, {});
           showProjectOverview();
           toast('The CasePortal example is in this project. Resolve it to see what it would send.');
         } catch (e) { toast(String(e.message), { sticky: true }); }

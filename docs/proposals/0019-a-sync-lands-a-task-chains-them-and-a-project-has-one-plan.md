@@ -368,3 +368,20 @@ catalog carries its `declared_scheme`, never a value.
 
 **A public API** enters a project through a `none` connection, made for it
 when it is added. One rule, one connection each.
+
+---
+
+## 10. Stage 3, as built (2026-09-15)
+
+**The chain is a task.** `lab/projects/ingestion.py` is `lab/projects/tasks.py`;
+`Plan` is `Task`; `ingestion_plan` is `task` and `ingestion_step` is
+`task_step` (revision `774f53681fde`), with `step_binding` following the
+rename. A step is of kind `sync` or `dataset`. The `write` kind is gone, and
+with it the step's `connection_id`: every sync writes (§3.2), so a step that
+only wrote had nothing to say. A write step that existed is written to the
+change log under its task — the step it was, and what it named — and dropped;
+the other steps keep their order. The routes are `/api/projects/{id}/tasks`,
+`…/tasks/{task}`, `…/tasks/{task}/resolve` and `…/tasks/example`; the project
+payload carries `tasks` and `task_errors`; an export writes `tasks/`; the
+command is `bench db example-task`. The panel and the form say task, offer
+the two kinds, and nothing else changed in how a task is drawn or resolved.

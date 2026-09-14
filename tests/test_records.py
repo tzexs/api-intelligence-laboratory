@@ -806,7 +806,8 @@ def test_the_0019_revision_folds_the_saved_request_into_the_sync(root: Path):
     upgrade(url, "02f30fd8f45b")
     _before_0019(url)
 
-    upgrade(url, "head")
+    # To this revision, not head: the stages after it rename the step table.
+    upgrade(url, "1541d6ab67e4")
 
     tables = _typed_tables()
     sync_t, step_t, run_t = tables["sync"], tables["ingestion_step"], tables["run"]
@@ -982,7 +983,8 @@ def _before_stage_2(url: str) -> None:
             id=2, workspace_id=7, project_key="rent-roll", name="Rent roll",
             status="active", created_at=at, updated_at=at))
         for n, (key, mode) in enumerate(
-            [("open", "none"), ("keyed", "api_key_query"), ("two", "none"), ("lone", "none")],
+            [("open", "none"), ("keyed", "api_key_query"), ("two", "none"), ("lone", "none"),
+             ("snake_case", "none")],
             start=1,
         ):
             connection.execute(tables["api"].insert().values(
@@ -996,7 +998,7 @@ def _before_stage_2(url: str) -> None:
                 id=n, workspace_id=7, connection_key=key, name=key, direction="api",
                 type="api", config={"api": api, "auth": "none"}, created_at=at,
                 updated_at=at))
-        for n, key in enumerate(["open", "keyed", "two", "lone"], start=10):
+        for n, key in enumerate(["open", "keyed", "two", "lone", "snake_case"], start=10):
             connection.execute(tables["project_api"].insert().values(
                 id=n, project_id=2, api_key=key, api_id=n - 9, added_at=at))
         for n, (key, api) in enumerate([("s1", "lone"), ("s2", "keyed")], start=20):
@@ -1038,6 +1040,8 @@ def test_the_0019_stage_2_revision_gives_every_membership_a_connection_it_can(ro
         assert members["keyed"]["connection_key"] is None
         assert members["keyed"]["connection_id"] is None
         assert members["open"]["connection_key"] == "open"
+        # A connection id is a slug, whatever the API key looks like.
+        assert members["snake_case"]["connection_key"] == "snake-case"
         made = connection.execute(
             sa.select(conn_t.c.name, conn_t.c.direction, conn_t.c.type, conn_t.c.config)
             .where(conn_t.c.connection_key == "open")
@@ -1073,4 +1077,96 @@ def test_the_0019_stage_2_revision_gives_every_membership_a_connection_it_can(ro
         assert of_two == 1
     names = {c["name"] for c in inspect(engine).get_unique_constraints("project_api")}
     assert names == {"uq_project_api_key"}
+    engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# 0019 stage 3: the chain is a task, and every sync writes
+# ---------------------------------------------------------------------------
+
+
+def test_the_0019_stage_3_revision_names_the_chain_a_task_and_drops_the_write_step(root: Path):
+    """`ingestion_plan` is `task`, `ingestion_step` is `task_step`, a write
+    step is on the record under its task and gone, the other steps keep
+    their order, a connection whose id is not a slug is repaired with its
+    references, and the way back restores the tables."""
+    import sqlalchemy as sa
+
+    from lab.db.migrate import downgrade
+
+    url = f"sqlite:///{(root / 'before-stage-3.sqlite3').resolve()}"
+    upgrade(url, "9f28e270bcd4")
+    _before_stage_2(url)  # a workspace, a project, its syncs; no chain yet
+    id_ = sa.Integer
+    plan_t = sa.table("ingestion_plan", sa.column("id", id_), sa.column("project_id", id_),
+                      sa.column("plan_key", sa.String), sa.column("name", sa.Text),
+                      sa.column("created_at", sa.DateTime(timezone=True)),
+                      sa.column("updated_at", sa.DateTime(timezone=True)))
+    step_t = sa.table("ingestion_step", sa.column("id", id_), sa.column("plan_id", id_),
+                      sa.column("step_key", sa.String), sa.column("position", sa.Integer),
+                      sa.column("kind", sa.String), sa.column("runs_key", sa.String),
+                      sa.column("sync_id", id_), sa.column("connection_id", id_))
+    from datetime import UTC, datetime
+
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    engine = engine_for(url=url)
+    with engine.begin() as connection:
+        # What the stage-2 revision made before it learned to slug: a
+        # connection called `nager_date`, and a membership and a sync through it.
+        connection.execute(_stage_2_tables()["connection"].insert().values(
+            id=9, workspace_id=7, connection_key="nager_date", name="Nager", direction="api",
+            type="api", config={"api": "lone", "auth": "none"}, created_at=at, updated_at=at))
+        connection.execute(text(
+            "UPDATE project_api SET connection_key = 'nager_date', connection_id = 9 "
+            "WHERE api_key = 'lone'"))
+        connection.execute(text(
+            "UPDATE sync SET connection_key = 'nager_date', connection_id = 9 "
+            "WHERE sync_key = 's1'"))
+        connection.execute(plan_t.insert().values(
+            id=40, project_id=2, plan_key="chain", name="Chain", created_at=at, updated_at=at))
+        connection.execute(step_t.insert().values([
+            {"id": 41, "plan_id": 40, "step_key": "search", "position": 0, "kind": "sync",
+             "runs_key": "s1", "sync_id": 20, "connection_id": None},
+            {"id": 42, "plan_id": 40, "step_key": "land", "position": 1, "kind": "write",
+             "runs_key": "lone-key", "sync_id": None, "connection_id": 7},
+            {"id": 43, "plan_id": 40, "step_key": "detail", "position": 2, "kind": "sync",
+             "runs_key": "s2", "sync_id": 21, "connection_id": None},
+        ]))
+    engine.dispose()
+
+    upgrade(url, "774f53681fde")
+
+    engine = engine_for(url=url)
+    names = set(inspect(engine).get_table_names())
+    assert {"task", "task_step", "step_binding"} <= names
+    assert not {"ingestion_plan", "ingestion_step"} & names
+    columns = {c["name"] for c in inspect(engine).get_columns("task_step")}
+    assert "task_id" in columns and "connection_id" not in columns
+    with engine.connect() as connection:
+        steps = connection.execute(text(
+            "SELECT step_key, position, kind FROM task_step ORDER BY position")).all()
+        assert [tuple(r) for r in steps] == [("search", 0, "sync"), ("detail", 2, "sync")]
+        assert connection.execute(text("SELECT task_key FROM task")).scalar() == "chain"
+        event = connection.execute(text(
+            "SELECT id, action, object_key FROM change_event "
+            "WHERE object_type = 'task' AND object_key = 'rent-roll/chain'")).one()
+        assert event.action == "updated"
+        field = connection.execute(text(
+            "SELECT field FROM change_field WHERE event_id = :id"), {"id": event.id}).scalar()
+        assert field == "write_step"
+        # The repair: the slug, and every reference to it.
+        assert connection.execute(text(
+            "SELECT connection_key FROM connection WHERE id = 9")).scalar() == "nager-date"
+        assert connection.execute(text(
+            "SELECT connection_key FROM project_api WHERE api_key = 'lone'")).scalar() == "nager-date"
+        assert connection.execute(text(
+            "SELECT connection_key FROM sync WHERE sync_key = 's1'")).scalar() == "nager-date"
+    engine.dispose()
+
+    downgrade(url, "9f28e270bcd4")
+    engine = engine_for(url=url)
+    names = set(inspect(engine).get_table_names())
+    assert {"ingestion_plan", "ingestion_step"} <= names and "task" not in names
+    columns = {c["name"] for c in inspect(engine).get_columns("ingestion_step")}
+    assert {"plan_id", "connection_id"} <= columns
     engine.dispose()

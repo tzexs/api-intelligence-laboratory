@@ -20,7 +20,7 @@ entirely absent changes **what we can ask**, never what the instrument does.
 [Proposal 0013](proposals/0013-the-workspace-leaves-the-repository.md) every
 workspace object is the record — `connection`, `dataset`, a
 declared `secret_ref`, `project`, `project_api`, `project_destination`,
-`sync`, an ingestion plan, and an `api` whose `origin` is `workspace` — written
+`sync`, `task`, and an `api` whose `origin` is `workspace` — written
 by their registries, attributed, never files. The sync counts them, settles
 the ids that point at the corpus, and changes nothing else. What it still
 mirrors is the research corpus, the people and the evidence tree, and the rule
@@ -435,7 +435,7 @@ it is checked where a request is sent rather than where a button is drawn.
 
 The record since Proposal 0013 step 3, and the parent of the tables that go
 with it: deleting a project deletes its memberships, its destination
-references, its syncs and its ingestion plans, and leaves every run alone —
+references, its syncs and its tasks, and leaves every run alone —
 a run recorded what actually happened, and deleting whoever asked cannot make
 it un-happen.
 
@@ -494,21 +494,22 @@ key, and writing a plan whose request was already gone to `change_event`
 before dropping it. The string-before-id rule the pointers follow is the one
 `project_api` set.
 
-### `ingestion_plan`, `ingestion_step`, `step_binding`
-The chain of Proposal 0015: an ordered list of steps, and the values that flow
-between them. Proposal 0019 §3.2 calls it a *task* and renames it in a change
-of its own.
+### `task`, `task_step`, `step_binding`
+A task: an ordered chain of syncs, and the values that flow between them.
+Built by Proposal 0015 as "the ingestion plan"; named a task by 0019 §3.2
+(revision `774f53681fde`), one chain inside the project's ingestion plan.
 
-`ingestion_plan`: `project_id` FK (CASCADE), `plan_key` **UK** with
-`project_id`, `name`, `description`, `notes`. `ingestion_step`: `plan_id` FK
-(CASCADE), `step_key` and `position` each **UK** with `plan_id`, `kind`
-(`sync` \| `dataset` \| `write`, a CHECK), `runs_key` (what it runs, by key)
-beside three nullable FKs of which exactly one is set by kind — `sync_id` →
-`sync`, `dataset_id` → `dataset`, `connection_id` → `connection`, all SET NULL
-— and `for_each`, a record path in the previous step's output. `step_binding`:
+`task`: `project_id` FK (CASCADE), `task_key` **UK** with `project_id`,
+`name`, `description`, `notes`. `task_step`: `task_id` FK (CASCADE),
+`step_key` and `position` each **UK** with `task_id`, `kind` (`sync` \|
+`dataset`, a CHECK — no `write` kind, because every sync writes), `runs_key`
+(what it runs, by key) beside two nullable FKs of which exactly one is set by
+kind — `sync_id` → `sync`, `dataset_id` → `dataset`, both SET NULL — and
+`for_each`, a record path in the previous step's output. `step_binding`:
 `step_id` FK (CASCADE), `into_parameter` **UK** with `step_id`,
 `from_step_key` (a key on purpose: a binding may only read from an earlier
-step, and that is a rule of the model, not of the schema), `path`.
+step, and that is a rule of the model, not of the schema), `path`. A write
+step that existed before the rename is on the change log under its task.
 
 ---
 
