@@ -12,8 +12,8 @@ what carried it is a sync, and is called one in the interface, and the name is
 free for the thing it was always reaching for. The rename of the sync was
 Proposal 0019 stage 1 (2026-09-14): the sync is `Sync`, table `sync`, route
 `/syncs`, and it absorbed the saved request; a step of kind `sync` runs one.
-The graph lives in `lab/projects/ingestion.py`, in the `ingestion_plan`
-tables and under `/ingestion-plans`, until 0019 stage 2 names it a task.*
+0019 stage 3 (2026-09-15) named the graph a task: `lab/projects/tasks.py`,
+the `task` tables, `/tasks`, and no `write` step, because every sync writes.*
 
 ---
 

@@ -112,8 +112,8 @@ from lab.discover import propose as propose_api_config
 from lab.library import registry as library_mod
 from lab.library.model import PERSONAL, PUBLISHED, REJECTED, SUBMITTED, LibraryEntry
 from lab.library.registry import LibraryError
-from lab.projects import ingestion as ingestion_mod
 from lab.projects import registry as projects_mod
+from lab.projects import tasks as tasks_mod
 from lab.projects.model import PROJECT_STATUSES, DateWindow, Membership, Project, Sync
 from lab.projects.registry import ProjectError
 from lab.runtime.auth import AuthConfig, AuthMode
@@ -1871,7 +1871,7 @@ class Workbench:
         """
         project = self.project(project_id)
         loaded = projects_mod.load_syncs(self._records(), project_id)
-        ingestion = ingestion_mod.load_ingestion_plans(self._records(), project_id)
+        tasks = tasks_mod.load_tasks(self._records(), project_id)
         cache: dict[str, Any] = {}
         members = [self._member(m, cache) for m in project.members]
         return {
@@ -1916,12 +1916,10 @@ class Workbench:
             # The source side (0018 §3.3): at most one connection this project
             # reads from. `None` is a project with no source side.
             "source": self._project_source(project.source) if project.source else None,
-            # Proposal 0015: the graph, beside the syncs. Stage 1 is rows and
-            # this listing; the panel that draws them is stage 2.
-            "ingestion_plans": [
-                self._ingestion_plan(project_id, p, project) for p in ingestion.plans
-            ],
-            "ingestion_plan_errors": list(ingestion.errors),
+            # The tasks (0019 §3.2): the chains of syncs the ingestion plan
+            # is made of.
+            "tasks": [self._task(project_id, t, project) for t in tasks.tasks],
+            "task_errors": list(tasks.errors),
             # A row that could not be read is named rather than hidden, so the
             # one thing to repair is visible from the screen you would repair it on.
             "sync_errors": list(loaded.errors),
@@ -3113,22 +3111,20 @@ class Workbench:
             "evidence_path": run["evidence_path"],
         }
 
-    # -- ingestion plans (Proposal 0015, stage 1) ----------------------------
+    # -- tasks (Proposal 0015 built them; 0019 §3.2 named them) -------------
 
-    def _ingestion_plan(
-        self, project_id: str, plan: ingestion_mod.Plan, project: Project
-    ) -> dict[str, Any]:
-        """One plan, every step's target resolved to a state.
+    def _task(self, project_id: str, task: tasks_mod.Task, project: Project) -> dict[str, Any]:
+        """One task, every step's target resolved to a state.
 
-        Same rule as a sync's two references: nothing is copied in, and a
-        target deleted after the plan was made is a state to render -- the
-        picture of 0015 §4 shows a line ending in nothing -- not a reason to
-        delete somebody's plan.
+        Same rule as a sync's references: nothing is copied in, and a target
+        deleted after the task was made is a state to render -- the picture
+        of 0015 §4 shows a line ending in nothing -- not a reason to delete
+        somebody's task.
         """
         steps = []
-        for step in plan.steps:
+        for step in task.steps:
             runs: dict[str, Any] = {"kind": step.kind, "key": step.runs}
-            if step.kind == ingestion_mod.SYNC:
+            if step.kind == tasks_mod.SYNC:
                 try:
                     sync = projects_mod.load_sync(self._records(), project_id, step.runs)
                     runs |= {
@@ -3140,18 +3136,11 @@ class Workbench:
                         "state": "missing",
                         "detail": f"no sync {step.runs!r} in this project",
                     }
-            elif step.kind == ingestion_mod.DATASET:
-                if ingestion_mod.dataset_exists(self._records(), step.runs):
+            else:
+                if tasks_mod.dataset_exists(self._records(), step.runs):
                     runs["state"] = "ok"
                 else:
                     runs |= {"state": "missing", "detail": f"no dataset {step.runs!r}"}
-            elif project.has_destination(step.runs):
-                runs["state"] = "ok"
-            else:
-                runs |= {
-                    "state": "not_in_project",
-                    "detail": f"{step.runs!r} is not one of this project's destinations",
-                }
             steps.append({
                 "id": step.id,
                 "runs": runs,
@@ -3161,85 +3150,80 @@ class Workbench:
                 "note": step.note,
             })
         return {
-            "id": plan.id,
-            "name": plan.name,
-            "description": plan.description,
-            "notes": plan.notes,
+            "id": task.id,
+            "name": task.name,
+            "description": task.description,
+            "notes": task.notes,
             "steps": steps,
-            "created_at": plan.created_at.isoformat(),
-            "updated_at": plan.updated_at.isoformat(),
+            "created_at": task.created_at.isoformat(),
+            "updated_at": task.updated_at.isoformat(),
         }
 
-    def ingestion_plan(self, project_id: str, plan_id: str) -> dict[str, Any]:
+    def task(self, project_id: str, task_id: str) -> dict[str, Any]:
         project = self.project(project_id)
         try:
-            plan = ingestion_mod.load_ingestion_plan(self._records(), project_id, plan_id)
+            task = tasks_mod.load_task(self._records(), project_id, task_id)
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
-        return self._ingestion_plan(project_id, plan, project)
+        return self._task(project_id, task, project)
 
-    def create_ingestion_plan(
+    def create_task(
         self, project_id: str, config: dict[str, Any], user: Any = None
     ) -> dict[str, Any]:
         project = self.project(project_id)
-        plan = self._to_ingestion_plan("pending", config)
-        self._check_write_steps(project, plan)
+        task = self._to_task("pending", config)
         try:
-            created = ingestion_mod.create_ingestion_plan(
-                self._records(), project_id, plan, actor_key=self._holder_key(user)
+            created = tasks_mod.create_task(
+                self._records(), project_id, task, actor_key=self._holder_key(user)
             )
         except (ProjectError, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
-        return self._ingestion_plan(project_id, created, project)
+        return self._task(project_id, created, project)
 
-    def update_ingestion_plan(
-        self, project_id: str, plan_id: str, config: dict[str, Any], user: Any = None
+    def update_task(
+        self, project_id: str, task_id: str, config: dict[str, Any], user: Any = None
     ) -> dict[str, Any]:
         project = self.project(project_id)
         try:
-            existing = ingestion_mod.load_ingestion_plan(self._records(), project_id, plan_id)
+            existing = tasks_mod.load_task(self._records(), project_id, task_id)
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
-        plan = self._to_ingestion_plan(existing.id, config, created_at=existing.created_at)
-        self._check_write_steps(project, plan)
+        task = self._to_task(existing.id, config, created_at=existing.created_at)
         try:
-            updated = ingestion_mod.update_ingestion_plan(
-                self._records(), project_id, plan, actor_key=self._holder_key(user)
+            updated = tasks_mod.update_task(
+                self._records(), project_id, task, actor_key=self._holder_key(user)
             )
         except (ProjectError, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
-        return self._ingestion_plan(project_id, updated, project)
+        return self._task(project_id, updated, project)
 
-    def delete_ingestion_plan(
-        self, project_id: str, plan_id: str, user: Any = None
+    def delete_task(
+        self, project_id: str, task_id: str, user: Any = None
     ) -> dict[str, Any]:
         try:
-            ingestion_mod.delete_ingestion_plan(
-                self._records(), project_id, plan_id, actor_key=self._holder_key(user)
+            tasks_mod.delete_task(
+                self._records(), project_id, task_id, actor_key=self._holder_key(user)
             )
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
 
-    def seed_example_plan(self, project_id: str, user: Any = None) -> dict[str, Any]:
+    def seed_example_task(self, project_id: str, user: Any = None) -> dict[str, Any]:
         """The CasePortal chain, into this project, from a button (0017 §4)."""
         project = self.project(project_id)
-        example = ingestion_mod.EXAMPLE_API
+        example = tasks_mod.EXAMPLE_API
         if self._api_exists(example) and not project.has(example):
-            projects_mod.add_member(
-                self._records(), project_id, ingestion_mod.EXAMPLE_API,
-                actor_key=self._holder_key(user),
-            )
+            self.add_member(project_id, api_id=example, user=user)
         try:
-            ingestion_mod.seed_case_portal(self._records(), project_id)
+            tasks_mod.seed_case_portal(self._records(), project_id)
         except (ProjectError, ValueError) as exc:
             raise WorkbenchError(str(exc)) from exc
         return self.project_detail(project_id)
 
-    def resolve_ingestion_plan(self, project_id: str, plan_id: str) -> dict[str, Any]:
-        """What a plan would send, step by step, without sending it (0015 stage 4).
+    def resolve_task(self, project_id: str, task_id: str) -> dict[str, Any]:
+        """What a task would send, step by step, without sending it (0015 stage 4).
 
-        The existing preview, over a plan rather than a request. A bound
+        The existing preview, over a task rather than a request. A bound
         parameter is filled with a placeholder naming the step and the field it
         comes from, so the URL shows *where* a value lands before any value
         exists; a binding that points at a field the earlier step's document
@@ -3252,7 +3236,7 @@ class Workbench:
         """
         self.project(project_id)  # refuse an unknown project before anything else
         try:
-            plan = ingestion_mod.load_ingestion_plan(self._records(), project_id, plan_id)
+            plan = tasks_mod.load_task(self._records(), project_id, task_id)
         except ProjectError as exc:
             raise WorkbenchError(str(exc)) from exc
 
@@ -3285,12 +3269,12 @@ class Workbench:
                         f"of step {plan.steps[position - 1].id!r} does not declare"
                     )
 
-            if step.kind != ingestion_mod.SYNC:
+            if step.kind != tasks_mod.SYNC:
                 out["preview"] = {
                     "state": "not_resolved",
                     "detail": (
-                        "a dataset step runs a query and a write step loads records; "
-                        "neither builds a request to show, and running either is stage 5"
+                        "a dataset step runs a query; it builds no request to show, "
+                        "and running one is its own proposal"
                     ),
                 }
                 steps.append(out)
@@ -3358,7 +3342,7 @@ class Workbench:
                 budget = cache[api_id].spec.budget.max_requests
                 break
         return {
-            "plan_id": plan.id,
+            "task_id": plan.id,
             "name": plan.name,
             "steps": steps,
             "problems": problems,
@@ -3372,25 +3356,16 @@ class Workbench:
             ),
         }
 
-    def _check_write_steps(self, project: Project, plan: ingestion_mod.Plan) -> None:
-        """A write step may only name a destination its project has associated.
-
-        The rule ``_check_destination_choice`` applies to a sync, step by step.
-        """
-        for step in plan.steps:
-            if step.kind == ingestion_mod.WRITE:
-                self._check_destination_choice(project, step.runs)
-
     @staticmethod
-    def _to_ingestion_plan(
-        plan_id: str, config: dict[str, Any], created_at: Any = None
-    ) -> ingestion_mod.Plan:
-        """The browser's payload as a plan, or the model's own reason it is not one."""
+    def _to_task(
+        task_id: str, config: dict[str, Any], created_at: Any = None
+    ) -> tasks_mod.Task:
+        """The browser's payload as a task, or the model's own reason it is not one."""
         name = str(config.get("name") or "").strip()
         if not name:
-            raise WorkbenchError("an ingestion plan needs a name")
+            raise WorkbenchError("a task needs a name")
         fields: dict[str, Any] = {
-            "id": plan_id,
+            "id": task_id,
             "name": name,
             "description": config.get("description") or None,
             "notes": config.get("notes") or None,
@@ -3399,7 +3374,7 @@ class Workbench:
         if created_at is not None:
             fields["created_at"] = created_at
         try:
-            return ingestion_mod.Plan(**fields)
+            return tasks_mod.Task(**fields)
         except ValueError as exc:
             raise WorkbenchError(_plain_validation_message(exc)) from exc
 

@@ -27,6 +27,7 @@ may import two connections for one API. The downgrade keeps the first of
 those by key and drops the columns.
 """
 
+import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
@@ -73,7 +74,13 @@ SYNC = sa.table(
 )
 
 
+def _slug(text: str) -> str:
+    """The id a connection may have: what the registry derives from a name."""
+    return re.sub(r"[^a-z0-9]+", "-", str(text).strip().lower()).strip("-") or "api"
+
+
 def _free_key(base: str, taken: set[str]) -> str:
+    base = _slug(base)
     if base not in taken:
         return base
     for n in range(2, 1000):

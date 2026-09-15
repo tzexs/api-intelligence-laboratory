@@ -204,7 +204,7 @@ def test_no_account_anywhere_means_one_local_operator():
         ("POST", "/api/apis/x/endpoints/y/execute", Capability.EXECUTE),
         ("POST", "/api/apis/x/test", Capability.EXECUTE),
         ("PUT", "/api/apis/x/endpoints/y/reads-despite-method", Capability.EDIT),
-        ("POST", "/api/projects/p/ingestion-plans/x/resolve", Capability.PLAN),
+        ("POST", "/api/projects/p/tasks/x/resolve", Capability.PLAN),
         ("POST", "/api/platform/payments", P.PROVISION_TENANT),
         ("POST", "/api/platform/payments/3/mark-paid", P.PROVISION_TENANT),
         ("GET", "/api/platform/payments", P.VIEW_ESTATE),

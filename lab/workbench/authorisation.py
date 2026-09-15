@@ -94,8 +94,8 @@ RULES: tuple[Rule, ...] = (
     # here rather than left to the catch-all, because "who may do this" is
     # the first question anybody asks of an exception to the method rule.
     _rule(W, "apis/*/endpoints/*/reads-despite-method", _C.EDIT),
-    # Resolving a plan is the preview over several requests, and sends nothing.
-    _rule(W, "projects/*/ingestion-plans/*/resolve", _C.PLAN),
+    # Resolving a task is the preview over several requests, and sends nothing.
+    _rule(W, "projects/*/tasks/*/resolve", _C.PLAN),
     _rule(W, "projects/*/syncs/*/run", _C.EXECUTE),
     _rule(W, "datasets/preview", _C.EXECUTE),
     _rule(W, "datasets/*/preview", _C.EXECUTE),

@@ -415,7 +415,7 @@ Project
 ├── Source Connection         → at most one workspace connection that reads
 ├── Destination Connection    → exactly one workspace connection that writes
 ├── Syncs                     → one call each, and where its records land
-└── Ingestion Plan            → the syncs in order, with the values that flow between them
+└── Ingestion Plan            → the project's tasks: chains of syncs, with the values that flow between them
 ```
 
 A project that referenced two destinations before the narrowing keeps both:
@@ -494,7 +494,7 @@ There are two places to reach them, and the difference matters:
 |---|---|
 | **Workspace → Destinations** | every destination, including ones no project has adopted. Create, edit, test, delete. Creating here associates nothing. |
 | **Project → Destination Connections** | only this project's. Creating here also adds the reference to the project; `Add existing destination` adopts one that already exists. |
-| **Workspace → Syncs** | every sync in the workspace, whichever project owns it, with its call, its destination and what it still needs; open the call, run or delete from the row. *New sync* asks which project first, because the references a sync holds are the project's, then opens that project's sync form: the API, the endpoint and where the records land. The Ingestion Plan orders these. |
+| **Workspace → Syncs** | every sync in the workspace, whichever project owns it, with its call, its destination and what it still needs; open the call, run or delete from the row. *New sync* asks which project first, because the references a sync holds are the project's, then opens that project's sync form: the API, the endpoint and where the records land. A task chains these. |
 
 A destination deleted from the workspace screen is reported as `missing` by every
 project and sync that referenced it, rather than silently removed from them.
@@ -735,7 +735,7 @@ link" are different things to have told somebody.
 ## 15. What Forge API will not do
 
 It does not infer an incremental strategy, a primary key, deletion semantics,
-a pagination contract, or an ingestion plan. It collects the evidence those
+a pagination contract, or a task. It collects the evidence those
 decisions will eventually be made from, and keeps five things apart while it
 does:
 

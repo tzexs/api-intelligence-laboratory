@@ -630,12 +630,12 @@ class StepPayload(BaseModel):
     note: str | None = None
 
 
-class IngestionPlanPayload(BaseModel):
-    """An ingestion plan as the browser posts it: ordered steps, by reference.
+class TaskPayload(BaseModel):
+    """A task as the browser posts it: ordered steps, by reference.
 
-    Every step names a sync, a dataset or a connection the project already
-    has. No configuration of any of them travels here, for the reason
-    none travels in a sync: the thing named owns it.
+    Every step names a sync of the project or a dataset. No configuration of
+    either travels here, for the reason none travels in a sync: the thing
+    named owns it.
     """
 
     name: str
@@ -2490,49 +2490,41 @@ def create_app(root: Path | None = None) -> FastAPI:
             project_id, payload.connection_id, user=signed_in(request)
         )
 
-    # -- ingestion plans (Proposal 0015, stage 1) --------------------------
+    # -- tasks (Proposal 0015 built them; 0019 §3.2 named them) ----------
     #
     # No run route, on purpose. 0015 §6 makes execution its own stage and its
-    # own proposal; until then a plan can be written and read and nothing else.
+    # own proposal; until then a task can be written, read and resolved.
 
-    @app.get("/api/projects/{project_id}/ingestion-plans/{plan_id}")
-    def get_ingestion_plan(project_id: str, plan_id: str) -> dict[str, Any]:
-        return workbench.ingestion_plan(project_id, plan_id)
+    @app.get("/api/projects/{project_id}/tasks/{task_id}")
+    def get_task(project_id: str, task_id: str) -> dict[str, Any]:
+        return workbench.task(project_id, task_id)
 
-    @app.post("/api/projects/{project_id}/ingestion-plans")
-    def create_ingestion_plan(
-        project_id: str, payload: IngestionPlanPayload, request: Request
-    ) -> dict[str, Any]:
-        """Create a plan. Every step's target has to exist already."""
-        return workbench.create_ingestion_plan(
-            project_id, payload.model_dump(), user=signed_in(request)
-        )
+    @app.post("/api/projects/{project_id}/tasks")
+    def create_task(project_id: str, payload: TaskPayload, request: Request) -> dict[str, Any]:
+        """Create a task. Every step's target has to exist already."""
+        return workbench.create_task(project_id, payload.model_dump(), user=signed_in(request))
 
-    @app.post("/api/projects/{project_id}/ingestion-plans/example")
-    def seed_example_plan(project_id: str, request: Request) -> dict[str, Any]:
+    @app.post("/api/projects/{project_id}/tasks/example")
+    def seed_example_task(project_id: str, request: Request) -> dict[str, Any]:
         """Seed the CasePortal chain of Proposal 0017 §4 into this project."""
-        return workbench.seed_example_plan(project_id, user=signed_in(request))
+        return workbench.seed_example_task(project_id, user=signed_in(request))
 
-    @app.post("/api/projects/{project_id}/ingestion-plans/{plan_id}/resolve")
-    def resolve_ingestion_plan(project_id: str, plan_id: str) -> dict[str, Any]:
-        """What the plan would send, step by step. Sends nothing (0015 stage 4)."""
-        return workbench.resolve_ingestion_plan(project_id, plan_id)
+    @app.post("/api/projects/{project_id}/tasks/{task_id}/resolve")
+    def resolve_task(project_id: str, task_id: str) -> dict[str, Any]:
+        """What the task would send, step by step. Sends nothing (0015 stage 4)."""
+        return workbench.resolve_task(project_id, task_id)
 
-    @app.put("/api/projects/{project_id}/ingestion-plans/{plan_id}")
-    def update_ingestion_plan(
-        project_id: str, plan_id: str, payload: IngestionPlanPayload, request: Request
+    @app.put("/api/projects/{project_id}/tasks/{task_id}")
+    def update_task(
+        project_id: str, task_id: str, payload: TaskPayload, request: Request
     ) -> dict[str, Any]:
-        return workbench.update_ingestion_plan(
-            project_id, plan_id, payload.model_dump(), user=signed_in(request)
+        return workbench.update_task(
+            project_id, task_id, payload.model_dump(), user=signed_in(request)
         )
 
-    @app.delete("/api/projects/{project_id}/ingestion-plans/{plan_id}")
-    def delete_ingestion_plan(
-        project_id: str, plan_id: str, request: Request
-    ) -> dict[str, Any]:
-        return workbench.delete_ingestion_plan(
-            project_id, plan_id, user=signed_in(request)
-        )
+    @app.delete("/api/projects/{project_id}/tasks/{task_id}")
+    def delete_task(project_id: str, task_id: str, request: Request) -> dict[str, Any]:
+        return workbench.delete_task(project_id, task_id, user=signed_in(request))
 
     @app.get("/api/projects/{project_id}/runs")
     def project_runs(project_id: str, limit: int = 50) -> dict[str, Any]:

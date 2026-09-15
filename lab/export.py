@@ -39,8 +39,8 @@ from lab.apis import registry as apis_mod
 from lab.connections import registry as connections_mod
 from lab.datasets import registry as datasets_mod
 from lab.db.records import Records
-from lab.projects import ingestion as ingestion_mod
 from lab.projects import registry as projects_mod
+from lab.projects import tasks as tasks_mod
 from lab.secrets import registry as secrets_mod
 
 README = """\
@@ -151,8 +151,8 @@ def export_workspace(
         report.record("projects")
         report.record("syncs", len(projects_mod.load_syncs(records, project_id).syncs))
         report.record(
-            "ingestion plans",
-            len(ingestion_mod.load_ingestion_plans(records, project_id).plans),
+            "tasks",
+            len(tasks_mod.load_tasks(records, project_id).tasks),
         )
 
     for record in apis_mod.load_apis(records).apis:

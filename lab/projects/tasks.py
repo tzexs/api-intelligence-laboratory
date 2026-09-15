@@ -1,33 +1,35 @@
-"""The ingestion plan: an ordered list of steps, and the values that flow between them.
+"""The task: an ordered chain of syncs, and the values that flow between them.
 
-Proposal 0015, stage 1 -- the model and its rows, with no interface. What it
-adds is precise, because §2 of that proposal measured it: a **binding** ("this
-parameter of step B takes its value from that field of step A's output") and a
-container that holds an ordered set of steps. Everything else a plan names is
-already a row somewhere -- a saved request, a dataset, a connection -- and a
-plan points at it rather than copying it.
-
-A word about the word. Proposal 0015 took the name "ingestion plan" back for
-the thing here, and Proposal 0019 §3.2 calls it a *task*: an ordered chain of
-syncs. The rename is a change of its own (0019 stage 2), so this module still
-says "plan" and means the chain. A ``sync`` step runs one of the project's
-syncs -- the call, since 0019 stage 1; before it, a saved request.
+Proposal 0015 built this as "the ingestion plan is a graph": a **binding**
+("this parameter of step B takes its value from that field of step A's
+output") and a container that holds an ordered set of steps. Proposal 0019
+§3.2 calls it a *task* -- one chain inside the project's ingestion plan --
+and this stage gives it that name. Everything else a task names is already a
+row somewhere -- a sync, a dataset -- and a task points at it rather than
+copying it.
 
 Three constraints are the design, and all three are enforced in the model so a
-plan that violates them cannot be built, loaded or posted:
+task that violates them cannot be built, loaded or posted:
 
 - **A binding reads from an earlier step only.** Earlier by position, not
-  "any step", which is what makes the graph acyclic by construction rather
+  "any step", which is what makes the chain acyclic by construction rather
   than by a check.
 - **``for_each`` is a record path in the previous step's output**, in the
-  notation ``plan.record_path`` already uses, and the first step has no
+  notation ``sync.record_path`` already uses, and the first step has no
   previous output to loop over.
 - **No branching, no conditionals, no parallelism.** There is nowhere in the
   shape to put one.
 
-What is deliberately absent: no schedule, no run, no resolution. This plan can
-be created, read and edited. Saying what it would send is stage 4; sending it
-is stage 5 and a proposal of its own.
+**Every sync writes** (0019 §3.2, the owner's answer). A ``sync`` step lands
+its records in the sync's own destination table, and the next step iterates
+those same records; so there is no ``write`` step, because there is nothing
+for it to say that a sync does not already say. A ``dataset`` step reads a
+query on the project's source, the rows a chain starts from when the ids come
+from a warehouse rather than from a search.
+
+What is deliberately absent: no schedule, no run, no resolution here. A task
+can be created, read and edited. Saying what it would send is the service's
+``resolve_task``; sending it is its own proposal.
 """
 
 from __future__ import annotations
@@ -49,7 +51,6 @@ from lab.projects.registry import (
     _audited,
     _aware,
     _check_id,
-    _connection_id,
     _dump,
     _find_sync,
     _project_or_refuse,
@@ -58,25 +59,24 @@ from lab.projects.registry import (
     project_dir,
 )
 
-#: Where an export puts them, beside ``requests/`` and ``plans/`` (the syncs).
-INGESTION_PLANS_DIRNAME = "ingestion-plans"
+#: Where an export puts them, beside ``syncs/``.
+TASKS_DIRNAME = "tasks"
 
 SYNC = "sync"
 DATASET = "dataset"
-WRITE = "write"
-StepKind = Literal["sync", "dataset", "write"]
+StepKind = Literal["sync", "dataset"]
 
 HEADER = f"""\
-# An ingestion plan: ordered steps, and the values that flow between them.
+# A task: an ordered chain of syncs, and the values that flow between them.
 #
 {EXPORT_ONLY}
-# Every step names something this project already holds -- a sync, a dataset
-# or a connection -- and copies nothing from it. `for_each` is a record
+# Every step names something this project already holds -- a sync, or a
+# dataset on its source -- and copies nothing from it. `for_each` is a record
 # path in the previous step's output; a binding carries a field of an earlier
 # step's output into a parameter of this one. Earlier only: the order is the
-# graph.
+# chain. Every sync writes where it says; there is no write step.
 #
-# There is no schedule and no run history. This plan is not executable.
+# There is no schedule and no run history. A task is not executable yet.
 """
 
 
@@ -99,7 +99,7 @@ class Binding(BaseModel):
 
     #: The parameter of this step the value lands in.
     into: str
-    #: The step whose output is read. Must be earlier in the plan.
+    #: The step whose output is read. Must be earlier in the task.
     from_step: str
     #: Where in that output, in ``lab.core.paths`` notation.
     path: str
@@ -125,8 +125,8 @@ class Step(BaseModel):
 
     id: str
     kind: StepKind
-    #: What it runs, by key: a saved request in this project, a dataset in this
-    #: workspace, or a connection this project writes to. Which, is ``kind``.
+    #: What it runs, by key: a sync in this project, or a dataset in this
+    #: workspace. Which, is ``kind``.
     runs: str
     #: A record path in the previous step's output, or ``None`` to run once.
     for_each: str | None = None
@@ -169,8 +169,8 @@ class Step(BaseModel):
         return self.for_each is not None
 
 
-class Plan(BaseModel):
-    """An ordered list of steps. The order is the graph."""
+class Task(BaseModel):
+    """An ordered chain of steps. The order is the chain."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -183,10 +183,10 @@ class Plan(BaseModel):
     updated_at: datetime = Field(default_factory=now)
 
     @model_validator(mode="after")
-    def _earlier_only(self) -> Plan:
+    def _earlier_only(self) -> Task:
         """The three rules of the module docstring, checked on every construction.
 
-        Refused with the step named, because "invalid plan" sends somebody to
+        Refused with the step named, because "invalid task" sends somebody to
         read every step and the message already knows which one.
         """
         seen: list[str] = []
@@ -209,7 +209,7 @@ class Plan(BaseModel):
                         f"step {step.id!r} binds {binding.into!r} from "
                         f"{binding.from_step!r}, which "
                         + ("runs after it; a binding reads from an earlier step only"
-                           if later else "is not a step of this plan")
+                           if later else "is not a step of this task")
                     )
             seen.append(step.id)
         return self
@@ -220,7 +220,7 @@ class Plan(BaseModel):
                 return candidate
         return None
 
-    def touched(self, **updates: Any) -> Plan:
+    def touched(self, **updates: Any) -> Task:
         return self.model_copy(update={**updates, "updated_at": now()})
 
 
@@ -229,9 +229,9 @@ class Plan(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-def _plan_model(row: Any) -> Plan:
-    return Plan(
-        id=row.plan_key,
+def _task_model(row: Any) -> Task:
+    return Task(
+        id=row.task_key,
         name=row.name,
         description=row.description,
         notes=row.notes,
@@ -267,14 +267,15 @@ def _dataset_id(session: Any, workspace_id: int, key: str) -> int | None:
     ).scalar_one_or_none()
 
 
-def _refuse_dangling(session: Any, workspace_id: int, project_row: Any, plan: Plan) -> None:
+def _refuse_dangling(session: Any, workspace_id: int, project_row: Any, task: Task) -> None:
     """A step whose target does not exist is refused at write time.
 
-    A plan that names something absent could never resolve into anything, and accepting it moves
-    the failure from the moment somebody can fix it to some later read. What
-    *can* dangle is a target deleted afterwards -- that is a state to render.
+    A task that names something absent could never resolve into anything, and
+    accepting it moves the failure from the moment somebody can fix it to some
+    later read. What *can* dangle is a target deleted afterwards -- that is a
+    state to render.
     """
-    for step in plan.steps:
+    for step in task.steps:
         if step.kind == SYNC and _find_sync(session, project_row, step.runs) is None:
             raise ProjectError(
                 f"step {step.id!r} runs sync {step.runs!r}, which is not in this project"
@@ -283,31 +284,27 @@ def _refuse_dangling(session: Any, workspace_id: int, project_row: Any, plan: Pl
             raise ProjectError(
                 f"step {step.id!r} runs dataset {step.runs!r}, which does not exist"
             )
-        if step.kind == WRITE and _connection_id(session, workspace_id, step.runs) is None:
-            raise ProjectError(
-                f"step {step.id!r} writes to {step.runs!r}, which is not a connection"
-            )
 
 
-def _apply(session: Any, workspace_id: int, row: Any, plan: Plan, project_row: Any) -> None:
-    """Write a plan onto its row, replacing the steps wholesale.
+def _apply(session: Any, workspace_id: int, row: Any, task: Task, project_row: Any) -> None:
+    """Write a task onto its row, replacing the steps wholesale.
 
-    Steps are rebuilt rather than diffed. A plan is edited as one thing -- the
+    Steps are rebuilt rather than diffed. A task is edited as one thing -- the
     panel of 0015 §4 saves a picture, not a step -- and a diff of ordered rows
     with unique positions is a source of constraint errors, not of savings.
     """
-    from lab.db.models import IngestionStep, StepBinding  # noqa: PLC0415
+    from lab.db.models import StepBinding, TaskStep  # noqa: PLC0415
 
-    row.name = plan.name
-    row.description = plan.description
-    row.notes = plan.notes
-    row.created_at = plan.created_at
-    row.updated_at = plan.updated_at
+    row.name = task.name
+    row.description = task.description
+    row.notes = task.notes
+    row.created_at = task.created_at
+    row.updated_at = task.updated_at
     row.steps = []
     session.flush()
-    for position, step in enumerate(plan.steps):
+    for position, step in enumerate(task.steps):
         source = _find_sync(session, project_row, step.runs) if step.kind == SYNC else None
-        row.steps.append(IngestionStep(
+        row.steps.append(TaskStep(
             step_key=step.id,
             position=position,
             kind=step.kind,
@@ -315,9 +312,6 @@ def _apply(session: Any, workspace_id: int, row: Any, plan: Plan, project_row: A
             sync_id=getattr(source, "id", None),
             dataset_id=(
                 _dataset_id(session, workspace_id, step.runs) if step.kind == DATASET else None
-            ),
-            connection_id=(
-                _connection_id(session, workspace_id, step.runs) if step.kind == WRITE else None
             ),
             for_each=step.for_each,
             note=step.note,
@@ -333,10 +327,10 @@ def _apply(session: Any, workspace_id: int, row: Any, plan: Plan, project_row: A
 def _find(session: Any, project_row: Any, key: str) -> Any:
     from sqlalchemy import select  # noqa: PLC0415
 
-    from lab.db.models import IngestionPlan as Row  # noqa: PLC0415
+    from lab.db.models import Task as Row  # noqa: PLC0415
 
     return session.execute(
-        select(Row).filter_by(project_id=project_row.id, plan_key=key)
+        select(Row).filter_by(project_id=project_row.id, task_key=key)
     ).scalar_one_or_none()
 
 
@@ -346,34 +340,34 @@ def _find(session: Any, project_row: Any, key: str) -> Any:
 
 
 @dataclass(frozen=True)
-class LoadedIngestionPlans:
-    """Plans, plus whatever could not be read. Empty errors, since rows."""
+class LoadedTasks:
+    """Tasks, plus whatever could not be read. Empty errors, since rows."""
 
-    plans: tuple[Plan, ...] = ()
+    tasks: tuple[Task, ...] = ()
     errors: tuple[str, ...] = ()
 
 
-def load_ingestion_plans(records: Records, project_id: str) -> LoadedIngestionPlans:
+def load_tasks(records: Records, project_id: str) -> LoadedTasks:
     from sqlalchemy import select  # noqa: PLC0415
 
-    from lab.db.models import IngestionPlan as Row  # noqa: PLC0415
+    from lab.db.models import Task as Row  # noqa: PLC0415
 
     with records.session() as session:
         project = _project_or_refuse(session, records.workspace_id, project_id)
         rows = session.execute(
-            select(Row).filter_by(project_id=project.id).order_by(Row.created_at, Row.plan_key)
+            select(Row).filter_by(project_id=project.id).order_by(Row.created_at, Row.task_key)
         ).scalars().all()
-        return LoadedIngestionPlans(plans=tuple(_plan_model(r) for r in rows))
+        return LoadedTasks(tasks=tuple(_task_model(r) for r in rows))
 
 
-def load_ingestion_plan(records: Records, project_id: str, plan_id: str) -> Plan:
-    _check_id(plan_id, label="ingestion plan")
+def load_task(records: Records, project_id: str, task_id: str) -> Task:
+    _check_id(task_id, label="task")
     with records.session() as session:
         project = _project_or_refuse(session, records.workspace_id, project_id)
-        row = _find(session, project, plan_id)
+        row = _find(session, project, task_id)
         if row is None:
-            raise ProjectError(f"project {project_id!r} has no ingestion plan {plan_id!r}")
-        return _plan_model(row)
+            raise ProjectError(f"project {project_id!r} has no task {task_id!r}")
+        return _task_model(row)
 
 
 def dataset_exists(records: Records, key: str) -> bool:
@@ -387,49 +381,47 @@ def dataset_exists(records: Records, key: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def create_ingestion_plan(
-    records: Records, project_id: str, plan: Plan, *, actor_key: str | None = None
-) -> Plan:
-    """Persist a new plan, deriving a free id from its name.
+def create_task(
+    records: Records, project_id: str, task: Task, *, actor_key: str | None = None
+) -> Task:
+    """Persist a new task, deriving a free id from its name.
 
-    Suffixes rather than refusing, like a sync: two plans over the same search
+    Suffixes rather than refusing, like a sync: two tasks over the same search
     with different second steps are a normal thing to want, and they will often
     be named alike. Every step's target has to exist -- see ``_refuse_dangling``.
     """
     from sqlalchemy import select  # noqa: PLC0415
 
     from lab.db.audit import CREATED, record_change, resolve_user_id  # noqa: PLC0415
-    from lab.db.models import IngestionPlan as Row  # noqa: PLC0415
+    from lab.db.models import Task as Row  # noqa: PLC0415
 
     with records.session() as session:
         project = _project_or_refuse(session, records.workspace_id, project_id)
-        _refuse_dangling(session, records.workspace_id, project, plan)
+        _refuse_dangling(session, records.workspace_id, project, task)
         taken = set(session.execute(
-            select(Row.plan_key).filter_by(project_id=project.id)
+            select(Row.task_key).filter_by(project_id=project.id)
         ).scalars())
-        key = _check_id(
-            _unique_id(slugify(plan.name)[:MAX_ID_LENGTH], taken), label="ingestion plan"
-        )
-        stored = plan.model_copy(update={"id": key})
+        key = _check_id(_unique_id(slugify(task.name)[:MAX_ID_LENGTH], taken), label="task")
+        stored = task.model_copy(update={"id": key})
         actor = resolve_user_id(session, actor_key)
         row = Row(
-            project_id=project.id, plan_key=key,
+            project_id=project.id, task_key=key,
             created_by_id=actor, updated_by_id=actor,
         )
         session.add(row)
         _apply(session, records.workspace_id, row, stored, project)
         session.flush()
         record_change(
-            session, workspace_id=records.workspace_id, object_type="ingestion_plan",
+            session, workspace_id=records.workspace_id, object_type="task",
             action=CREATED, actor_user_id=actor, actor_key=actor_key,
             object_id=row.id, object_key=f"{project_id}/{key}", after=_audited(stored),
         )
     return stored
 
 
-def update_ingestion_plan(
-    records: Records, project_id: str, plan: Plan, *, actor_key: str | None = None
-) -> Plan:
+def update_task(
+    records: Records, project_id: str, task: Task, *, actor_key: str | None = None
+) -> Task:
     from lab.db.audit import (  # noqa: PLC0415
         UPDATED,
         changed_fields,
@@ -437,44 +429,44 @@ def update_ingestion_plan(
         resolve_user_id,
     )
 
-    key = _check_id(plan.id, label="ingestion plan")
+    key = _check_id(task.id, label="task")
     with records.session() as session:
         project = _project_or_refuse(session, records.workspace_id, project_id)
         row = _find(session, project, key)
         if row is None:
-            raise ProjectError(f"project {project_id!r} has no ingestion plan {key!r}")
-        _refuse_dangling(session, records.workspace_id, project, plan)
-        before = _audited(_plan_model(row))
-        _apply(session, records.workspace_id, row, plan, project)
+            raise ProjectError(f"project {project_id!r} has no task {key!r}")
+        _refuse_dangling(session, records.workspace_id, project, task)
+        before = _audited(_task_model(row))
+        _apply(session, records.workspace_id, row, task, project)
         actor = resolve_user_id(session, actor_key)
         row.updated_by_id = actor
         session.flush()
-        after = _audited(plan)
+        after = _audited(task)
         if changed_fields(before, after):
             record_change(
-                session, workspace_id=records.workspace_id, object_type="ingestion_plan",
+                session, workspace_id=records.workspace_id, object_type="task",
                 action=UPDATED, actor_user_id=actor, actor_key=actor_key,
                 object_id=row.id, object_key=f"{project_id}/{key}",
                 before=before, after=after,
             )
-    return plan
+    return task
 
 
-def delete_ingestion_plan(
-    records: Records, project_id: str, plan_id: str, *, actor_key: str | None = None
+def delete_task(
+    records: Records, project_id: str, task_id: str, *, actor_key: str | None = None
 ) -> None:
     from lab.db.audit import DELETED, record_change, resolve_user_id  # noqa: PLC0415
 
-    key = _check_id(plan_id, label="ingestion plan")
+    key = _check_id(task_id, label="task")
     with records.session() as session:
         project = _project_or_refuse(session, records.workspace_id, project_id)
         row = _find(session, project, key)
         if row is None:
-            raise ProjectError(f"project {project_id!r} has no ingestion plan {key!r}")
-        before = _audited(_plan_model(row))
+            raise ProjectError(f"project {project_id!r} has no task {key!r}")
+        before = _audited(_task_model(row))
         actor = resolve_user_id(session, actor_key)
         record_change(
-            session, workspace_id=records.workspace_id, object_type="ingestion_plan",
+            session, workspace_id=records.workspace_id, object_type="task",
             action=DELETED, actor_user_id=actor, actor_key=actor_key,
             object_id=row.id, object_key=f"{project_id}/{key}", before=before,
         )
@@ -487,19 +479,16 @@ def delete_ingestion_plan(
 # ---------------------------------------------------------------------------
 
 
-def dump_ingestion_plan(plan: Plan) -> str:
-    return _dump(HEADER, plan.model_dump(mode="python"))
+def dump_task(task: Task) -> str:
+    return _dump(HEADER, task.model_dump(mode="python"))
 
 
-def export_ingestion_plans(records: Records, root: Path, project_id: str) -> int:
-    """Write a project's ingestion plans under its export directory. Nothing reads them back."""
-    plans = load_ingestion_plans(records, project_id).plans
-    for plan in plans:
-        _write(
-            project_dir(root, project_id) / INGESTION_PLANS_DIRNAME / f"{plan.id}.yaml",
-            dump_ingestion_plan(plan),
-        )
-    return len(plans)
+def export_tasks(records: Records, root: Path, project_id: str) -> int:
+    """Write a project's tasks under its export directory. Nothing reads them back."""
+    tasks = load_tasks(records, project_id).tasks
+    for task in tasks:
+        _write(project_dir(root, project_id) / TASKS_DIRNAME / f"{task.id}.yaml", dump_task(task))
+    return len(tasks)
 
 
 # ---------------------------------------------------------------------------
@@ -509,11 +498,11 @@ def export_ingestion_plans(records: Records, root: Path, project_id: str) -> int
 EXAMPLE_API = "case_portal"
 
 
-def seed_case_portal(records: Records, project_id: str) -> Plan:
-    """Two syncs and one plan: search once, detail per record.
+def seed_case_portal(records: Records, project_id: str) -> Task:
+    """Two syncs and one task: search once, detail per record.
 
     Seeds into an existing project, so the button on the Ingestion Plan tab
-    and ``bench db example-plan`` make the same thing. The API itself is not
+    and ``bench db example-task`` make the same thing. The API itself is not
     created here; a reference that dangles is a state the screen renders.
     """
     from lab.projects.model import Sync  # noqa: PLC0415
@@ -532,12 +521,12 @@ def seed_case_portal(records: Records, project_id: str) -> Plan:
                     "also serves /docket-entries, /complaint-file and /trackers.",
         api_id=EXAMPLE_API, endpoint_id="get__api_1_civil_lawsuit_civilLawsuitId",
     ))
-    return create_ingestion_plan(records, project_id, Plan(
+    return create_task(records, project_id, Task(
         id="pending", name="Lawsuits and their details",
         description="Search once; fetch the detail of every case the page returned. "
                     "The search is itself paginated (meta.totalCount says when to "
-                    "stop), and this plan loops the records of one page only. "
-                    "Resolving this plan shows the shape of the whole pattern and one "
+                    "stop), and this task loops the records of one page only. "
+                    "Resolving this task shows the shape of the whole pattern and one "
                     "real limit: step 1 is a POST that reads, and Forge API sends only "
                     "read methods to a production API.",
         steps=(
@@ -557,23 +546,22 @@ def seed_case_portal(records: Records, project_id: str) -> Plan:
 
 
 __all__ = [
-    "EXAMPLE_API",
-    "seed_case_portal",
     "DATASET",
+    "EXAMPLE_API",
     "HEADER",
-    "INGESTION_PLANS_DIRNAME",
     "SYNC",
-    "WRITE",
+    "TASKS_DIRNAME",
     "Binding",
-    "LoadedIngestionPlans",
-    "Plan",
+    "LoadedTasks",
     "Step",
-    "create_ingestion_plan",
+    "Task",
+    "create_task",
     "dataset_exists",
-    "delete_ingestion_plan",
-    "dump_ingestion_plan",
-    "export_ingestion_plans",
-    "load_ingestion_plan",
-    "load_ingestion_plans",
-    "update_ingestion_plan",
+    "delete_task",
+    "dump_task",
+    "export_tasks",
+    "load_task",
+    "load_tasks",
+    "seed_case_portal",
+    "update_task",
 ]

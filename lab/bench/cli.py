@@ -1569,17 +1569,17 @@ def db_owner(
             )
 
 
-@db.command("example-plan")
-def example_plan(
+@db.command("example-task")
+def example_task(
     root: str = RootOpt,
     project_name: str = typer.Option("Civil lawsuits (example)", "--project"),
 ) -> None:
     """Seed the CasePortal example of Proposal 0017 §4: a search that feeds a detail.
 
-    Creates a project, two syncs and one ingestion plan in the local
+    Creates a project, two syncs and one task in the local
     workspace -- the "first API feeds the second" chain, with the endpoints
     named exactly as ``corpus/case_portal/`` imports them. It is an example of
-    the plan's shape, not a run: nothing is sent.
+    the task's shape, not a run: nothing is sent.
 
     The API itself is not created here. If ``case_portal`` is not in this
     workspace yet, the references dangle -- a state the project screen renders
@@ -1587,8 +1587,8 @@ def example_plan(
     https://api.cnscaseportal.com/swagger/Public/swagger.json.
     """
     from lab.db.records import Records
-    from lab.projects import ingestion
     from lab.projects import registry as projects_mod
+    from lab.projects import tasks
 
     base = _root(root)
     records = Records.local(base)
@@ -1604,18 +1604,18 @@ def example_plan(
         projects_mod.add_member(records, project.id, "case_portal")
     else:
         typer.secho(
-            "  case_portal is not in this workspace: the plan's references will show as "
+            "  case_portal is not in this workspace: the task's references will show as "
             "missing until it is added (Add API → From a document → "
             "https://api.cnscaseportal.com/swagger/Public/swagger.json)",
             fg=typer.colors.YELLOW,
         )
 
-    plan = ingestion.seed_case_portal(records, project.id)
-    search, detail = (plan.steps[0].runs, plan.steps[1].runs)
+    task = tasks.seed_case_portal(records, project.id)
+    search, detail = (task.steps[0].runs, task.steps[1].runs)
     typer.secho(f"project     {project.id}", bold=True)
     typer.echo(f"syncs       {search}, {detail}")
-    typer.echo(f"plan        {plan.id}  ({len(plan.steps)} steps, "
-               f"{sum(len(s.bindings) for s in plan.steps)} binding)")
+    typer.echo(f"task        {task.id}  ({len(task.steps)} steps, "
+               f"{sum(len(s.bindings) for s in task.steps)} binding)")
     typer.echo(f"open        #/p/{project.id}")
     # Found by resolving the example the first time: the search is a POST that
     # reads, and an API's policy refuses writes until a person permits them.
