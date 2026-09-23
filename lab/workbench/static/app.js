@@ -4238,6 +4238,7 @@ const TAB_COUNTS = {
   apis: (p) => p.members.length,
   destinations: (p) => (p.destinations || []).length,
   syncs: (p) => (p.syncs || []).length,
+  ingestion: (p) => (p.plan || []).length,
 };
 
 /** One task as a column of steps, top to bottom, in the order they run.
@@ -4245,10 +4246,15 @@ const TAB_COUNTS = {
  *  What the picture has to make obvious, and a form never does (0015 §4):
  *  where a value comes from, how many times a step runs, and where it stops.
  *  A binding is a line between two cards labelled with the field it carries;
- *  a target that no longer exists is a line ending in nothing. */
-function taskPanel(plan) {
+ *  a target that no longer exists is a line ending in nothing.
+ *
+ *  A sync no task runs is drawn the same way, as a task of one step (0019
+ *  §3.3, the owner's first answer). Such an entry has no task row: `alone`
+ *  says so, `sync_id` says which sync, and its actions open the call or
+ *  start a chain from it rather than edit a task that does not exist. */
+function taskPanel(task) {
   const kindLabel = { sync: 'sync', dataset: 'dataset' };
-  const cards = plan.steps.map((step, i) => {
+  const cards = task.steps.map((step, i) => {
     const runs = step.runs;
     const target = runs.state === 'ok'
       ? el('span', { class: 'mono' }, runs.name || runs.key,
@@ -4268,7 +4274,7 @@ function taskPanel(plan) {
             : ['runs ', el('b', {}, 'once')]),
         step.bindings.length
           ? el('div', { class: 'ip-bindings' }, ...step.bindings.map((b) => {
-            const from = plan.steps.findIndex((s) => s.id === b.from_step) + 1;
+            const from = task.steps.findIndex((s) => s.id === b.from_step) + 1;
             return el('div', { class: 'ip-binding' },
               el('code', {}, b.into), ' ← ', el('code', {}, b.path),
               el('span', { class: 'dim' }, ` from step ${from} (${b.from_step})`),
@@ -4279,33 +4285,61 @@ function taskPanel(plan) {
   });
   const column = [];
   cards.forEach((card, i) => {
-    if (i) column.push(el('div', { class: 'ip-link' + (plan.steps[i].loops ? ' loop' : '') }));
+    if (i) column.push(el('div', { class: 'ip-link' + (task.steps[i].loops ? ' loop' : '') }));
     column.push(card);
   });
   const box = el('div', {});
+  if (task.alone) {
+    // A sync in no task. The sync's own state is said here, where the plan
+    // draws it, so "what would this project ingest" is answered on one tab.
+    return el('div', { class: 'card ip-plan alone' },
+      el('h4', {}, task.name,
+        el('span', { class: 'pill', title: 'A sync no task runs is a task of one step' },
+          'one sync, in no task'),
+        task.draft ? el('span', { class: 'pill' }, 'draft') : null),
+      task.description ? el('p', { class: 'muted' }, task.description) : null,
+      task.state !== 'ok'
+        ? el('div', { class: 'field-note cred-missing' }, task.detail)
+        : null,
+      el('div', { class: 'ip-column' }, ...column),
+      el('div', { class: 'field-note' },
+        task.ready_to_run
+          ? '1 step · lands on its own · run it from Syncs, or from the call'
+          : `1 step · needs ${task.missing.join(', ')}`),
+      el('div', { class: 'actions' },
+        el('button', { class: 'btn', onclick: () => openSync(task.sync_id) }, 'Open the call'),
+        el('span', { class: 'muted' }, 'Its values, preview and run.'),
+        el('span', { style: 'flex:1' }),
+        el('button', {
+          class: 'btn ghost',
+          title: 'A new task whose first step is this sync',
+          onclick: () => showTaskForm(null, { sync: task.sync_id, name: task.name }),
+        }, 'Chain it — start a task from this sync')));
+  }
   return el('div', { class: 'card ip-plan' },
-    el('h4', {}, plan.name),
-    plan.description ? el('p', { class: 'muted' }, plan.description) : null,
+    el('h4', {}, task.name),
+    task.description ? el('p', { class: 'muted' }, task.description) : null,
     el('div', { class: 'ip-column' }, ...column),
     el('div', { class: 'field-note' },
-      `${plan.steps.length} step(s) · `
-      + `${plan.steps.reduce((n, s) => n + s.bindings.length, 0)} binding(s) · `
-      + `${plan.steps.filter((s) => s.loops).length} loop(s) · not executable`),
-    // Stage 4: the preview over the plan. What each step would send, with a
-    // bound value shown as where it comes from, and every binding checked
-    // against the earlier step's document -- before a request is spent.
+      `${task.steps.length} step(s) · `
+      + `${task.steps.reduce((n, s) => n + s.bindings.length, 0)} binding(s) · `
+      + `${task.steps.filter((s) => s.loops).length} loop(s) · not executable`),
+    // The preview over the task (0015 stage 4). What each step would send,
+    // with a bound value shown as where it comes from, and every binding
+    // checked against the earlier step's document -- before a request is spent.
     el('div', { class: 'actions' },
-      el('button', { class: 'btn', onclick: () => resolveTask(plan.id, box) },
+      el('button', { class: 'btn', onclick: () => resolveTask(task.id, box) },
         'Resolve — what would be sent'),
       el('span', { class: 'muted' }, 'Sends nothing.'),
       el('span', { style: 'flex:1' }),
-      el('button', { class: 'btn ghost', onclick: () => showTaskForm(plan) }, 'Edit'),
+      el('button', { class: 'btn ghost', onclick: () => showTaskForm(task) }, 'Edit'),
       el('button', {
         class: 'btn ghost',
         onclick: async () => {
-          if (!confirm(`Delete the plan "${plan.name}"? Its steps and bindings go with it.`)) return;
+          if (!confirm(`Delete the task "${task.name}"? Its steps and bindings go with it. `
+            + 'The syncs it ran stay, each as a task of one step.')) return;
           try {
-            S.project = await api(`/api/projects/${S.projectId}/tasks/${plan.id}`,
+            S.project = await api(`/api/projects/${S.projectId}/tasks/${task.id}`,
               { method: 'DELETE' });
             showProjectOverview();
           } catch (e) { toast(String(e.message), { sticky: true }); }
@@ -4314,18 +4348,20 @@ function taskPanel(plan) {
     box);
 }
 
-/* ── the plan editor (Proposal 0015, stage 3) ─────────────────────
+/* ── the task editor (Proposal 0015, stage 3) ─────────────────────
  *
  * A form, deliberately: steps in order, each one pointing at something the
  * project already holds, with a loop path and bindings typed as paths. The
  * three rules the model enforces are stated inline and refused by the server
  * in the model's own sentence, which the form shows unchanged. */
 
-function showTaskForm(existing = null) {
+function showTaskForm(existing = null, preset = null) {
   $('#welcome').hidden = true;
   const ws = $('#workspace');
   ws.hidden = false;
   const p = S.project;
+  // `preset` starts a new task from a sync the plan drew alone: that sync is
+  // step 1, and the person adds what runs after it.
   const d = existing
     ? {
       name: existing.name, description: existing.description || '', notes: existing.notes || '',
@@ -4335,7 +4371,12 @@ function showTaskForm(existing = null) {
         bindings: s.bindings.map((b) => ({ ...b, note: b.note || '' })),
       })),
     }
-    : { name: '', description: '', notes: '', steps: [] };
+    : {
+      name: (preset && preset.name) || '', description: '', notes: '',
+      steps: preset && preset.sync
+        ? [{ id: 'step-1', kind: 'sync', runs: preset.sync, for_each: '', note: '', bindings: [] }]
+        : [],
+    };
   S.taskDraft = d;
 
   // What a step may run: this project's syncs, the workspace's datasets,
@@ -4349,10 +4390,9 @@ function showTaskForm(existing = null) {
 
   const stepCard = (step, i) => {
     const earlier = d.steps.slice(0, i).map((s) => s.id);
+    // What was typed is kept even when no option matches it; the server
+    // says if it does not exist.
     const options = targets[step.kind] || [];
-    if (step.kind !== 'request' && !options.some((o) => o.key === step.runs)) {
-      // keep whatever was typed; the server says if it does not exist
-    }
     const bindingRow = (b, j) => el('div', { class: 'grid', style: 'margin-left:24px' },
       el('label', {}, `binding ${j + 1}`),
       el('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center' },
@@ -4409,7 +4449,7 @@ function showTaskForm(existing = null) {
       el('div', { class: 'actions' }, el('button', {
         class: 'btn',
         onclick: () => {
-          d.steps.push({ id: `step-${d.steps.length + 1}`, kind: 'request', runs: '',
+          d.steps.push({ id: `step-${d.steps.length + 1}`, kind: 'sync', runs: '',
             for_each: '', note: '', bindings: [] });
           redraw();
         },
@@ -4465,7 +4505,7 @@ async function saveTask(existing) {
     S.project = await api(`/api/projects/${S.projectId}`);
     S.projectTab = 'ingestion';
     showProjectOverview();
-    toast(`Plan "${d.name}" saved.`);
+    toast(`Task "${d.name}" saved. It is in the plan.`);
   } catch (e) {
     $('#ip-error').replaceChildren(
       el('div', { class: 'banner warn' }, el('b', {}, 'Not saved'), String(e.message)));
@@ -4838,25 +4878,29 @@ function showProjectOverview() {
       el('button', { class: 'btn', onclick: () => showSyncForm() }, '+ New sync')));
   }
 
-  // -- the ingestion plan: the project's tasks (0019 §3.2) --------------------
+  // -- the ingestion plan: one per project, and it is the tasks (0019 §3.3) --
   nodes = sections.ingestion;
+  const plan = p.plan || [];
   nodes.push(el('p', { class: 'muted' },
-    'A task is an ordered chain of syncs. Each step runs a sync of this project, or a '
-    + 'dataset on its source; a later step runs once per record of the one before it; '
-    + 'a line between two steps carries one field of the earlier output into a parameter '
-    + 'of the later. Every sync lands where it says — there is no write step. Nothing '
-    + 'here is sent — the panel draws what the task says.'));
-  for (const task of p.tasks || []) nodes.push(taskPanel(task));
+    'This project has one ingestion plan, and it is nothing to create: it is the '
+    + 'project\'s tasks, in the order they were made. A task is an ordered chain of '
+    + 'syncs — each step runs a sync of this project, or a dataset on its source; a '
+    + 'later step runs once per record of the one before it; a line between two steps '
+    + 'carries one field of the earlier output into a parameter of the later. Every '
+    + 'sync lands where it says. A sync no task runs is a task of one step, and is '
+    + 'drawn as one. Nothing here is scheduled or sent — the panel draws what the '
+    + 'plan says.'));
+  for (const entry of plan) nodes.push(taskPanel(entry));
   for (const err of p.task_errors || []) {
     nodes.push(el('div', { class: 'banner warn' },
       el('b', {}, 'A task could not be read'), err));
   }
-  if (!(p.tasks || []).length) {
+  if (!plan.length) {
     nodes.push(el('div', { class: 'empty' },
-      el('div', { class: 'empty-title' }, 'No task yet'),
-      el('p', {}, 'A task needs syncs to point at. Create one below, step by step, '
-        + 'or start from the CasePortal example — a search whose records feed a '
-        + 'detail call.')));
+      el('div', { class: 'empty-title' }, 'The plan is empty'),
+      el('p', {}, 'It fills itself: every sync of this project is a task of one step '
+        + 'until a task chains it. Create a sync on the Syncs tab, or start from the '
+        + 'CasePortal example — a search whose records feed a detail call.')));
   }
   nodes.push(el('div', { class: 'actions' },
     el('button', {

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import secrets
+from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -1874,6 +1875,8 @@ class Workbench:
         tasks = tasks_mod.load_tasks(self._records(), project_id)
         cache: dict[str, Any] = {}
         members = [self._member(m, cache) for m in project.members]
+        syncs = [self._sync(project_id, r, project, cache) for r in loaded.syncs]
+        task_rows = [self._task(project_id, t, project) for t in tasks.tasks]
         return {
             "id": project.id,
             "name": project.name,
@@ -1887,7 +1890,7 @@ class Workbench:
             "members": members,
             # Every sync, drafts included: a call saved from the endpoint page
             # with no destination yet is a sync that is not ready, and said so.
-            "syncs": [self._sync(project_id, r, project, cache) for r in loaded.syncs],
+            "syncs": syncs,
             # The destination side of this project, by reference. Same ownership
             # as a profile and same rendering as a membership. One (Proposal
             # 0018 §3.3): the first is the destination, any others are from
@@ -1918,8 +1921,12 @@ class Workbench:
             "source": self._project_source(project.source) if project.source else None,
             # The tasks (0019 §3.2): the chains of syncs the ingestion plan
             # is made of.
-            "tasks": [self._task(project_id, t, project) for t in tasks.tasks],
+            "tasks": task_rows,
             "task_errors": list(tasks.errors),
+            # The ingestion plan (0019 §3.3). Not a row: the project has one,
+            # and it is these tasks in order, with every sync no task runs
+            # drawn as a task of one step (the owner's first answer).
+            "plan": self._plan(tasks.tasks, task_rows, loaded.syncs, syncs),
             # A row that could not be read is named rather than hidden, so the
             # one thing to repair is visible from the screen you would repair it on.
             "sync_errors": list(loaded.errors),
@@ -3158,6 +3165,66 @@ class Workbench:
             "created_at": task.created_at.isoformat(),
             "updated_at": task.updated_at.isoformat(),
         }
+
+    @staticmethod
+    def _plan(
+        tasks: Sequence[tasks_mod.Task], task_rows: list[dict[str, Any]],
+        syncs: Sequence[Sync], sync_rows: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """The project's ingestion plan: its tasks, in the order they were made.
+
+        One per project and nothing to create (0019 §3.3): the plan *is* the
+        tasks. A sync that no task runs is a task of one step -- the owner's
+        first answer -- so it is drawn as one here rather than left off a
+        list that claims to be everything the project would ingest. Such an
+        entry has no task id; ``alone`` says so, and ``sync_id`` says which
+        sync it is, so the screen can open the call or start a chain from it.
+
+        Creation order, tasks and lone syncs together: the plan has no
+        schedule and no run yet (0015 §5), and until something runs it, the
+        order somebody would set is a promise the application could not keep.
+        """
+        entries: list[tuple[Any, int, dict[str, Any]]] = []
+        used: set[str] = set()
+        for task, row in zip(tasks, task_rows, strict=True):
+            for step in task.steps:
+                if step.kind == tasks_mod.SYNC:
+                    used.add(step.runs)
+            entries.append((task.created_at, 0, {**row, "alone": False, "sync_id": None}))
+        for sync, row in zip(syncs, sync_rows, strict=True):
+            if sync.id in used:
+                continue
+            entries.append((sync.created_at, 1, {
+                "id": None,
+                "alone": True,
+                "sync_id": sync.id,
+                "name": sync.name,
+                "description": sync.description,
+                "notes": None,
+                "steps": [{
+                    "id": sync.id,
+                    "runs": {
+                        "kind": tasks_mod.SYNC, "key": sync.id, "state": "ok",
+                        "name": sync.name, "api_id": sync.api_id,
+                        "endpoint_id": sync.endpoint_id,
+                    },
+                    "for_each": None,
+                    "loops": False,
+                    "bindings": [],
+                    "note": None,
+                }],
+                # What the sync itself still needs, so the plan says it where
+                # the sync is drawn rather than only on the Syncs tab.
+                "draft": row["draft"],
+                "missing": list(row["missing"]),
+                "ready_to_run": row["ready_to_run"],
+                "state": row["state"],
+                "detail": row["detail"],
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }))
+        entries.sort(key=lambda e: (e[0], e[1], e[2]["name"]))
+        return [entry for _, _, entry in entries]
 
     def task(self, project_id: str, task_id: str) -> dict[str, Any]:
         project = self.project(project_id)

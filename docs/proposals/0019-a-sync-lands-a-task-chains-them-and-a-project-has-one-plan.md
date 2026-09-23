@@ -385,3 +385,26 @@ the other steps keep their order. The routes are `/api/projects/{id}/tasks`,
 payload carries `tasks` and `task_errors`; an export writes `tasks/`; the
 command is `bench db example-task`. The panel and the form say task, offer
 the two kinds, and nothing else changed in how a task is drawn or resolved.
+
+---
+
+## 11. Stage 4, as built (2026-09-23)
+
+**The project has one ingestion plan, and it is the tasks.** No row, no
+route and no migration: the project payload carries `plan`, a list the
+*Ingestion Plan* tab draws top to bottom. Each entry is a task, or a sync no
+task runs drawn as a task of one step — the owner's first answer — with
+`alone: true`, no task id, and `sync_id` naming the sync. A lone entry says
+what its sync still needs (`draft`, `missing`, `ready_to_run`, taken from the
+sync itself), and its actions open the call or start a task whose first step
+is that sync; a task's entry keeps *Resolve*, *Edit* and *Delete*. Deleting a
+task gives its syncs back to the plan, each alone again.
+
+**Order.** Creation order, tasks and lone syncs together. The plan has no
+schedule and no run (0015 §5 stands), and an order somebody set would be a
+promise the application could not yet keep; it belongs to the stage that
+runs a task. The tab's badge counts the entries.
+
+**Found on the way.** The task form's *Add step* still created a step of the
+kind `request`, gone since stage 3, so a fresh step offered no sync to choose
+until its kind was toggled. A new step is a `sync` step now.

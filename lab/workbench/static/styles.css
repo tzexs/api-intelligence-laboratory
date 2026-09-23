@@ -1537,6 +1537,10 @@ button.btn.take { padding: 3px 9px; font-size: 11px; white-space: nowrap; }
 
 .ip-resolved { border-top: 1px solid var(--line-soft); padding: 8px 0; display: flex;
                flex-direction: column; gap: 3px; }
+/* A sync no task runs, drawn as a task of one step (0019 §3.3). The same
+   card, said to be alone in its heading rather than styled apart: it is a
+   task, by the owner's first answer, and only lacks a row. */
+.ip-plan h4 .pill { margin-left: 8px; vertical-align: middle; }
 
 /* ── an api connection's operations ────────────────────────────────
  * One operation per row, so a selection reads as a list and not as prose. */
