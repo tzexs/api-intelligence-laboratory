@@ -415,7 +415,7 @@ Project
 ├── Source Connection         → at most one workspace connection that reads
 ├── Destination Connection    → exactly one workspace connection that writes
 ├── Syncs                     → one call each, and where its records land
-└── Ingestion Plan            → the project's tasks: chains of syncs, with the values that flow between them
+└── Ingestion Plan            → one per project, nothing to create: its tasks in order, and a sync no task runs as a task of one step
 ```
 
 A project that referenced two destinations before the narrowing keeps both:
@@ -432,6 +432,17 @@ library — adding an API from there takes the workspace's connection for it whe
 there is exactly one, makes a connection of scheme `none` when the API declares
 no authentication, and otherwise adds the membership as one that still *needs an
 API connection*, through which nothing is sent.
+
+**Ingestion Plan** is one per project and not something to create (Proposal
+0019 §3.3): it is the project's tasks, drawn in the order they were made. A task
+is an ordered chain of syncs, each step running a sync of this project or a
+dataset on its source, a later step once per record of the one before it, a
+binding carrying one field of the earlier output into a parameter of the later.
+A sync no task runs is a task of one step and is drawn as one, with what it
+still needs said on the card; from there the call opens, or a task starts with
+that sync as its first step. Deleting a task gives its syncs back to the plan,
+each alone again. The plan has no schedule and no run history (Proposal 0015
+§5 stands): the tab draws what would be ingested, and sends nothing.
 
 **Destination Connections** are defined once for the whole workspace and
 referenced from a project, for the reason connections are: two projects pointing at

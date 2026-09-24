@@ -296,6 +296,57 @@ def test_the_routes_write_read_and_delete_a_task(client: TestClient, root: Path)
     assert after["tasks"] == []
 
 
+def test_the_plan_is_the_tasks_in_order_and_a_lone_sync_is_a_task_of_one_step(
+    client: TestClient, root: Path,
+):
+    """One ingestion plan per project (0019 §3.3), and nothing to create.
+
+    Before any task, the two syncs are two entries of one step each: the
+    owner's first answer, a sync alone is a task of one sync. Chained, they
+    are one entry -- the task -- and are not listed a second time. A sync
+    made afterwards joins the plan on its own, after the task, because the
+    order is the order things were made; and a deleted task gives its syncs
+    back to the plan, each alone again.
+    """
+    records = Records.local(root)
+    _project_with_syncs(records)
+
+    plan = client.get("/api/projects/civil-lawsuits").json()["plan"]
+    assert [(e["name"], e["alone"], e["sync_id"], e["id"]) for e in plan] == [
+        ("Search", True, "search", None), ("Detail", True, "detail", None),
+    ]
+    assert plan[0]["steps"] == [{
+        "id": "search",
+        "runs": {"kind": "sync", "key": "search", "state": "ok", "name": "Search",
+                 "api_id": "case_portal", "endpoint_id": SEARCH},
+        "for_each": None, "loops": False, "bindings": [], "note": None,
+    }]
+    # What the sync still needs is said on the plan, where it is drawn.
+    assert plan[0]["draft"] is True
+    assert plan[0]["ready_to_run"] is False
+    assert "a destination" in plan[0]["missing"]
+
+    created = client.post("/api/projects/civil-lawsuits/tasks", json=_payload())
+    assert created.status_code == 200, created.text
+    task_id = created.json()["id"]
+    projects_mod.create_sync(records, "civil-lawsuits", Sync(
+        id="pending", name="Extra", api_id="case_portal", endpoint_id=SEARCH,
+    ))
+
+    plan = client.get("/api/projects/civil-lawsuits").json()["plan"]
+    assert [(e["name"], e["alone"], e["id"]) for e in plan] == [
+        ("Lawsuits and their details", False, task_id), ("Extra", True, None),
+    ]
+    assert [s["id"] for s in plan[0]["steps"]] == ["search", "detail"]
+    assert plan[0]["sync_id"] is None
+    assert plan[1]["sync_id"] == "extra"
+
+    after = client.delete(f"/api/projects/civil-lawsuits/tasks/{task_id}").json()
+    assert [(e["name"], e["alone"]) for e in after["plan"]] == [
+        ("Search", True), ("Detail", True), ("Extra", True),
+    ]
+
+
 def test_the_model_s_own_sentence_reaches_the_screen(client: TestClient, root: Path):
     """Not pydantic's report of it. The person reading wants the sentence."""
     _project_with_syncs(Records.local(root))
